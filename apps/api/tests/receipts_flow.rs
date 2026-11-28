@@ -494,6 +494,8 @@ async fn neither_the_text_read_nor_the_file_reach_the_logs(db: PgPool) {
         assert_status(&res, expected);
         answers.push(serde_json::to_string(&json_body(res).await).unwrap());
     }
+    // The two readings are stored; the refused one (422) left no row.
+    assert_eq!(receipts_rows(&db).await, 2);
     let logs = String::from_utf8_lossy(&buffer.0.lock().unwrap()).into_owned();
     assert!(!logs.is_empty(), "the subscriber saw nothing");
     // Words of the ticket's articles, its header and its total, and what a
