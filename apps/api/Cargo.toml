@@ -116,6 +116,14 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # colour component of its own (`worker/multithreaded.rs`) once the reduced
 # frame is over 128 pixels wide (it squares the width, not width × height).
 jpeg-decoder = { version = "0.3.2", default-features = false }
+# A till receipt's PNG past `receipts::ocr::MAX_PIXELS` (#1039), read row
+# by row and reduced as it is read: `image` decodes a PNG whole. The
+# release `image` already pulls, so no crate is added to the audit surface.
+png = "0.18.1"
+# The confinement of the OCR's subprocesses (#1039, `receipts::ocr`):
+# `setrlimit` and the seccomp filter installed between fork and exec.
+# The newest release (dependency policy); tokio, among others, pulls it.
+libc = "0.2.191"
 # The OpenAPI documentation (#626, `src/api_docs`): the spec is derived
 # from the handlers' `#[utoipa::path]` annotations. `chrono` and `uuid`
 # map those types to their OpenAPI formats.
