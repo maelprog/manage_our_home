@@ -1,0 +1,78 @@
+# Abbreviations of French till receipts (#1038).
+#
+# Written for manage_our_home, not taken from Open Food Facts: see README.md.
+# One line per abbreviation:
+#
+#     <abbreviation as a ticket prints it> TAB <what it stands for>
+#
+# The abbreviation is read as `Taxonomy::canonical_ingredient` reads a name
+# (case, plurals, accents) and replaces a word of the label it matches
+# whole, or a word printed with dots or a slash (`V.EXTRA`, `1/2`) as it
+# is printed. A test checks that no abbreviation is listed twice, is a word
+# the taxonomy's names already use, or stands for itself, and that every
+# word it stands for is one the taxonomy's names use.
+
+# Dairy
+ecr	écrémé
+1/2	demi
+ent	entier
+nat	nature
+yt	yaourt
+crem	crème
+cr	crème
+fraich	fraîche
+ep	épaisse
+liq	liquide
+rap	râpé
+emment	emmental
+camemb	camembert
+mozza	mozzarella
+
+# Eggs
+pa	plein air
+
+# Meat and fish
+poul	poulet
+plt	poulet
+jamb	jambon
+bl	blanc
+dind	dinde
+esc	escalope
+hach	haché
+fum	fumé
+saum	saumon
+sauc	saucisses
+
+# Fruit and vegetables
+tom	tomate
+pdt	pomme de terre
+carot	carottes
+pom	pommes
+ban	bananes
+citr	citron
+oign	oignons
+courg	courgettes
+conc	concombre
+cornich	cornichons
+
+# Grocery
+huil	huile
+oliv	olive
+vierg	vierge
+v.extra	vierge extra
+ext	extra
+caf	café
+moul	moulu
+choc	chocolat
+suc	sucre
+pdr	en poudre
+spagh	spaghetti
+basm	basmati
+conf	confiture
+bisc	biscuits
+moutar	moutarde
+
+# Bakery
+bag	baguette
+trad	tradition
+brioch	brioche

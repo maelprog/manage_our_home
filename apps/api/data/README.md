@@ -38,3 +38,22 @@ that way).
 
 **Origin.** These aliases are written for manage_our_home, not taken from
 Open Food Facts; only the category ids they point to are Open Food Facts'.
+
+## `receipt-abbreviations-fr.tsv`
+
+What the abbreviations of French till receipts stand for (#1038), so that a
+label such as `LAIT DEMI ECR 1L` finds its category. One line per
+abbreviation:
+
+    <abbreviation as a ticket prints it> TAB <what it stands for>
+
+Read by `Abbreviations::parse` (`apps/api/src/receipts/recognise.rs`) and
+embedded with `include_str!`. An abbreviation replaces a word of the label
+it matches whole, read as a name is (case, plurals, accents), or a word
+printed with dots or a slash (`V.EXTRA`, `1/2`) as it is printed. A test
+fails when an abbreviation is listed twice, is itself a word of the
+taxonomy's names (spelling it out would change a label that reads as
+printed), stands for itself, or stands for a word the taxonomy's names do
+not use.
+
+**Origin.** Written for manage_our_home, not taken from Open Food Facts.

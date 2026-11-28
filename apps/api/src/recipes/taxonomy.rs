@@ -53,6 +53,9 @@ pub struct Taxonomy {
     /// Each tag's names, normalized with their accents folded: what
     /// [`Taxonomy::search`] reads (#819).
     searchable: Vec<Vec<String>>,
+    /// Every word of those names and of the aliases that name a tag the
+    /// taxonomy has, normalized with their accents folded (#1038).
+    words: HashSet<String>,
 }
 
 /// The embedded data: Open Food Facts' categories with a French name, and
@@ -242,6 +245,7 @@ impl Taxonomy {
             folded: HashMap::new(),
             labels,
             searchable,
+            words: HashSet::new(),
         };
         let mut errors = Vec::new();
         // (line, name, tag) of each alias whose tag the taxonomy has.
@@ -268,6 +272,21 @@ impl Taxonomy {
                 }),
             }
         }
+
+        // `searchable` is normalized already: normalizing it again could
+        // drop a second final `s` (`express`).
+        let alias_keys: Vec<String> = valid
+            .iter()
+            .map(|(_, name, _)| normalize(name, true))
+            .collect();
+        taxonomy.words = taxonomy
+            .searchable
+            .iter()
+            .flatten()
+            .chain(&alias_keys)
+            .flat_map(|key| key.split(' '))
+            .map(str::to_string)
+            .collect();
 
         // What each alias's name resolves to without the aliases, accents
         // kept then folded, as `canonical_ingredient` reads it.
@@ -422,6 +441,14 @@ impl Taxonomy {
 
     pub fn satisfies(&self, stock_tag: TagId, recipe_tag: TagId) -> bool {
         stock_tag == recipe_tag || self.ancestors_or_self(stock_tag).contains(&recipe_tag)
+    }
+
+    /// Whether `word`, read as a name is ([`normalize`], accents folded),
+    /// is one word of a French name of the taxonomy or of an alias whose
+    /// tag it has (#1038): what tells a till receipt's abbreviation or
+    /// brand from a word of a name.
+    pub fn knows_word(&self, word: &str) -> bool {
+        self.words.contains(&normalize(word, true))
     }
 }
 
@@ -669,6 +696,25 @@ en:potatoes\t\tPommes de terre
         assert!(found(&t, "aits", 10).is_empty());
         assert!(found(&t, "licorne", 10).is_empty());
         assert!(found(&t, "lait", 0).is_empty());
+    }
+
+    #[test]
+    fn knows_the_words_of_its_names_and_aliases_read_as_a_name_is() {
+        let (t, _) = with_aliases("lait de vache\ten:milks\nlicorne\ten:unicorns\n");
+        // A word of a name, accents folded, plural dropped, any case.
+        assert!(t.knows_word("lait"));
+        assert!(t.knows_word("ECREMES"));
+        assert!(t.knows_word("écrémé"));
+        assert!(t.knows_word("terre"));
+        // A word of an alias that takes effect.
+        assert!(t.knows_word("vache"));
+        // Not the alias whose tag the taxonomy lacks, not a part of a word,
+        // not `de`, not several words at once, not nothing.
+        assert!(!t.knows_word("licorne"));
+        assert!(!t.knows_word("ecr"));
+        assert!(!t.knows_word("de"));
+        assert!(!t.knows_word("pomme terre"));
+        assert!(!t.knows_word(""));
     }
 
     fn with_aliases(aliases: &str) -> (Taxonomy, Vec<AliasError>) {

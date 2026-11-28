@@ -2,3 +2,4 @@
 //! and an expense.
 
 pub mod parse;
+pub mod recognise;
