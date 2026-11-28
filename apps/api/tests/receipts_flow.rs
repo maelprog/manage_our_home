@@ -4,8 +4,8 @@
 //! The readings need the readers of the API's image (Tesseract, poppler)
 //! and a real MinIO for the object; a test that needs either and finds it
 //! missing prints `skipping <its name>`, which fails ci.yml's `test` job.
-//! The readings run one at a time in the process (`serial`): a second one
-//! while the first goes is answered 503, which is what one test checks.
+//! Every upload runs alone in the process (`serial`): while a reading goes,
+//! any other upload is answered 503, which is what one test checks.
 
 mod common;
 
@@ -316,6 +316,7 @@ async fn an_article_already_in_stock_is_proposed_as_a_merge(db: PgPool) {
 /// A file that is no picture nor PDF is refused 400 with its code, and
 /// nothing is stored.
 #[sqlx::test]
+#[serial]
 async fn a_file_that_is_no_picture_is_refused_with_its_code(db: PgPool) {
     let router = test_router(db.clone());
     let (cookie, group) = family(&router, &db, "types").await;
@@ -338,6 +339,7 @@ async fn a_file_that_is_no_picture_is_refused_with_its_code(db: PgPool) {
 /// Past the attachments' cap, 413 — whether the handler counts the bytes
 /// or the route's body limit cuts them.
 #[sqlx::test]
+#[serial]
 async fn a_file_past_the_cap_is_413(db: PgPool) {
     let router = test_router(db.clone());
     let (cookie, group) = family(&router, &db, "large").await;
@@ -361,6 +363,7 @@ async fn a_file_past_the_cap_is_413(db: PgPool) {
 
 /// Someone outside the family is refused before the body is read.
 #[sqlx::test]
+#[serial]
 async fn a_non_member_is_refused(db: PgPool) {
     let router = test_router(db.clone());
     let (_, group) = family(&router, &db, "owner").await;
