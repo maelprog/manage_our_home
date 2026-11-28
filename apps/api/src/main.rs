@@ -246,6 +246,11 @@ async fn main() -> anyhow::Result<()> {
             rate_limit_db.clone(),
             pseudonyms.clone(),
         ));
+    let receipt_throttle =
+        std::sync::Arc::new(manage_our_home::receipts::routes::ReceiptThrottle::new(
+            rate_limit_db.clone(),
+            pseudonyms.clone(),
+        ));
     let library_throttle = std::sync::Arc::new(
         manage_our_home::recipes::library::LibraryThrottle::new(rate_limit_db, pseudonyms.clone()),
     );
@@ -330,6 +335,7 @@ async fn main() -> anyhow::Result<()> {
         recipe_import_client: manage_our_home::outbound_http::recipe_import_client().clone(),
         recipe_import_throttle,
         library_throttle,
+        receipt_throttle,
         account_exists_throttle,
         auth_response_floor,
         shutdown: manage_our_home_http_guard::Shutdown::new(),

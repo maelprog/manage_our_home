@@ -93,11 +93,11 @@ struct GroceryLine {
 
 /// An article as it enters the stock, once its defaults are applied.
 #[derive(Debug, PartialEq)]
-struct Line {
-    name: String,
-    quantity: f64,
-    unit: String,
-    expires_on: Option<NaiveDate>,
+pub(crate) struct Line {
+    pub(crate) name: String,
+    pub(crate) quantity: f64,
+    pub(crate) unit: String,
+    pub(crate) expires_on: Option<NaiveDate>,
 }
 
 /// The lot must name at least one item, and each item once.
@@ -156,7 +156,7 @@ fn resolve_target(mode: Option<ReceptionMode>, proposal: Option<Uuid>) -> AppRes
 
 /// Where an article of a lot goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     /// A line of its own.
     New,
     /// An existing stock line.
@@ -167,7 +167,7 @@ enum Target {
 }
 
 impl Target {
-    fn mode(self) -> ReceptionMode {
+    pub(crate) fn mode(self) -> ReceptionMode {
         match self {
             Target::New => ReceptionMode::New,
             Target::Stock(_) | Target::Lot(_) => ReceptionMode::Merge,
@@ -179,7 +179,7 @@ impl Target {
 /// exactly what `POST` applies. An article that makes a new line is, for the
 /// articles after it, a candidate like any stock line, under its grocery
 /// item's id: two « lait » of one lot give `new` then `merge`.
-fn plan<'a>(
+pub(crate) fn plan<'a>(
     articles: &[(Uuid, &'a Line, Option<ReceptionMode>)],
     stock: &[StockCandidate<'a>],
 ) -> AppResult<Vec<Target>> {
@@ -213,7 +213,7 @@ fn plan<'a>(
 
 /// The article in the unit of the scanned stock line of its name, when its
 /// own converts into it (`scanned_entry`, #824); as it is otherwise.
-fn in_scanned_unit(line: &Line, stock: &[StockItemRow]) -> Line {
+pub(crate) fn in_scanned_unit(line: &Line, stock: &[StockItemRow]) -> Line {
     let scanned: Vec<StockCandidate<'_>> = stock
         .iter()
         .filter(|s| s.barcode.is_some())
@@ -234,7 +234,7 @@ fn in_scanned_unit(line: &Line, stock: &[StockItemRow]) -> Line {
     }
 }
 
-fn candidates(stock: &[StockItemRow]) -> Vec<StockCandidate<'_>> {
+pub(crate) fn candidates(stock: &[StockItemRow]) -> Vec<StockCandidate<'_>> {
     stock
         .iter()
         .map(|s| StockCandidate {

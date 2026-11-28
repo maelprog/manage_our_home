@@ -48,6 +48,16 @@ pub enum AppError {
     /// 503 with `Retry-After`, at once, without reading the body.
     #[error("uploads busy")]
     UploadsBusy,
+    /// 413 with its code: an upload past its cap (#1040).
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(&'static str),
+    /// 503 with its code and, when it says one, a `Retry-After` in
+    /// seconds: a resource of the process in use or missing (#1040).
+    #[error("unavailable: {code}")]
+    Unavailable {
+        code: &'static str,
+        retry_after_secs: Option<u64>,
+    },
     /// A JSON body the extractor could not read, taken as a `Result` so the
     /// handler checks its access bar first (#532) and only then turns the
     /// body down — answered exactly as axum's own rejection would be.
@@ -72,12 +82,33 @@ impl IntoResponse for AppError {
                 Json(json!({ "error": "uploads_busy" })).into_response(),
             );
         }
+        if let AppError::Unavailable {
+            code,
+            retry_after_secs,
+        } = &self
+        {
+            let mut response = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": code })),
+            )
+                .into_response();
+            if let Some(secs) = retry_after_secs {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, (*secs).into());
+            }
+            return response;
+        }
         let (status, message) = match &self {
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found".to_string()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
-            AppError::ConflictJson(_) | AppError::UploadsBusy | AppError::Body(_) => {
+            AppError::ConflictJson(_)
+            | AppError::UploadsBusy
+            | AppError::Unavailable { .. }
+            | AppError::Body(_) => {
                 unreachable!()
             }
+            AppError::PayloadTooLarge(code) => (StatusCode::PAYLOAD_TOO_LARGE, code.to_string()),
             AppError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m.clone()),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_string()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_string()),
