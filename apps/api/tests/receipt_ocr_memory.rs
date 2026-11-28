@@ -1,9 +1,10 @@
 //! What one reading of `receipts::ocr` holds in this process at its peak
 //! (#1039), counted by a global allocator of this test binary's own —
 //! hence a file of its own, with a single test, as `avatar_memory.rs`.
-//! A picture past `MAX_PIXELS` is reduced here under the avatar's decode
-//! permit, so its reduction is held to that permit's bound,
-//! `avatar::DECODE_PEAK_BYTES`; what the readers hold is theirs, in their
+//! A picture past `MAX_PIXELS` is reduced in this process under the
+//! reading's own permit (`OCR_PERMITS`), not the avatar's; its reduction
+//! is held to the avatar's bound, `avatar::DECODE_PEAK_BYTES`, by this
+//! test, which fails past it. What the readers hold is theirs, in their
 //! own processes, under `SUBPROCESS_ADDRESS_SPACE`. The figures are
 //! printed (`-- --nocapture`).
 //!
