@@ -94,6 +94,12 @@ const MAX_DIMENSION: u32 = 8192;
 /// rest of the process; 226.7 MiB with the largest decode counted
 /// (41.4 MiB, see `DECODE_PEAK_BYTES`). A photo upload waiting for the permit holds a gate
 /// permit and its connection buffer only, less than an attachment body.
+///
+/// A receipt's reduction (`receipts::ocr`, #1040) is not counted above: it
+/// runs under the reading's own permit, not this one, at once with a
+/// decode, within `DECODE_PEAK_BYTES` (`tests/receipt_ocr_memory.rs`).
+/// With it, 235.3 + 50 = 285.3 MiB: past the pod's limit by 29.3 MiB. That
+/// limit is set by the deployment, not here.
 const DECODE_PERMITS: usize = 1;
 
 /// What one decode holds at its peak, in bytes, at most: the upload's
@@ -134,10 +140,11 @@ const DECODE_PERMITS: usize = 1;
 pub const DECODE_PEAK_BYTES: usize = 50 * 1024 * 1024;
 
 /// Shared with the attachments' thumbnails (#774, `agenda::thumbnail`):
-/// one decode at a time in the process, a photo or a thumbnail, so the
-/// count above holds. A thumbnail's upload body is one of the gate's
-/// attachment bodies already counted. A receipt's reduction is not one of
-/// them: it runs under the reading's own permit (`receipts::ocr`, #1040).
+/// one decode at a time in the process, a photo or a thumbnail. A
+/// thumbnail's upload body is one of the gate's attachment bodies already
+/// counted. A receipt's reduction is not one of them: it runs under the
+/// reading's own permit (`receipts::ocr`, #1040), and the count above
+/// says what it adds.
 pub(crate) static DECODES: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(DECODE_PERMITS));
 
 /// Why an upload is refused.
