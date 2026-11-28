@@ -27,9 +27,10 @@
 //! 2026-11-28: reduce, do not refuse), under the avatar's
 //! decode permit (`avatar::DECODES`) and within its bound
 //! (`avatar::DECODE_PEAK_BYTES`; `tests/receipt_ocr_memory.rs` counted
-//! 24.6 MiB at most on 2026-11-28, on 28 cores as on one): a JPEG in
-//! the inverse DCT to `REDUCED_JPEG_MAX_PIXELS`
-//! (`avatar::decode_jpeg_reduced`), a PNG row by row to
+//! 32.0 MiB at most on 2026-11-28, on 28 cores as on one, a CMYK JPEG
+//! of 16 384²): a JPEG in
+//! the inverse DCT to `REDUCED_JPEG_MAX_PIXELS` up to 200 Mpx, to 4.2 Mpx
+//! at most past it (`avatar::decode_jpeg_reduced`), a PNG row by row to
 //! `REDUCED_PNG_MAX_PIXELS` (`reduce_png`), so neither ever exists at full
 //! size here. A WebP cannot
 //! be read but whole: past `MAX_PIXELS` it is refused (`ImageTooLarge`),
@@ -65,7 +66,9 @@ pub const REDUCED_PNG_MAX_PIXELS: u64 = 12_000_000;
 
 /// What a JPEG past `MAX_PIXELS` is reduced to, in pixels: an eighth of
 /// `MAX_PIXELS`, so that any JPEG to reduce is read at a quarter of each
-/// side (48 Mpx at 3 Mpx), an eighth past 50 Mpx. `jpeg_decoder` holds
+/// side (48 Mpx at 3 Mpx), an eighth past 50 Mpx. Past 200 Mpx an eighth
+/// is still more, and is read all the same: `avatar::MAX_JPEG_SIDE`² / 64,
+/// 4.2 Mpx, at most (`jpeg_reduction_request`). `jpeg_decoder` holds
 /// each component and the colour frame at once: at a half, a 48 Mpx
 /// colour frame held 68.7 MiB, past `avatar::DECODE_PEAK_BYTES`; at a
 /// quarter of `MAX_PIXELS`, a 100 Mpx CMYK one 47.7 MiB, too close to it

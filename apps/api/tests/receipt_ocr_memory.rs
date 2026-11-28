@@ -231,6 +231,13 @@ async fn a_reduction_holds_at_most_the_avatar_decode_peak() {
         lines_jpeg(side, side, Ycbcr, F_1_1),
         "image/jpeg",
     ));
+    // Past 200 Mpx, an eighth is still over `REDUCED_JPEG_MAX_PIXELS`:
+    // the largest frame read, 2048², four components.
+    cases.push((
+        "CMYK JPEG at MAX_JPEG_SIDE square 4:4:4",
+        lines_jpeg(side, side, Cmyk, F_1_1),
+        "image/jpeg",
+    ));
     cases.push((
         "RGBA 16-bit PNG 8000x6000",
         lines_png(8000, 6000, png::ColorType::Rgba, png::BitDepth::Sixteen),
