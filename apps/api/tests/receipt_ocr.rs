@@ -3,8 +3,7 @@
 //! checkout without them skips these tests after printing `skipping <its
 //! name>`, which fails ci.yml's `test` job: there, they always run.
 //!
-//! The tests that start readers run one at a time (`serial`): the last
-//! counts this process's children, which another test's would add to.
+//! The tests that start readers run one at a time (`serial`).
 //!
 //! The fixtures are in `tests/fixtures/receipts` (see its README).
 
@@ -16,7 +15,7 @@ use jpeg_encoder::{ImageBuffer, JpegColorType, SamplingFactor};
 use serial_test::serial;
 
 use manage_our_home::receipts::ocr::{
-    extract_text, extract_text_within, ExtractError, MAX_FILE_BYTES, MAX_PAGES, MAX_PIXELS,
+    extract_text, ExtractError, MAX_FILE_BYTES, MAX_PAGES, MAX_PIXELS,
 };
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/receipts");
@@ -335,6 +334,13 @@ async fn a_damaged_file_is_unreadable() {
     assert_eq!(outcome, Err(ExtractError::Unreadable));
     let outcome = extract_text(Bytes::from_static(b"%PDF-1.4\nnothing"), "application/pdf").await;
     assert_eq!(outcome, Err(ExtractError::Unreadable));
+    // Damaged all the same, whatever key it names.
+    let outcome = extract_text(
+        Bytes::from_static(b"%PDF-1.4\ntrailer << /Encrypt 7 0 R >>\n%%EOF\n"),
+        "application/pdf",
+    )
+    .await;
+    assert_eq!(outcome, Err(ExtractError::Unreadable));
 }
 
 #[tokio::test]
@@ -364,38 +370,4 @@ async fn a_file_past_the_size_bound_is_refused() {
         extract_text(Bytes::from(png), "image/png").await,
         Err(ExtractError::TooLarge)
     );
-}
-
-/// The children of this process named `name`, zombies included.
-fn children_named(name: &str) -> usize {
-    let me = std::process::id().to_string();
-    std::fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("stat")).ok())
-        .filter(|stat| {
-            let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
-                return false;
-            };
-            let ppid = stat[close + 1..].split_whitespace().nth(1);
-            &stat[open + 1..close] == name && ppid == Some(me.as_str())
-        })
-        .count()
-}
-
-/// Past the budget, the reading stops with its error, and the reader it
-/// was waiting for is killed and reaped.
-#[tokio::test]
-#[serial]
-async fn a_reading_past_its_budget_times_out_and_leaves_no_process() {
-    if !readers_present("a_reading_past_its_budget_times_out_and_leaves_no_process") {
-        return;
-    }
-    let budget = Duration::from_millis(150);
-    let started = Instant::now();
-    let outcome = extract_text_within(fixture("receipt-scan.pdf"), "application/pdf", budget).await;
-    assert_eq!(outcome, Err(ExtractError::TimedOut));
-    assert!(started.elapsed() < budget + Duration::from_secs(1));
-    for reader in ["pdfinfo", "pdftotext", "pdftoppm", "tesseract"] {
-        assert_eq!(children_named(reader), 0, "{reader}");
-    }
 }

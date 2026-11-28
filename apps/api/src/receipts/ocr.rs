@@ -99,6 +99,10 @@ pub const PAGE_SIDE: u32 = 3500;
 /// Bound on the text read from a subprocess, in bytes.
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
+/// Bound on what is kept of a subprocess's standard error, in bytes; the
+/// rest is read and dropped.
+const MAX_ERROR_BYTES: usize = 4096;
+
 /// Bound on one rendered page, in bytes: a grey PNG of `PAGE_SIDE`² is at
 /// most 12.25 MB and its framing.
 const MAX_PAGE_IMAGE_BYTES: usize = 13 * 1024 * 1024;
@@ -119,6 +123,11 @@ const PDFTOPPM: &str = "/usr/bin/pdftoppm";
 /// French and English, one uniform block of text (`--psm 6`): the default
 /// page segmentation reads a ticket's prices as a column of their own,
 /// away from their articles.
+///
+/// A standard input that is no picture, Tesseract takes for a list of
+/// pictures to read, by path or URL, one a line. It is only ever given a
+/// picture: an upload sniffed as one (`sniff`), a reduction made here, a
+/// page `pdftoppm` rendered.
 const TESSERACT_ARGS: &[&str] = &["stdin", "stdout", "-l", "fra+eng", "--psm", "6"];
 const PDFINFO_ARGS: &[&str] = &["-"];
 const PDFTOTEXT_ARGS: &[&str] = &["-f", "1", "-l", "3", "-layout", "-enc", "UTF-8", "-", "-"];
@@ -219,9 +228,9 @@ pub async fn extract_text(bytes: Bytes, mime: &str) -> Result<String, ExtractErr
     extract_text_within(bytes, mime, TIME_BUDGET).await
 }
 
-/// `extract_text` within `budget` rather than `TIME_BUDGET`: for the tests
+/// `extract_text` within `budget` rather than `TIME_BUDGET`: for the test
 /// of the deadline.
-pub async fn extract_text_within(
+async fn extract_text_within(
     bytes: Bytes,
     mime: &str,
     budget: Duration,
@@ -284,7 +293,7 @@ fn picture_dimensions(bytes: &[u8], kind: Kind) -> Result<(u32, u32), ExtractErr
 /// CPU-bound: run off the async workers.
 fn reduce(bytes: &[u8], kind: Kind, until: std::time::Instant) -> Result<Vec<u8>, ExtractError> {
     let (width, height, grey) = match kind {
-        Kind::Jpeg => reduce_jpeg(bytes)?,
+        Kind::Jpeg => reduce_jpeg(bytes, until)?,
         Kind::Png => reduce_png(bytes, until)?,
         Kind::Webp | Kind::Pdf => return Err(ExtractError::ImageTooLarge),
     };
@@ -301,10 +310,17 @@ fn reduce(bytes: &[u8], kind: Kind, until: std::time::Instant) -> Result<Vec<u8>
 }
 
 /// A JPEG reduced in the inverse DCT by `dct_factor`, under the avatar's
-/// bounds (`avatar::check_jpeg_bounds`), then made grey in place.
-fn reduce_jpeg(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ExtractError> {
+/// bounds (`avatar::check_jpeg_bounds`), then made grey in place. Decoded
+/// in one call, it is checked against `until` once decoded.
+fn reduce_jpeg(
+    bytes: &[u8],
+    until: std::time::Instant,
+) -> Result<(u32, u32, Vec<u8>), ExtractError> {
     let (picture, _orientation) =
         avatar::decode_jpeg_reduced(bytes, jpeg_reduction_request).map_err(avatar_refusal)?;
+    if std::time::Instant::now() > until {
+        return Err(ExtractError::TimedOut);
+    }
     let (width, height) = (picture.width(), picture.height());
     // Past `REDUCED_JPEG_MAX_PIXELS` only at an eighth, which holds
     // `avatar::MAX_JPEG_SIDE`² / 64 = 4.2 Mpx at most: a second guard.
@@ -421,7 +437,7 @@ async fn read_pdf(bytes: Bytes, deadline: Instant) -> Result<String, ExtractErro
     {
         Ok(report) => report,
         // A password to open it: poppler reports a wrong one and stops.
-        Err(RunError::Failed) if mentions_encryption(&bytes) => {
+        Err(RunError::Failed { stderr }) if refused_password(&stderr) => {
             return Err(ExtractError::Encrypted)
         }
         Err(e) => return Err(e.into()),
@@ -482,10 +498,14 @@ fn tidy(text: &str) -> String {
     text.replace('\u{c}', "").trim_end().to_owned()
 }
 
-/// Whether a PDF the readers could not open says it is encrypted: the
-/// `/Encrypt` key of its trailer, which is never compressed.
-fn mentions_encryption(bytes: &[u8]) -> bool {
-    bytes.windows(b"/Encrypt".len()).any(|w| w == b"/Encrypt")
+/// Whether poppler stopped on a PDF for want of its password, by its
+/// standard error: a line of its own, which no message echoing the
+/// file's words is. The file's bytes are not looked at — a damaged one
+/// may name `/Encrypt` and stay damaged (`Unreadable`).
+fn refused_password(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .any(|line| line.trim_end() == "Command Line Error: Incorrect password")
 }
 
 /// Why a subprocess gave no output.
@@ -495,8 +515,9 @@ enum RunError {
     Spawn,
     /// Still running at the deadline: killed and reaped.
     TimedOut,
-    /// Failed, killed by a limit, or past the output bound.
-    Failed,
+    /// Failed, killed by a limit, or past the output bound; with the
+    /// start of its standard error.
+    Failed { stderr: Vec<u8> },
 }
 
 impl From<RunError> for ExtractError {
@@ -504,7 +525,7 @@ impl From<RunError> for ExtractError {
         match error {
             RunError::Spawn => ExtractError::EngineUnavailable,
             RunError::TimedOut => ExtractError::TimedOut,
-            RunError::Failed => ExtractError::Unreadable,
+            RunError::Failed { .. } => ExtractError::Unreadable,
         }
     }
 }
@@ -512,7 +533,8 @@ impl From<RunError> for ExtractError {
 /// `program` with `args`, `input` on its standard input, confined
 /// (`confine`): its standard output, up to `output_cap` bytes, when it
 /// succeeds before `deadline`. Past either, it is killed and waited for,
-/// so that no zombie is left behind. Its standard error is discarded.
+/// so that no zombie is left behind. Its standard error, up to
+/// `MAX_ERROR_BYTES`, comes with a failure.
 async fn run_confined(
     program: &'static str,
     args: &'static [&'static str],
@@ -532,7 +554,7 @@ async fn run_confined(
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         // Should this future be dropped (the request cancelled), the
         // child is killed; tokio reaps it.
         .kill_on_drop(true);
@@ -542,7 +564,9 @@ async fn run_confined(
         command.pre_exec(confine);
     }
     let mut child = command.spawn().map_err(|_| RunError::Spawn)?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         kill_and_reap(&mut child).await;
         return Err(RunError::Spawn);
     };
@@ -561,13 +585,24 @@ async fn run_confined(
                 .await
                 .map(|_| out)
         };
-        tokio::join!(feed, read).1
+        // Read to its end, so that the program never waits on it.
+        let errors = async move {
+            let mut kept = Vec::new();
+            let _ = (&mut stderr)
+                .take(MAX_ERROR_BYTES as u64)
+                .read_to_end(&mut kept)
+                .await;
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            kept
+        };
+        let (_, out, errors) = tokio::join!(feed, read, errors);
+        (out, errors)
     };
-    let out = match tokio::time::timeout_at(deadline, exchange).await {
-        Ok(Ok(out)) if out.len() <= output_cap => out,
-        Ok(_) => {
+    let (out, stderr) = match tokio::time::timeout_at(deadline, exchange).await {
+        Ok((Ok(out), stderr)) if out.len() <= output_cap => (out, stderr),
+        Ok((_, stderr)) => {
             kill_and_reap(&mut child).await;
-            return Err(RunError::Failed);
+            return Err(RunError::Failed { stderr });
         }
         Err(_) => {
             kill_and_reap(&mut child).await;
@@ -576,10 +611,10 @@ async fn run_confined(
     };
     match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(out),
-        Ok(Ok(_)) => Err(RunError::Failed),
+        Ok(Ok(_)) => Err(RunError::Failed { stderr }),
         Ok(Err(_)) => {
             kill_and_reap(&mut child).await;
-            Err(RunError::Failed)
+            Err(RunError::Failed { stderr })
         }
         Err(_) => {
             kill_and_reap(&mut child).await;
@@ -932,6 +967,34 @@ mod tests {
         assert_eq!(dct_factor(9, 9, 4), Some(8));
     }
 
+    /// A blank grey picture of `width` × `height`, as a JPEG or a PNG.
+    fn blank(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image::GrayImage::from_pixel(width, height, image::Luma([255]))
+            .write_to(&mut out, format)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_reduction_past_its_deadline_is_abandoned() {
+        let now = std::time::Instant::now();
+        let past = now.checked_sub(Duration::from_secs(1)).unwrap();
+        let later = now + Duration::from_secs(60);
+        for (kind, format) in [
+            (Kind::Jpeg, image::ImageFormat::Jpeg),
+            (Kind::Png, image::ImageFormat::Png),
+        ] {
+            let picture = blank(64, 48, format);
+            assert!(reduce(&picture, kind, later).is_ok(), "{kind:?}");
+            assert_eq!(
+                reduce(&picture, kind, past),
+                Err(ExtractError::TimedOut),
+                "{kind:?}"
+            );
+        }
+    }
+
     #[test]
     fn rows_turn_grey_with_transparency_on_white() {
         let mut out = Vec::new();
@@ -1031,10 +1094,23 @@ mod tests {
     }
 
     #[test]
-    fn an_encrypted_pdf_names_its_encryption() {
-        assert!(mentions_encryption(b"trailer << /Size 6 /Encrypt 7 0 R >>"));
-        assert!(!mentions_encryption(b"trailer << /Size 6 /Root 1 0 R >>"));
-        assert!(!mentions_encryption(b"/Encryp"));
+    fn a_refused_password_is_poppler_saying_so() {
+        assert!(refused_password(
+            b"Command Line Error: Incorrect password\n"
+        ));
+        assert!(refused_password(
+            b"Syntax Error: Couldn't find trailer dictionary\n\
+              Command Line Error: Incorrect password\n"
+        ));
+        // A damaged file, whatever it holds: its bytes are not looked at.
+        assert!(!refused_password(
+            b"Syntax Error: Couldn't find trailer dictionary\n"
+        ));
+        assert!(!refused_password(b""));
+        // A message that echoes the file's own words is no refusal.
+        assert!(!refused_password(
+            b"Syntax Error (12): Unknown operator 'Command Line Error: Incorrect password'\n"
+        ));
     }
 
     /// The children of this process named `name`, from `/proc`, zombies
@@ -1127,8 +1203,81 @@ mod tests {
         let echoed = run_confined("/bin/cat", &[], input.clone(), 4096, deadline).await;
         assert_eq!(echoed.unwrap().len(), 4096);
         let outcome = run_confined("/bin/cat", &[], input, 4095, deadline).await;
-        assert!(matches!(outcome, Err(RunError::Failed)), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(RunError::Failed { .. })),
+            "{outcome:?}"
+        );
         assert_eq!(children_named("cat"), 0);
+    }
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/receipts");
+
+    /// Whether the readers are installed; prints the skip line, which
+    /// fails ci.yml's `test` job, when not.
+    fn readers_present(test: &str) -> bool {
+        let missing: Vec<_> = [TESSERACT, PDFINFO, PDFTOTEXT, PDFTOPPM]
+            .into_iter()
+            .filter(|path| !std::path::Path::new(path).exists())
+            .collect();
+        if !missing.is_empty() {
+            eprintln!("skipping {test}: missing {}", missing.join(", "));
+        }
+        missing.is_empty()
+    }
+
+    /// Past the budget, the reading stops with its error, and the reader it
+    /// was waiting for is killed and reaped.
+    #[tokio::test]
+    #[serial_test::serial(readers)]
+    async fn a_reading_past_its_budget_times_out_and_leaves_no_process() {
+        if !readers_present("a_reading_past_its_budget_times_out_and_leaves_no_process") {
+            return;
+        }
+        let scan = Bytes::from(std::fs::read(format!("{FIXTURES}/receipt-scan.pdf")).unwrap());
+        let budget = Duration::from_millis(150);
+        let started = Instant::now();
+        let outcome = extract_text_within(scan, "application/pdf", budget).await;
+        assert_eq!(outcome, Err(ExtractError::TimedOut));
+        assert!(started.elapsed() < budget + Duration::from_secs(1));
+        for reader in ["pdfinfo", "pdftotext", "pdftoppm", "tesseract"] {
+            assert_eq!(children_named(reader), 0, "{reader}");
+        }
+    }
+
+    /// Tesseract takes a standard input that is no picture for a list of
+    /// pictures to read, by path or URL, one a line: what it is given must
+    /// be a picture, which `sniff` sees to.
+    #[tokio::test]
+    #[serial_test::serial(readers)]
+    async fn tesseract_reads_a_list_of_paths_on_its_standard_input() {
+        if !readers_present("tesseract_reads_a_list_of_paths_on_its_standard_input") {
+            return;
+        }
+        let list = Bytes::from(format!("{FIXTURES}/receipt.png\n"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let read = tesseract(list.clone(), deadline).await.unwrap();
+        assert!(read.contains("TOTAL"), "{read}");
+        assert_eq!(
+            extract_text(list, "image/png").await,
+            Err(ExtractError::UnsupportedType)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_subprocess_gives_its_standard_error() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let outcome = run_confined(
+            "/bin/sh",
+            &["-c", "echo out; echo wrong >&2; exit 3"],
+            Bytes::new(),
+            1024,
+            deadline,
+        )
+        .await;
+        let Err(RunError::Failed { stderr }) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(stderr, b"wrong\n");
     }
 
     #[tokio::test]
