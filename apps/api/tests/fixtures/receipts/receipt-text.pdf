@@ -1,0 +1,49 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 227 242] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+5 0 obj
+<<  /Length 390 >>
+stream
+BT
+/F1 9 Tf
+12 TL
+10 222 Td
+(SUPERMARCHE DU CENTRE) '
+(12 RUE DES LILAS 75011 PARIS) '
+(28/11/2026 10:42) '
+() '
+(LAIT DEMI ECREME 1L        1,15) '
+(PAIN DE MIE COMPLET        1,89) '
+(YAOURT NATURE X4           2,30) '
+(CAFE MOULU 250G            3,49) '
+(POMMES GOLDEN) '
+( 0,812 kg x 2,50 EUR/kg    2,03) '
+() '
+(TOTAL                     10,86) '
+(CB                        10,86) '
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000309 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+751
+%%EOF

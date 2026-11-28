@@ -20,8 +20,21 @@ FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2
 # three fixable CRITICAL CVEs in perl-base, enough to fail the Trivy gate of
 # .github/workflows/image-build.yml. Upgrading here takes them at build time;
 # the cost is that two builds of one commit can differ by those fixes.
+#
+# The readers of a till receipt (#1039, src/receipts/ocr.rs): Tesseract
+# with its French and English models (and the script detection model it
+# depends on), and poppler's pdfinfo, pdftotext and pdftoppm. Pinned to
+# the versions the module's tests and bounds were measured on (arbitrage
+# of 2026-11-28): a security update that supersedes one of them makes this
+# build fail until the pin is moved, rather than changing the readers
+# unseen. The API runs them as confined subprocesses.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates \
+        tesseract-ocr=5.3.0-2 \
+        tesseract-ocr-eng=1:4.1.0-2 \
+        tesseract-ocr-fra=1:4.1.0-2 \
+        tesseract-ocr-osd=1:4.1.0-2 \
+        poppler-utils=22.12.0-2+deb12u3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /workspace/target/release/manage_our_home /usr/local/bin/manage_our_home
 # The orphaned-attachment reconciliation pass (#58) ships alongside the
