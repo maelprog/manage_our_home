@@ -291,6 +291,19 @@ jobs:
           SELECT 1 / (NOT (rolsuper OR rolbypassrls))::int
               FROM pg_roles WHERE rolname = 'app_role';
           SQL
+      # The readers of a till receipt (#1039, apps/api/src/receipts/ocr.rs),
+      # which the API's image carries: tests/receipt_ocr.rs reads its
+      # fixtures with them, and without them prints `skipping <its name>`,
+      # which fails the job (step "Check that no MinIO test skipped
+      # itself"). Ubuntu's releases, not the image's pinned Debian ones:
+      # the tests assert on what any of them reads, not on one version.
+      - name: Install Tesseract and poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra poppler-utils
+          tesseract --version
+          pdftoppm -v
       # The agenda suite asserts on the actual stored objects, not just the
       # `event_attachments` rows (issue #54: deleting an event used to leave
       # its objects behind, and only a real bucket can catch that). Tests
