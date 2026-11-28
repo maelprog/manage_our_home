@@ -208,7 +208,10 @@ pub fn recognise_with(
         (None, count) => (count, None),
     };
     let (quantity, unit) = match quantity {
-        Some(q) if q > 0.0 && q <= MAX_QUANTITY => (Some(q), unit),
+        // Positive already: `parse_pack_size` reads no size of zero and
+        // `parse_count` no count of zero. Each is at most `MAX_QUANTITY`
+        // alone, not their product.
+        Some(q) if q <= MAX_QUANTITY => (Some(q), unit),
         _ => (None, None),
     };
 
@@ -453,6 +456,11 @@ mod tests {
         assert_eq!(quantity("SAUM FUM 4TR"), (None, None));
         // A count of zero is none.
         assert_eq!(quantity("OEUFS X0"), (None, None));
+        // A size of zero is none, and so is a size times a count beyond
+        // `MAX_QUANTITY`, though each one alone is within it.
+        assert_eq!(quantity("LAIT 0L"), (None, None));
+        assert_eq!(quantity("EAU 1000000000L"), size(MAX_QUANTITY, "L"));
+        assert_eq!(quantity("EAU 1000000000L X2"), (None, None));
     }
 
     // -- the abbreviations table ------------------------------------------
