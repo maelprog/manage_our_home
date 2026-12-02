@@ -446,6 +446,10 @@ pub fn build_router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(storage::MAX_UPLOAD_BODY_BYTES)),
         )
         .route(
+            "/groups/{id}/receipts/{receipt_id}/import",
+            post(receipts::import::import_receipt),
+        )
+        .route(
             "/groups/{id}/stock-items/{item_id}/ingredient",
             get(stocks::ingredient_links::get_item_ingredient),
         )

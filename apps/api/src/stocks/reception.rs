@@ -246,6 +246,75 @@ pub(crate) fn candidates(stock: &[StockItemRow]) -> Vec<StockCandidate<'_>> {
         .collect()
 }
 
+/// Writes one article of a lot: added to the stock line `merge_into`, or a
+/// line of its own, created by `created_by` with `category`. Shared by the
+/// reception and the import of a till receipt (#1041). A merge that would
+/// carry the line past `MAX_QUANTITY` is a 400 `quantity_too_large`, into a
+/// line gone meanwhile a 404.
+pub(crate) async fn write_line(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+    created_by: Uuid,
+    line: &Line,
+    category: Option<&str>,
+    merge_into: Option<Uuid>,
+) -> AppResult<StockItemRow> {
+    Ok(match merge_into {
+        // The increment is done by the database, so a concurrent quantity
+        // adjustment is not lost; the guard keeps the sum under
+        // `MAX_QUANTITY` (and `float8` from overflowing) without computing
+        // it first.
+        Some(stock_id) => match sqlx::query_as!(
+            StockItemRow,
+            r#"
+            UPDATE stock_items SET quantity = quantity + $3, updated_at = now()
+            WHERE id = $1 AND group_id = $2 AND quantity <= $4::float8 - $3::float8
+            RETURNING id, group_id, created_by, name, category, quantity, unit, reorder_threshold, expires_on, barcode
+            "#,
+            stock_id,
+            group_id,
+            line.quantity,
+            MAX_QUANTITY,
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        {
+            Some(row) => row,
+            None => {
+                let exists = sqlx::query_scalar!(
+                    r#"SELECT EXISTS (SELECT 1 FROM stock_items WHERE id = $1 AND group_id = $2) AS "exists!""#,
+                    stock_id,
+                    group_id,
+                )
+                .fetch_one(&mut **tx)
+                .await?;
+                return Err(if exists {
+                    AppError::BadRequest("quantity_too_large".into())
+                } else {
+                    AppError::NotFound
+                });
+            }
+        },
+        None => sqlx::query_as!(
+            StockItemRow,
+            r#"
+            INSERT INTO stock_items (group_id, created_by, name, category, quantity, unit, expires_on)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING id, group_id, created_by, name, category, quantity, unit, reorder_threshold, expires_on, barcode
+            "#,
+            group_id,
+            created_by,
+            line.name,
+            category,
+            line.quantity,
+            line.unit,
+            line.expires_on,
+        )
+        .fetch_one(&mut **tx)
+        .await?,
+    })
+}
+
 /// The default proposal for each checked item of the list, pre-filled with
 /// the item's values and no date.
 #[utoipa::path(
@@ -431,60 +500,7 @@ pub async fn receive(
             Target::Lot(creator) => Some(landed[creator]),
             Target::New => None,
         };
-        let row = match merge_into {
-            // The increment is done by the database, so a concurrent
-            // quantity adjustment is not lost; the guard keeps the sum under
-            // `MAX_QUANTITY` (and `float8` from overflowing) without
-            // computing it first.
-            Some(stock_id) => match sqlx::query_as!(
-                StockItemRow,
-                r#"
-                UPDATE stock_items SET quantity = quantity + $3, updated_at = now()
-                WHERE id = $1 AND group_id = $2 AND quantity <= $4::float8 - $3::float8
-                RETURNING id, group_id, created_by, name, category, quantity, unit, reorder_threshold, expires_on, barcode
-                "#,
-                stock_id,
-                group_id,
-                line.quantity,
-                MAX_QUANTITY,
-            )
-            .fetch_optional(&mut *tx)
-            .await?
-            {
-                Some(row) => row,
-                None => {
-                    let exists = sqlx::query_scalar!(
-                        r#"SELECT EXISTS (SELECT 1 FROM stock_items WHERE id = $1 AND group_id = $2) AS "exists!""#,
-                        stock_id,
-                        group_id,
-                    )
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    return Err(if exists {
-                        AppError::BadRequest("quantity_too_large".into())
-                    } else {
-                        AppError::NotFound
-                    });
-                }
-            },
-            None => sqlx::query_as!(
-                StockItemRow,
-                r#"
-                INSERT INTO stock_items (group_id, created_by, name, quantity, unit, expires_on)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                RETURNING id, group_id, created_by, name, category, quantity, unit, reorder_threshold, expires_on, barcode
-                "#,
-                group_id,
-                auth.user_id,
-                line.name,
-                line.quantity,
-                line.unit,
-                line.expires_on,
-            )
-            .fetch_one(&mut *tx)
-            .await?,
-        };
-
+        let row = write_line(&mut tx, group_id, auth.user_id, &line, None, merge_into).await?;
         landed.push(row.id);
         received.push((item.grocery_item_id, line, target.mode(), row));
     }
@@ -796,6 +812,64 @@ mod tests {
             resolve_target(Some(ReceptionMode::Merge), Some(line)).unwrap(),
             Some(line)
         );
+    }
+
+    fn stock_line(name: &str, unit: &str, barcode: Option<&str>) -> StockItemRow {
+        StockItemRow {
+            id: Uuid::from_u128(1),
+            group_id: Uuid::nil(),
+            created_by: Uuid::nil(),
+            name: name.into(),
+            category: None,
+            quantity: 1.0,
+            unit: unit.into(),
+            reorder_threshold: None,
+            expires_on: None,
+            barcode: barcode.map(str::to_string),
+        }
+    }
+
+    /// 800 g of an article scanned in kilograms enter as 0,8 kg, its name
+    /// and date kept (#824).
+    #[test]
+    fn an_article_named_as_a_scanned_line_enters_in_its_unit() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10);
+        let sugar = Line {
+            name: "Sucre en poudre".into(),
+            quantity: 800.0,
+            unit: "g".into(),
+            expires_on: date,
+        };
+        let stock = [stock_line("sucre en poudre", "kg", Some("3017620422003"))];
+        assert_eq!(
+            in_scanned_unit(&sugar, &stock),
+            Line {
+                name: "Sucre en poudre".into(),
+                quantity: 0.8,
+                unit: "kg".into(),
+                expires_on: date,
+            }
+        );
+    }
+
+    /// A line of the same name typed by hand (no barcode), a scanned line of
+    /// another name, or a unit that does not convert: the article as it is.
+    #[test]
+    fn otherwise_the_article_enters_as_it_is() {
+        let sugar = article("Sucre en poudre", "g", None);
+        for stock in [
+            stock_line("Sucre en poudre", "kg", None),
+            stock_line("Sucre glace", "kg", Some("3017620422003")),
+            stock_line("Sucre en poudre", "L", Some("3017620422003")),
+        ] {
+            assert_eq!(
+                in_scanned_unit(&sugar, std::slice::from_ref(&stock)),
+                sugar,
+                "{} {}",
+                stock.name,
+                stock.unit
+            );
+        }
     }
 
     #[test]

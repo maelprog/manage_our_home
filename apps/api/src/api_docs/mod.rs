@@ -155,6 +155,7 @@ pub const SESSION_SCHEME: &str = "session_cookie";
         crate::notifications::preferences::unsubscribe_all,
         crate::notifications::preferences::update_settings,
         crate::notifications::upcoming::list_upcoming,
+        crate::receipts::import::import_receipt,
         crate::receipts::routes::upload_receipt,
         crate::recipes::constraints::add_allergy,
         crate::recipes::constraints::add_dislike,

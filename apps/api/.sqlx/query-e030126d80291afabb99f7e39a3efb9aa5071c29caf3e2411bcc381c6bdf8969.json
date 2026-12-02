@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT storage_key, purchased_on, imported_at FROM receipts\n           WHERE id = $1 AND group_id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "storage_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "receipts",
+            "name": "storage_key"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "purchased_on",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "receipts",
+            "name": "purchased_on"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "imported_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "receipts",
+            "name": "imported_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "e030126d80291afabb99f7e39a3efb9aa5071c29caf3e2411bcc381c6bdf8969"
+}
