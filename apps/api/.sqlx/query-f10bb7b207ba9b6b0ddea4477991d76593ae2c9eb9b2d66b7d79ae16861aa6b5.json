@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT u.id, u.created_at, u.email_verified,\n               EXISTS (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id)\n                   AS \"google_identity!\",\n               EXISTS (SELECT 1 FROM group_members m WHERE m.user_id = u.id)\n                   AS \"group_member!\",\n               EXISTS (SELECT 1 FROM invitations i WHERE i.consumed_by = u.id)\n                   AS \"accepted_invitation!\",\n               EXISTS (SELECT 1 FROM receipts r WHERE r.uploaded_by = u.id)\n                   AS \"receipt_uploader!\",\n               (EXISTS (SELECT 1 FROM groups x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM events x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM event_attachments x WHERE x.uploaded_by = u.id)\n                OR EXISTS (SELECT 1 FROM event_occurrence_completions x\n                           WHERE x.completed_by = u.id)\n                OR EXISTS (SELECT 1 FROM messages x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM stock_items x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM recipes x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM meal_history x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM recipe_selections x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM grocery_items x WHERE x.created_by = u.id)\n                OR EXISTS (SELECT 1 FROM budget_entries x WHERE x.created_by = u.id))\n                   AS \"shared_content_author!\",\n               u.deactivated_at IS NOT NULL AS \"deactivated!\",\n               u.deleted_at IS NOT NULL AS \"deleted!\"\n        FROM users u\n        WHERE NOT u.email_verified AND u.created_at < $1\n        FOR UPDATE OF u\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "email_verified",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email_verified"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "google_identity!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "group_member!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "accepted_invitation!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "receipt_uploader!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "shared_content_author!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "deactivated!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "deleted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f10bb7b207ba9b6b0ddea4477991d76593ae2c9eb9b2d66b7d79ae16861aa6b5"
+}

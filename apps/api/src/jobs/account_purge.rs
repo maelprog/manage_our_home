@@ -27,8 +27,10 @@
 //!   personal rows among the others: the account's own `audit_log`
 //!   entries, the `invitations` it sent (with the third-party addresses
 //!   they hold) and its `calendar_imports` (with their `feed_url`, a
-//!   bearer credential to an external calendar); and its profile photo
-//!   (#467), the `users.avatar_key` cleared and the object deleted;
+//!   bearer credential to an external calendar); the till `receipts` it
+//!   uploaded and their objects (#1042: their expenses stay); and its
+//!   profile photo (#467), the `users.avatar_key` cleared and the object
+//!   deleted;
 //! - kept, attributed to the anonymised row — the content shared with the
 //!   group: `events`, `event_attachments` and their objects,
 //!   `event_occurrence_completions`, `messages`, `stock_items`, `recipes`,
@@ -65,12 +67,13 @@ pub const DEACTIVATION_NOTICE_SUBJECT: &str =
     "Votre compte Manage Our Home désactivé va être supprimé";
 
 /// Polling worker. `pool` must be the `BYPASSRLS` admin pool
-/// (`AppState.admin_db`): thirteen of the tables it deletes from (`groups`
-/// among them) are under forced RLS policies, and on any other role the
-/// pass refuses rather than stamp an account purged with its memberships
-/// left in place. Each pass sends the due warnings first, then purges — deleting the profile photos
-/// of the purged accounts (#467) and the objects of the attachments of the
-/// groups it deleted for being left with no member (#323) — then tells the members who became owners of a group, by this
+/// (`AppState.admin_db`): fourteen of the tables it deletes from (`groups`
+/// and `receipts` among them) are under forced RLS policies, and on any
+/// other role the pass refuses rather than stamp an account purged with its
+/// memberships left in place. Each pass sends the due warnings first, then purges — deleting the profile photos
+/// and the receipts of the purged accounts (#467, #1042) and the objects of
+/// the attachments and receipts of the groups it deleted for being left
+/// with no member (#323) — then tells the members who became owners of a group, by this
 /// pass or since the last one (`groups::succession`).
 pub async fn run(pool: PgPool, email: EmailSender, storage: Storage, frontend_base_url: String) {
     let mut ticker = interval(StdDuration::from_secs(POLL_INTERVAL_SECS));
@@ -197,7 +200,8 @@ where
 
 /// The purge step of [`run`]: [`purge_due_accounts`], then the objects of
 /// the keys it hands back — the purged accounts' profile photos (#467) and
-/// the attachments of the groups deleted with no member left (#323). The
+/// receipts (#1042), and the attachments and receipts of the groups deleted
+/// with no member left (#323). The
 /// objects go once every row is committed; a failure to delete them is
 /// logged and leaves orphans for the daily reconcile pass
 /// (`jobs::attachment_reconcile`).
@@ -259,9 +263,10 @@ pub async fn purge_due_accounts(pool: &PgPool) -> anyhow::Result<Vec<String>> {
 /// lock also makes a concurrent cancellation or reactivation wait for this
 /// transaction, or this transaction wait for it.
 ///
-/// Returns the storage keys of the account's profile photo (#467) and of
-/// the attachments of the groups the purge deleted for being left with no
-/// member ([`delete_if_abandoned`]): their objects are the caller's to
+/// Returns the storage keys of the account's profile photo (#467) and
+/// receipts (#1042), and of the attachments and receipts of the groups the
+/// purge deleted for being left with no member ([`delete_if_abandoned`]):
+/// their objects are the caller's to
 /// delete, the rows naming them being gone.
 pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<String>> {
     let mut tx = crate::db::begin(pool).await?;
@@ -411,6 +416,19 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
     .execute(&mut *tx)
     .await?;
 
+    // The till receipts it uploaded (#1042), in every family, validated or
+    // not: personal, the file possibly showing the last digits of its card
+    // or its loyalty number. Their expenses stay, `receipt_id` dropping to
+    // NULL (0073); their objects are handed to the caller.
+    storage_keys.extend(
+        sqlx::query_scalar!(
+            "DELETE FROM receipts WHERE uploaded_by = $1 RETURNING storage_key",
+            user_id
+        )
+        .fetch_all(&mut *tx)
+        .await?,
+    );
+
     // The photo is personal data, not content shared with a group: the key
     // is cleared below and the object handed to the caller (#467).
     let avatar_key = sqlx::query_scalar!("SELECT avatar_key FROM users WHERE id = $1", user_id)
@@ -473,12 +491,15 @@ async fn delete_if_abandoned(
     if !abandoned {
         return Ok(Vec::new());
     }
-    // The thumbnails' keys with the files' (#774).
+    // The thumbnails' keys with the files' (#774), and the receipts'
+    // (#1042), which cascade from `groups` too.
     let keys = sqlx::query_scalar!(
         r#"SELECT k AS "key!" FROM event_attachments,
                   LATERAL (VALUES (storage_key), (thumbnail_key)) AS keys(k)
            WHERE event_id IN (SELECT id FROM events WHERE group_id = $1)
-             AND k IS NOT NULL"#,
+             AND k IS NOT NULL
+           UNION ALL
+           SELECT storage_key FROM receipts WHERE group_id = $1"#,
         group_id,
     )
     .fetch_all(&mut **tx)

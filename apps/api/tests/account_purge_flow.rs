@@ -131,6 +131,17 @@ async fn seed_personal_rows(db: &PgPool, group: Uuid, event: Uuid, user: Uuid, t
     .execute(db)
     .await
     .unwrap();
+    // A till receipt it uploaded (#1042).
+    sqlx::query(
+        "INSERT INTO receipts (group_id, uploaded_by, storage_key, mime_type, size_bytes)
+         VALUES ($1, $2, 'receipts/' || $1 || '/' || $3, 'image/jpeg', 10)",
+    )
+    .bind(group)
+    .bind(user)
+    .bind(tag)
+    .execute(db)
+    .await
+    .unwrap();
     // A family item an expiry recap announced to the account (#700).
     sqlx::query(
         "WITH item AS (
@@ -236,6 +247,10 @@ async fn personal_rows(db: &PgPool, user: Uuid) -> Vec<(&'static str, i64)> {
             "SELECT count(*) FROM calendar_imports WHERE created_by = $1",
         ),
         (
+            "receipts",
+            "SELECT count(*) FROM receipts WHERE uploaded_by = $1",
+        ),
+        (
             "push_subscriptions",
             "SELECT count(*) FROM push_subscriptions WHERE user_id = $1 AND platform = 'web'",
         ),
@@ -302,6 +317,7 @@ fn all(n: i64) -> Vec<(&'static str, i64)> {
         "audit_log",
         "invitations",
         "calendar_imports",
+        "receipts",
         "push_subscriptions",
         "push_subscriptions fcm",
         "stock_expiry_announcements",
@@ -896,10 +912,40 @@ async fn a_group_left_with_no_member_is_deleted_with_its_content(db: PgPool) {
     let shared = insert_group(&db, "Partagé", keeper).await;
     add_member(&db, shared, owning, "standard").await;
     let shared_event = insert_event(&db, shared, owning).await;
+    // #1042: a receipt another account uploaded to the abandoned group (a
+    // member since gone), and one the purged account uploaded to the group
+    // that stays.
+    for (in_group, by, key) in [
+        (group, keeper, "receipts/abandoned"),
+        (shared, owning, "receipts/own"),
+    ] {
+        sqlx::query(
+            "INSERT INTO receipts (group_id, uploaded_by, storage_key, mime_type, size_bytes)
+             VALUES ($1, $2, $3, 'image/jpeg', 10)",
+        )
+        .bind(in_group)
+        .bind(by)
+        .bind(key)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
 
     let keys = purge_account(&db, owning).await.unwrap();
 
-    assert_eq!(keys, vec![format!("{group}/{event}/photo")]);
+    assert_eq!(
+        keys,
+        vec![
+            format!("{group}/{event}/photo"),
+            "receipts/abandoned".to_string(),
+            "receipts/own".to_string(),
+        ]
+    );
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM receipts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(receipts, 0);
     assert!(user_row(&db, owning).await.deleted_at.is_some());
     assert!(!group_exists(&db, group).await);
     for (table, id) in [("events", event), ("events", shared_event)] {

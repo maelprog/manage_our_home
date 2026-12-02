@@ -690,7 +690,17 @@ pub async fn delete_group(
     // which objects each row owned.
     // Collect the keys and drop the objects first, the same order (and for
     // the same reason) as the per-event delete; see `delete_objects`.
-    let storage_keys = attachments::storage_keys_for_group(&mut tx, group_id).await?;
+    let mut storage_keys = attachments::storage_keys_for_group(&mut tx, group_id).await?;
+    // The family's till receipts (#1042) cascade from `groups` too. Under
+    // their policy, family isolation only: the owner reads them all.
+    storage_keys.extend(
+        sqlx::query_scalar!(
+            "SELECT storage_key FROM receipts WHERE group_id = $1",
+            group_id
+        )
+        .fetch_all(&mut *tx)
+        .await?,
+    );
     attachments::delete_objects(&state.storage, &storage_keys).await?;
 
     sqlx::query!("DELETE FROM groups WHERE id = $1", group_id)

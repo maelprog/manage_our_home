@@ -1,5 +1,6 @@
 //! `reconcile-attachments` — deletes objects in MinIO that no
-//! `event_attachments` row (#58) nor `users.avatar_key` (#467) points at.
+//! `event_attachments` row (#58), `users.avatar_key` (#467) nor
+//! `receipts.storage_key` (#1036) points at.
 //!
 //! Dry-run by default; `--apply` deletes. The API also runs this pass
 //! daily with deletion on (`src/jobs/attachment_reconcile.rs`, #215); this

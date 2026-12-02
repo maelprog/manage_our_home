@@ -16,6 +16,10 @@
 //! Since #908 it also closes, then deletes six months later, the reports on
 //! publications of the shared recipe library.
 //!
+//! Since #1042 it deletes the till receipts past their use, rows and files:
+//! read and never validated, after 24 hours; imported, once no expense
+//! names them, 30 days after the import ([`purge_receipts`]).
+//!
 //! The pass also deletes the login lock's counters past their own bound
 //! (`auth::throttle::purge_cutoff`, half an hour, #427): not a retention
 //! period of its own, the instant past which no counter can still count.
@@ -30,6 +34,7 @@ use tokio::time::{interval, MissedTickBehavior};
 use crate::attachment_reconcile::ensure_bypasses_rls;
 use crate::auth::session::SESSION_IDLE_TIMEOUT_DAYS;
 use crate::jobs::single_runner::{exclusively, Job};
+use crate::storage::Storage;
 
 /// Rolling six months, the CNIL's recommendation for access logs
 /// (délib. 2021-122). The décret n° 2021-1362 minimum of one year was
@@ -61,6 +66,14 @@ pub const NOTIFICATION_RETENTION_DAYS: i64 = 30;
 /// (`lapsed`); an open report is kept until it is closed (user's decision
 /// of 2026-11-20).
 pub const LIBRARY_REPORT_RETENTION_MONTHS: u32 = 6;
+/// A till receipt read and never validated (#1042): the member has 24
+/// hours to import it; past them, its file — which may show the last digits
+/// of a card or a loyalty number — has no purpose left.
+pub const PENDING_RECEIPT_RETENTION_HOURS: i64 = 24;
+/// A receipt imported to the budget without a single priced line, or whose
+/// expenses were all deleted since, proves nothing: it goes 30 days after
+/// its import (user's decision of 2026-12-02, #1042).
+pub const UNSPENT_RECEIPT_RETENTION_DAYS: i64 = 30;
 
 /// The instant, per table, before which a row has outlived its retention.
 ///
@@ -86,6 +99,12 @@ pub struct RetentionCutoffs {
     pub session_idle: DateTime<Utc>,
     /// `users.created_at` of an unverified account older than this goes.
     pub unverified_account: DateTime<Utc>,
+    /// `receipts.created_at` of a receipt never validated older than this
+    /// goes (#1042).
+    pub pending_receipt: DateTime<Utc>,
+    /// `receipts.imported_at` of a receipt no expense names older than
+    /// this goes (#1042).
+    pub unspent_receipt: DateTime<Utc>,
     /// The pass's clock, against which `expires_at`/`revoked_at` are read.
     pub now: DateTime<Utc>,
 }
@@ -110,6 +129,13 @@ pub struct AccountForRetention {
     /// (0073): deleting the account would fail, and the whole pass with it
     /// (#1048).
     pub receipt_uploader: bool,
+    /// The author of content shared with a group — an event, an
+    /// attachment, a ticked task, a message, a stock line, a recipe, a
+    /// meal, a selection, a grocery item, an expense, a group (#1042).
+    /// Those keys have no `ON DELETE` (0075 gave one to the others): the
+    /// content is the family's and stays (`account_purge`), so the account
+    /// has been used and is kept, as a member is.
+    pub shared_content_author: bool,
     /// Deactivated by the superadmin: `account_purge` owns it, two years
     /// with a notice, and the address stays refused to `register`.
     pub deactivated: bool,
@@ -129,8 +155,34 @@ impl AccountForRetention {
             && !self.group_member
             && !self.accepted_invitation
             && !self.receipt_uploader
+            && !self.shared_content_author
             && !self.deactivated
             && !self.deleted
+    }
+}
+
+/// What the purge reads of a till receipt (#1042) to decide whether it
+/// has outlived its purpose.
+#[derive(Debug, Clone, Copy)]
+pub struct ReceiptForRetention {
+    pub created_at: DateTime<Utc>,
+    /// `None`: read, never validated.
+    pub imported_at: Option<DateTime<Utc>>,
+    /// An expense names it (`budget_entries.receipt_id`).
+    pub expenses: bool,
+}
+
+impl ReceiptForRetention {
+    /// A receipt never validated goes once strictly older than
+    /// `cutoffs.pending_receipt`; one imported goes once its import is
+    /// strictly older than `cutoffs.unspent_receipt` and no expense names
+    /// it any more — imported without a priced line, or its expenses
+    /// deleted since. One an expense still names is its proof, and stays.
+    pub fn is_purgeable(&self, cutoffs: &RetentionCutoffs) -> bool {
+        match self.imported_at {
+            None => self.created_at < cutoffs.pending_receipt,
+            Some(imported_at) => !self.expenses && imported_at < cutoffs.unspent_receipt,
+        }
     }
 }
 
@@ -152,6 +204,8 @@ impl RetentionCutoffs {
                 .unwrap_or(DateTime::<Utc>::MIN_UTC),
             session_idle: now - Duration::days(SESSION_IDLE_TIMEOUT_DAYS),
             unverified_account: now - Duration::days(UNVERIFIED_ACCOUNT_RETENTION_DAYS),
+            pending_receipt: now - Duration::hours(PENDING_RECEIPT_RETENTION_HOURS),
+            unspent_receipt: now - Duration::days(UNSPENT_RECEIPT_RETENTION_DAYS),
             now,
         }
     }
@@ -188,32 +242,41 @@ pub struct PurgeCounts {
 }
 
 /// Polling worker, `account_purge`'s shape. `pool` must be the `BYPASSRLS`
-/// admin pool (`AppState.admin_db`): `invitations` is under a forced RLS
-/// policy, and on any other role the pass refuses rather than delete
-/// nothing from it and report success.
+/// admin pool (`AppState.admin_db`): `invitations` and `receipts` are under
+/// a forced RLS policy, and on any other role the pass refuses rather than
+/// delete nothing from them and report success. `storage` holds the
+/// receipts' files.
 ///
 /// The first tick fires at startup, so a process restarted more often
 /// than hourly still purges.
-pub async fn run(pool: PgPool) {
+pub async fn run(pool: PgPool, storage: Storage) {
     let mut ticker = interval(PURGE_INTERVAL);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        match scheduled_pass(&pool, RetentionCutoffs::at(Utc::now())).await {
-            Ok(Some(counts)) => tracing::info!(?counts, "retention purge pass done"),
+        match scheduled_pass(&pool, &storage, RetentionCutoffs::at(Utc::now())).await {
+            Ok(Some((counts, receipts))) => {
+                tracing::info!(?counts, ?receipts, "retention purge pass done")
+            }
             Ok(None) => tracing::debug!("retention purge pass skipped: another process runs it"),
             Err(e) => tracing::error!(error = ?e, "retention purge job failed"),
         }
     }
 }
 
-/// [`purge`], unless another process is running it (#426): `None` then,
-/// and nothing is deleted by this one.
+/// [`purge`] then [`purge_receipts`], unless another process is running
+/// them (#426): `None` then, and nothing is deleted by this one.
 pub async fn scheduled_pass(
     pool: &PgPool,
+    storage: &Storage,
     cutoffs: RetentionCutoffs,
-) -> anyhow::Result<Option<PurgeCounts>> {
-    exclusively(pool, Job::RetentionPurge, purge(pool, cutoffs)).await
+) -> anyhow::Result<Option<(PurgeCounts, ReceiptPurgeCounts)>> {
+    let pass = async {
+        let counts = purge(pool, cutoffs).await?;
+        let receipts = purge_receipts(pool, storage, cutoffs).await?;
+        anyhow::Ok((counts, receipts))
+    };
+    exclusively(pool, Job::RetentionPurge, pass).await
 }
 
 /// One pass, in one transaction. `cutoffs` is a parameter so the flow
@@ -261,6 +324,19 @@ pub async fn purge(pool: &PgPool, cutoffs: RetentionCutoffs) -> anyhow::Result<P
                    AS "accepted_invitation!",
                EXISTS (SELECT 1 FROM receipts r WHERE r.uploaded_by = u.id)
                    AS "receipt_uploader!",
+               (EXISTS (SELECT 1 FROM groups x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM events x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM event_attachments x WHERE x.uploaded_by = u.id)
+                OR EXISTS (SELECT 1 FROM event_occurrence_completions x
+                           WHERE x.completed_by = u.id)
+                OR EXISTS (SELECT 1 FROM messages x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM stock_items x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM recipes x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM meal_history x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM recipe_selections x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM grocery_items x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM budget_entries x WHERE x.created_by = u.id))
+                   AS "shared_content_author!",
                u.deactivated_at IS NOT NULL AS "deactivated!",
                u.deleted_at IS NOT NULL AS "deleted!"
         FROM users u
@@ -281,6 +357,7 @@ pub async fn purge(pool: &PgPool, cutoffs: RetentionCutoffs) -> anyhow::Result<P
                 group_member: u.group_member,
                 accepted_invitation: u.accepted_invitation,
                 receipt_uploader: u.receipt_uploader,
+                shared_content_author: u.shared_content_author,
                 deactivated: u.deactivated,
                 deleted: u.deleted,
             }
@@ -399,6 +476,95 @@ pub async fn purge(pool: &PgPool, cutoffs: RetentionCutoffs) -> anyhow::Result<P
     })
 }
 
+/// Till receipts deleted by one pass (#1042).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReceiptPurgeCounts {
+    /// Read and never validated, past [`PENDING_RECEIPT_RETENTION_HOURS`].
+    pub pending: u64,
+    /// Imported, named by no expense, past
+    /// [`UNSPENT_RECEIPT_RETENTION_DAYS`] after the import.
+    pub unspent: u64,
+}
+
+/// The receipts [`ReceiptForRetention::is_purgeable`] names, rows then
+/// objects: the rows go in one transaction, the objects once it has
+/// committed, as the account purge's. An object whose deletion fails is
+/// logged and left to the daily sweep of orphans
+/// (`jobs::attachment_reconcile`); the other order would leave rows
+/// pointing at objects already gone when the transaction rolls back.
+pub async fn purge_receipts(
+    pool: &PgPool,
+    storage: &Storage,
+    cutoffs: RetentionCutoffs,
+) -> anyhow::Result<ReceiptPurgeCounts> {
+    let (counts, keys) = purge_receipt_rows(pool, cutoffs).await?;
+    if let Err(e) = storage.delete_objects(&keys).await {
+        tracing::error!(error = ?e, "retention purge: receipt objects not deleted");
+    }
+    Ok(counts)
+}
+
+/// The rows of [`purge_receipts`], and the storage keys they named.
+async fn purge_receipt_rows(
+    pool: &PgPool,
+    cutoffs: RetentionCutoffs,
+) -> anyhow::Result<(ReceiptPurgeCounts, Vec<String>)> {
+    let mut tx = crate::db::begin(pool).await?;
+    ensure_bypasses_rls(&mut tx).await.context(
+        "retention purge refusing to purge receipts: `receipts` is FORCE ROW LEVEL SECURITY, \
+         so on a role that does not bypass it the DELETE matches no row and the pass would \
+         report having erased receipts it left in place. Point ADMIN_DATABASE_URL at the \
+         BYPASSRLS admin_role (see apps/api/README.md).",
+    )?;
+    // Read first, decided by `ReceiptForRetention`, then deleted by id, as
+    // the unverified accounts are. `FOR UPDATE` waits for an import in
+    // progress, which locks the row too (`receipts::import`): the row is
+    // then read again, imported or gone. The `WHERE` leaves out the
+    // receipts an expense still names, so the hourly pass neither reads
+    // nor locks the proofs that stay.
+    let candidates = sqlx::query!(
+        r#"
+        SELECT r.id, r.created_at, r.imported_at,
+               EXISTS (SELECT 1 FROM budget_entries b WHERE b.receipt_id = r.id)
+                   AS "expenses!"
+        FROM receipts r
+        WHERE (r.imported_at IS NULL AND r.created_at < $1)
+           OR (r.imported_at < $2
+               AND NOT EXISTS (SELECT 1 FROM budget_entries b WHERE b.receipt_id = r.id))
+        FOR UPDATE OF r
+        "#,
+        cutoffs.pending_receipt,
+        cutoffs.unspent_receipt
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut counts = ReceiptPurgeCounts::default();
+    let mut ids = Vec::new();
+    for r in candidates {
+        let receipt = ReceiptForRetention {
+            created_at: r.created_at,
+            imported_at: r.imported_at,
+            expenses: r.expenses,
+        };
+        if !receipt.is_purgeable(&cutoffs) {
+            continue;
+        }
+        match receipt.imported_at {
+            None => counts.pending += 1,
+            Some(_) => counts.unspent += 1,
+        }
+        ids.push(r.id);
+    }
+    let keys = sqlx::query_scalar!(
+        "DELETE FROM receipts WHERE id = ANY($1) RETURNING storage_key",
+        &ids
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((counts, keys))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +678,7 @@ mod tests {
             group_member: false,
             accepted_invitation: false,
             receipt_uploader: false,
+            shared_content_author: false,
             deactivated: false,
             deleted: false,
         }
@@ -595,6 +762,13 @@ mod tests {
                 },
             ),
             (
+                "author",
+                AccountForRetention {
+                    shared_content_author: true,
+                    ..old
+                },
+            ),
+            (
                 "deactivated",
                 AccountForRetention {
                     deactivated: true,
@@ -611,6 +785,58 @@ mod tests {
         ] {
             assert!(!account.is_purgeable_unverified(&cutoffs), "{what}");
         }
+    }
+
+    /// #1042: a receipt read and never validated keeps 24 hours; one
+    /// imported to the budget without a single expense keeps 30 days
+    /// after its import (user's decision of 2026-12-02).
+    #[test]
+    fn receipts_keep_24_hours_unvalidated_and_30_days_without_an_expense() {
+        let cutoffs = RetentionCutoffs::at(now());
+        assert_eq!(cutoffs.pending_receipt, now() - Duration::hours(24));
+        assert_eq!(cutoffs.unspent_receipt, now() - Duration::days(30));
+    }
+
+    fn receipt(
+        created_at: DateTime<Utc>,
+        imported_at: Option<DateTime<Utc>>,
+        expenses: bool,
+    ) -> ReceiptForRetention {
+        ReceiptForRetention {
+            created_at,
+            imported_at,
+            expenses,
+        }
+    }
+
+    #[test]
+    fn an_unvalidated_receipt_goes_past_24_hours_and_not_before() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let hour = Duration::hours(1);
+        assert!(receipt(now() - hour * 25, None, false).is_purgeable(&cutoffs));
+        assert!(!receipt(now() - hour, None, false).is_purgeable(&cutoffs));
+        // Strictly older than the cutoff, as every other table of the pass.
+        assert!(!receipt(cutoffs.pending_receipt, None, false).is_purgeable(&cutoffs));
+    }
+
+    /// The proof of its expenses: kept as long as one of them points at it,
+    /// however old.
+    #[test]
+    fn an_imported_receipt_with_an_expense_is_kept() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let long_ago = now() - Duration::days(3650);
+        assert!(!receipt(long_ago, Some(long_ago), true).is_purgeable(&cutoffs));
+    }
+
+    #[test]
+    fn an_imported_receipt_without_an_expense_goes_30_days_after_its_import() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let created = now() - Duration::days(400);
+        let minute = Duration::minutes(1);
+        let imported = |at| receipt(created, Some(at), false);
+        assert!(imported(cutoffs.unspent_receipt - minute).is_purgeable(&cutoffs));
+        assert!(!imported(cutoffs.unspent_receipt).is_purgeable(&cutoffs));
+        assert!(!imported(now() - Duration::days(29)).is_purgeable(&cutoffs));
     }
 
     /// The idle cutoff dates the end of a session by

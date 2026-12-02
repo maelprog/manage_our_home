@@ -37,8 +37,8 @@ use crate::AppState;
 /// under `budget_settings`. Secrets
 /// are left out: session ids (they are the session cookie), invitation and
 /// email tokens, OAuth refresh tokens, attachment and profile photo storage
-/// keys and ICS feed URLs. Attachments and the profile photo come as
-/// metadata plus a short-lived presigned URL.
+/// keys and ICS feed URLs. Attachments, till receipts (#1042) and the
+/// profile photo come as metadata plus a short-lived presigned URL.
 #[utoipa::path(
     get,
     path = "/account/export",
@@ -200,6 +200,8 @@ pub async fn export_account(
     // (storage_key, the attachment's JSON) — presigned once every group has
     // been read, outside any transaction.
     let mut attachments: Vec<(String, Value)> = Vec::new();
+    // The same for the receipts (#1042).
+    let mut receipts: Vec<(String, Value)> = Vec::new();
 
     for group in &scope {
         let group_id = group.group_id;
@@ -323,6 +325,29 @@ pub async fn export_account(
                     "id": a.id, "event_id": a.event_id, "group_id": group_id,
                     "filename": a.filename, "mime_type": a.mime_type,
                     "size_bytes": a.size_bytes, "created_at": a.created_at,
+                }),
+            )
+        }));
+
+        // The till receipts the caller uploaded (#1042): what the reading
+        // found on them, and the file, like an attachment's.
+        let receipt_rows = sqlx::query!(
+            r#"SELECT id, storage_key, mime_type, size_bytes, store_name, purchased_on,
+                      created_at, imported_at
+               FROM receipts WHERE group_id = $1 AND uploaded_by = $2 ORDER BY created_at, id"#,
+            group_id,
+            auth.user_id
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        receipts.extend(receipt_rows.into_iter().map(|r| {
+            (
+                r.storage_key,
+                json!({
+                    "id": r.id, "group_id": group_id, "mime_type": r.mime_type,
+                    "size_bytes": r.size_bytes, "store_name": r.store_name,
+                    "purchased_on": r.purchased_on, "created_at": r.created_at,
+                    "imported_at": r.imported_at,
                 }),
             )
         }));
@@ -605,6 +630,13 @@ pub async fn export_account(
         }
         c.event_attachments
             .push(export::with_download_url(attachment, url));
+    }
+    for (storage_key, receipt) in receipts {
+        let url = state.storage.presigned_get_url(&storage_key).await;
+        if let Err(error) = &url {
+            tracing::warn!(%error, "export: receipt link not signed");
+        }
+        c.receipts.push(export::with_download_url(receipt, url));
     }
 
     // Account-level tables, not family-scoped and not under RLS.
