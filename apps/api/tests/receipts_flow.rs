@@ -1,5 +1,6 @@
 //! `POST /groups/{id}/receipts` (#1040): a till receipt uploaded, read and
-//! proposed as stock lines.
+//! proposed as stock lines; `POST /groups/{id}/receipts/{receipt_id}/import`
+//! (#1041): its lines, corrected, written to the stock and the budget.
 //!
 //! The readings need the readers of the API's image (Tesseract, poppler)
 //! and a real MinIO for the object; a test that needs either and finds it
@@ -519,4 +520,585 @@ async fn neither_the_text_read_nor_the_file_reach_the_logs(db: PgPool) {
     for answer in &answers {
         assert!(!answer.contains("TOTAL"), "{answer}");
     }
+}
+
+// -- Import (#1041) -----------------------------------------------------------
+
+/// A router on the real MinIO, readers or not: the import reads no file.
+fn router_on_minio(db: &PgPool, test: &str) -> Option<(axum::Router, aws_sdk_s3::Client, String)> {
+    let Some((s3, bucket)) = real_minio_from_env() else {
+        eprintln!(
+            "skipping {test}: no MINIO_ENDPOINT/ACCESS_KEY/SECRET_KEY/BUCKET in the environment"
+        );
+        return None;
+    };
+    let router = test_router_with_storage(
+        db.clone(),
+        manage_our_home::storage::Storage::new(s3.clone(), bucket.clone()),
+    );
+    Some((router, s3, bucket))
+}
+
+/// A ticket of `group` read and not imported, uploaded by `name`'s account
+/// (`family`), as `POST /groups/{id}/receipts` stores it: its id and its
+/// storage key. The object itself is not written.
+async fn stored_receipt(
+    db: &PgPool,
+    group: &str,
+    name: &str,
+    purchased_on: Option<chrono::NaiveDate>,
+) -> (Uuid, String) {
+    let key = format!("receipts/{group}/{}", Uuid::new_v4());
+    let id = sqlx::query_scalar(
+        "INSERT INTO receipts (group_id, uploaded_by, storage_key, mime_type, size_bytes, store_name, purchased_on)
+         SELECT $1::uuid, id, $2, 'image/png', 4, 'SUPERMARCHE DU CENTRE', $3 FROM users WHERE email = $4
+         RETURNING id",
+    )
+    .bind(group)
+    .bind(&key)
+    .bind(purchased_on)
+    .bind(format!("{name}@example.test"))
+    .fetch_one(db)
+    .await
+    .unwrap();
+    (id, key)
+}
+
+async fn import(
+    router: &axum::Router,
+    cookie: &str,
+    group: &str,
+    receipt: Uuid,
+    body: serde_json::Value,
+) -> axum::http::Response<axum::body::Body> {
+    call(
+        router,
+        Method::POST,
+        &format!("/groups/{group}/receipts/{receipt}/import"),
+        Some(cookie),
+        Some(body),
+    )
+    .await
+}
+
+/// The ticket's `imported_at`: `None` once its row is deleted, `Some(None)`
+/// for a ticket not imported.
+async fn receipt_state(
+    db: &PgPool,
+    receipt: Uuid,
+) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
+    sqlx::query_scalar("SELECT imported_at FROM receipts WHERE id = $1")
+        .bind(receipt)
+        .fetch_optional(db)
+        .await
+        .unwrap()
+}
+
+async fn stock_line(
+    router: &axum::Router,
+    cookie: &str,
+    group: &str,
+    body: serde_json::Value,
+) -> Uuid {
+    let res = call(
+        router,
+        Method::POST,
+        &format!("/groups/{group}/stock-items"),
+        Some(cookie),
+        Some(body),
+    )
+    .await;
+    assert_status(&res, StatusCode::CREATED);
+    json_body(res).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// The stock, by name: name, quantity, unit, category.
+async fn stock_rows(db: &PgPool) -> Vec<(String, f64, String, Option<String>)> {
+    sqlx::query_as("SELECT name, quantity, unit, category FROM stock_items ORDER BY name")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+/// Imported without `to_budget`: the lines enter the stock — merged into
+/// the line of the same name and unit, or made lines of their own with
+/// their category and date — an excluded line is not written, no expense
+/// is, and the ticket is deleted, its object and its row: a second import
+/// is then a 404.
+#[sqlx::test]
+#[serial]
+async fn imported_to_the_stock_alone_the_ticket_is_deleted(db: PgPool) {
+    let test = "imported_to_the_stock_alone_the_ticket_is_deleted";
+    let Some((router, s3, bucket)) = router_on_minio(&db, test) else {
+        return;
+    };
+    let (cookie, group) = family(&router, &db, "stock-only").await;
+    let milk = stock_line(
+        &router,
+        &cookie,
+        &group,
+        json!({"name": "Lait demi ecreme", "quantity": 1.0, "unit": "L"}),
+    )
+    .await;
+    let (receipt, key) = stored_receipt(&db, &group, "stock-only", None).await;
+    manage_our_home::storage::Storage::new(s3.clone(), bucket.clone())
+        .put_object(&key, bytes::Bytes::from_static(b"\x89PNG"), "image/png")
+        .await
+        .unwrap();
+
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"lines": [
+            {"name": "Lait demi ecreme", "quantity": 2.0, "unit": "L", "price_cents": 230},
+            {"name": "Sac cabas", "quantity": 1.0, "excluded": true},
+            {"name": " Pain de mie complet ", "quantity": 1.0, "category": "Boulangerie",
+             "expires_on": "2026-12-10", "price_cents": 189},
+        ]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let answer = json_body(res).await;
+    assert_eq!(answer["kept"], false);
+    let lines = answer["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["index"], 0);
+    assert_eq!(lines[0]["mode"], "merge");
+    assert_eq!(lines[0]["stock_item"]["id"], milk.to_string());
+    assert_eq!(lines[1]["index"], 2);
+    assert_eq!(lines[1]["mode"], "new");
+    assert_eq!(lines[1]["stock_item"]["expires_on"], "2026-12-10");
+    assert!(lines.iter().all(|l| l["budget_entry"].is_null()));
+
+    assert_eq!(
+        stock_rows(&db).await,
+        [
+            ("Lait demi ecreme".into(), 3.0, "L".into(), None),
+            (
+                "Pain de mie complet".into(),
+                1.0,
+                "unité".into(),
+                Some("Boulangerie".into())
+            ),
+        ]
+    );
+    assert_eq!(stock_and_budget_rows(&db).await, (2, 0));
+    assert_eq!(
+        receipt_state(&db, receipt).await,
+        None,
+        "the row is deleted"
+    );
+    assert!(
+        s3.head_object()
+            .bucket(&bucket)
+            .key(&key)
+            .send()
+            .await
+            .is_err(),
+        "the object is deleted"
+    );
+
+    let again = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"lines": [{"name": "Pain", "quantity": 1.0}]}),
+    )
+    .await;
+    assert_status(&again, StatusCode::NOT_FOUND);
+    assert_eq!(stock_and_budget_rows(&db).await, (2, 0));
+}
+
+/// The object is deleted before the import commits: storage failing, the
+/// import is refused and nothing of it is written — the ticket stays, not
+/// imported.
+#[sqlx::test]
+#[serial]
+async fn storage_failing_an_import_without_the_budget_writes_nothing(db: PgPool) {
+    // The tests' default storage answers nothing (`common::test_state`).
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "storage-down").await;
+    let (receipt, _) = stored_receipt(&db, &group, "storage-down", None).await;
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"lines": [{"name": "Pain", "quantity": 1.0}]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+    assert_eq!(receipt_state(&db, receipt).await, Some(None));
+}
+
+/// `(name, amount_cents, spent_at, category_id, paid_by, receipt_id)`.
+type EntryRow = (
+    String,
+    i64,
+    chrono::NaiveDate,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+
+/// Every expense, by name.
+async fn entry_rows(db: &PgPool) -> Vec<EntryRow> {
+    sqlx::query_as(
+        "SELECT name, amount_cents, spent_at, category_id, paid_by, receipt_id
+         FROM budget_entries ORDER BY name",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+async fn user_id(db: &PgPool, name: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind(format!("{name}@example.test"))
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn budget_category(
+    router: &axum::Router,
+    cookie: &str,
+    group: &str,
+    body: serde_json::Value,
+) -> Uuid {
+    let res = call(
+        router,
+        Method::POST,
+        &format!("/groups/{group}/budget-categories"),
+        Some(cookie),
+        Some(body),
+    )
+    .await;
+    assert_status(&res, StatusCode::CREATED);
+    json_body(res).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// With `to_budget`: the stock as without, and one expense per line priced
+/// above 0 — its amount the line's cents exactly, dated the ticket's day,
+/// in its budget category, paid by the payer named, `receipt_id` set. The
+/// ticket is kept, `imported_at` set, and a second import is a 409 that
+/// writes nothing.
+#[sqlx::test]
+#[serial]
+async fn imported_to_the_budget_each_priced_line_is_an_expense(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "budget").await;
+    let owner = user_id(&db, "budget").await;
+    let food = budget_category(
+        &router,
+        &cookie,
+        &group,
+        json!({"name": "Alimentation", "color": "blue"}),
+    )
+    .await;
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+    let (receipt, _) = stored_receipt(&db, &group, "budget", Some(day)).await;
+
+    let body = json!({
+        "to_budget": true,
+        "paid_by": owner,
+        "lines": [
+            {"name": "Lait demi ecreme", "quantity": 1.0, "unit": "L", "price_cents": 115,
+             "budget_category_id": food},
+            {"name": "Pommes golden", "quantity": 0.812, "unit": "kg", "price_cents": 203},
+            {"name": "Sac offert", "quantity": 1.0, "price_cents": 0},
+            {"name": "Bon de réduction", "quantity": 1.0},
+            {"name": "Café moulu", "quantity": 250.0, "unit": "g", "price_cents": 349,
+             "excluded": true},
+        ],
+    });
+    let res = import(&router, &cookie, &group, receipt, body.clone()).await;
+    assert_status(&res, StatusCode::OK);
+    let answer = json_body(res).await;
+    assert_eq!(answer["kept"], true);
+    let lines = answer["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["budget_entry"]["amount"], 1.15);
+    assert_eq!(lines[0]["budget_entry"]["category_id"], food.to_string());
+    assert!(lines[2]["budget_entry"].is_null());
+    assert!(lines[3]["budget_entry"].is_null());
+
+    assert_eq!(
+        entry_rows(&db).await,
+        [
+            (
+                "Lait demi ecreme".into(),
+                115,
+                day,
+                Some(food),
+                Some(owner),
+                Some(receipt)
+            ),
+            (
+                "Pommes golden".into(),
+                203,
+                day,
+                None,
+                Some(owner),
+                Some(receipt)
+            ),
+        ]
+    );
+    assert_eq!(stock_and_budget_rows(&db).await, (4, 2));
+    assert!(receipt_state(&db, receipt).await.unwrap().is_some());
+
+    let again = import(&router, &cookie, &group, receipt, body).await;
+    assert_status(&again, StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(again).await,
+        json!({"error": "receipt_already_imported"})
+    );
+    assert_eq!(stock_and_budget_rows(&db).await, (4, 2));
+}
+
+/// One line refused refuses the import, wherever it stands and whatever
+/// refuses it: a quantity, a price, a merge with nothing to merge into, a
+/// budget category of another family; so does a payer outside the family.
+/// Nothing is written, and the ticket stays to import.
+#[sqlx::test]
+#[serial]
+async fn one_invalid_line_writes_nothing(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "invalid").await;
+    let (other_cookie, other_group) = family(&router, &db, "elsewhere").await;
+    let foreign = budget_category(
+        &router,
+        &other_cookie,
+        &other_group,
+        json!({"name": "Ailleurs", "color": "blue"}),
+    )
+    .await;
+    let stranger = user_id(&db, "elsewhere").await;
+    let (receipt, _) = stored_receipt(&db, &group, "invalid", None).await;
+    let good = json!({"name": "Pain", "quantity": 1.0, "price_cents": 189});
+
+    for (bad, to_budget, status, answer) in [
+        (
+            json!({"name": "Lait", "quantity": 0.0, "price_cents": 115}),
+            false,
+            StatusCode::BAD_REQUEST,
+            json!({"error": "quantity_must_be_positive"}),
+        ),
+        (
+            json!({"name": "Lait", "quantity": 1.0, "price_cents": -115}),
+            true,
+            StatusCode::BAD_REQUEST,
+            json!({"error": "amount_must_be_non_negative"}),
+        ),
+        (
+            json!({"name": "Lait", "quantity": 1.0, "mode": "merge"}),
+            true,
+            StatusCode::CONFLICT,
+            json!({"error": "no_stock_to_merge"}),
+        ),
+        (
+            json!({"name": "Lait", "quantity": 1.0, "price_cents": 115,
+                   "budget_category_id": foreign}),
+            true,
+            StatusCode::NOT_FOUND,
+            json!({"error": "not_found"}),
+        ),
+    ] {
+        let res = import(
+            &router,
+            &cookie,
+            &group,
+            receipt,
+            json!({"to_budget": to_budget, "lines": [good, bad]}),
+        )
+        .await;
+        assert_status(&res, status);
+        assert_eq!(json_body(res).await, answer);
+    }
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "paid_by": stranger, "lines": [good]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(res).await,
+        json!({"error": "paid_by_not_a_member"})
+    );
+
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+    assert_eq!(receipt_state(&db, receipt).await, Some(None));
+}
+
+/// The owner invites `member`'s account, which joins with the `standard`
+/// role.
+async fn join_as_standard(router: &axum::Router, owner: &str, member: &str, group: &str) {
+    let invite = call(
+        router,
+        Method::POST,
+        &format!("/groups/{group}/invitations"),
+        Some(owner),
+        Some(json!({})),
+    )
+    .await;
+    assert_status(&invite, StatusCode::CREATED);
+    let token = json_body(invite).await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let accept = call(
+        router,
+        Method::POST,
+        &format!("/groups/invitations/{token}/accept"),
+        Some(member),
+        None,
+    )
+    .await;
+    assert_status(&accept, StatusCode::OK);
+}
+
+/// A member under the budget's threshold (a standard member, under the
+/// default threshold) asking for `to_budget` is refused 403 before anything
+/// is written, the stock included; the ticket stays to import.
+#[sqlx::test]
+#[serial]
+async fn to_the_budget_without_its_access_is_403_and_writes_nothing(db: PgPool) {
+    let router = test_router(db.clone());
+    let (owner, group) = family(&router, &db, "threshold").await;
+    let member = register_verify_login(&router, &db, "threshold-member@example.test").await;
+    join_as_standard(&router, &owner, &member, &group).await;
+    let (receipt, _) = stored_receipt(&db, &group, "threshold", None).await;
+
+    let res = import(
+        &router,
+        &member,
+        &group,
+        receipt,
+        json!({"to_budget": true,
+               "lines": [{"name": "Pain", "quantity": 1.0, "price_cents": 189}]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::FORBIDDEN);
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+    assert_eq!(receipt_state(&db, receipt).await, Some(None));
+}
+
+/// A ticket of another family is a 404, as an unknown one, and is left as
+/// it is; someone outside the family is refused 403.
+#[sqlx::test]
+#[serial]
+async fn a_ticket_of_another_family_is_404(db: PgPool) {
+    let router = test_router(db.clone());
+    let (owner, group) = family(&router, &db, "ours").await;
+    let (other, other_group) = family(&router, &db, "theirs").await;
+    let (theirs, _) = stored_receipt(&db, &other_group, "theirs", None).await;
+    let body = json!({"to_budget": true,
+                      "lines": [{"name": "Pain", "quantity": 1.0, "price_cents": 189}]});
+
+    for receipt in [theirs, Uuid::new_v4()] {
+        let res = import(&router, &owner, &group, receipt, body.clone()).await;
+        assert_status(&res, StatusCode::NOT_FOUND);
+    }
+    let res = import(&router, &other, &group, theirs, body).await;
+    assert_status(&res, StatusCode::FORBIDDEN);
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+    assert_eq!(receipt_state(&db, theirs).await, Some(None));
+}
+
+/// The bodies of the budget alerts `cookie`'s account holds, sorted.
+async fn budget_alerts(router: &axum::Router, cookie: &str) -> Vec<String> {
+    let res = call(
+        router,
+        Method::GET,
+        "/notifications?kind=budget_alert",
+        Some(cookie),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let mut bodies: Vec<String> = json_body(res).await["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["body"].as_str().unwrap().to_string())
+        .collect();
+    bodies.sort();
+    bodies
+}
+
+/// The expenses of an import alert as expenses created one by one (#536):
+/// on a ticket of this month (no date read: today), a first line past 80 %
+/// of the family's cap and past its category's, a second one reaching the
+/// family's cap — each threshold once, the family's 100 % included, which
+/// only the second expense crosses.
+#[sqlx::test]
+#[serial]
+async fn the_expenses_of_an_import_alert_as_one_by_one(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "alerts").await;
+    let res = call(
+        &router,
+        Method::PUT,
+        &format!("/groups/{group}/budget-settings"),
+        Some(&cookie),
+        Some(json!({"monthly_cap": 10.0})),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let food = budget_category(
+        &router,
+        &cookie,
+        &group,
+        json!({"name": "Alimentation", "color": "blue", "monthly_cap": 5.0}),
+    )
+    .await;
+    let (receipt, _) = stored_receipt(&db, &group, "alerts", None).await;
+
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "lines": [
+            {"name": "Rôti", "quantity": 1.0, "price_cents": 850, "budget_category_id": food},
+            {"name": "Vin", "quantity": 1.0, "price_cents": 150},
+        ]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let alerts = budget_alerts(&router, &cookie).await;
+    assert_eq!(alerts.len(), 3, "{alerts:?}");
+    for family in [
+        "Les dépenses du mois atteignent 80 % du budget de la famille.",
+        "Les dépenses du mois atteignent 100 % du budget de la famille.",
+    ] {
+        assert!(alerts.iter().any(|a| a == family), "{alerts:?}");
+    }
+    assert!(
+        alerts.iter().any(|a| a.contains("Alimentation")),
+        "{alerts:?}"
+    );
+    let sent: Vec<(Option<Uuid>, i16)> = sqlx::query_as(
+        "SELECT category_id, threshold FROM budget_alerts
+         ORDER BY threshold, category_id NULLS FIRST",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(sent, [(None, 80), (None, 100), (Some(food), 100)]);
 }

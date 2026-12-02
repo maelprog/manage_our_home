@@ -17,6 +17,7 @@ use crate::budget::alerts;
 use crate::budget::categories::{cents_to_euros, family_cap_cents};
 use crate::budget::{can_modify, require_budget_access};
 use crate::error::{AppError, AppResult};
+use crate::notifications::center;
 use crate::stocks::items::day_or_today;
 use crate::AppState;
 
@@ -352,10 +353,55 @@ pub async fn create_budget_entry(
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
+/// One expense of a till receipt's import (#1041), written as
+/// `create_budget_entry` writes one, its alerts included (`alerts::watch`
+/// before, `Watch::fire` after), with `receipt_id` set. The caller checked
+/// the budget's bar, the category (`require_category`) and the payer
+/// (`require_payer`); `name` is trimmed and `amount_cents` within the
+/// budget's bound. Returns the expense and the alerts it sent, to push once
+/// the transaction committed (`alerts::push_in_background`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_receipt_entry(
+    tx: &mut Tx<'_>,
+    group_id: Uuid,
+    created_by: Uuid,
+    name: &str,
+    amount_cents: i64,
+    spent_at: NaiveDate,
+    category_id: Option<Uuid>,
+    paid_by: Option<Uuid>,
+    receipt_id: Uuid,
+) -> AppResult<(BudgetEntryResponse, Vec<center::Entry>)> {
+    let watch = alerts::watch(tx, group_id, spent_at, category_id).await?;
+    let entry = sqlx::query_as!(
+        BudgetEntryRow,
+        r#"
+        INSERT INTO budget_entries (group_id, created_by, name, amount_cents, spent_at, category_id, paid_by, receipt_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+        "#,
+        group_id,
+        created_by,
+        name,
+        amount_cents,
+        spent_at,
+        category_id,
+        paid_by,
+        receipt_id,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let alerted = match watch {
+        Some(watch) => watch.fire(tx).await?,
+        None => Vec::new(),
+    };
+    Ok((BudgetEntryResponse::new(entry, Vec::new()), alerted))
+}
+
 /// A category of this family, or the 404 any other referenced resource gets
 /// (the grocery item above). The composite key of `budget_entries` refuses
 /// another family's category anyway; this turns that into a clean answer.
-async fn require_category(
+pub(crate) async fn require_category(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     group_id: Uuid,
     category_id: Uuid,
@@ -377,7 +423,7 @@ async fn require_category(
 /// the transaction ends, so the payer cannot leave between this check and
 /// the write that names them (the composite key of `budget_entries` would
 /// refuse it then, as a 500).
-async fn require_payer(
+pub(crate) async fn require_payer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     group_id: Uuid,
     user_id: Uuid,

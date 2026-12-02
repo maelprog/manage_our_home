@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                INSERT INTO stock_items (group_id, created_by, name, quantity, unit, expires_on)\n                VALUES ($1, $2, $3, $4, $5, $6)\n                RETURNING id, group_id, created_by, name, category, quantity, unit, reorder_threshold, expires_on, barcode\n                ",
+  "query": "\n            UPDATE stock_items SET quantity = quantity + $3, updated_at = now()\n            WHERE id = $1 AND group_id = $2 AND quantity <= $4::float8 - $3::float8\n            RETURNING id, group_id, created_by, name, category, quantity, unit, reorder_threshold, expires_on, barcode\n            ",
   "describe": {
     "columns": [
       {
@@ -118,10 +118,8 @@
       "Left": [
         "Uuid",
         "Uuid",
-        "Text",
         "Float8",
-        "Text",
-        "Date"
+        "Float8"
       ]
     },
     "nullable": [
@@ -137,5 +135,5 @@
       true
     ]
   },
-  "hash": "25e98658328a781613817889f0b6be64b9d067450438e983dba5cee32b55d59e"
+  "hash": "7abd795b2f45f8fd1cf20c1de7669c5641981038031ea334a5347dcb567f5205"
 }
