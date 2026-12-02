@@ -13,9 +13,13 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use axum::http::{header, Method, StatusCode};
+use chrono::{Duration, Utc};
 use common::{
     assert_status, call, call_upload, json_body, real_minio_from_env, set_cookie, test_router,
     test_router_with_storage,
+};
+use manage_our_home::jobs::retention_purge::{
+    purge_receipts, ReceiptPurgeCounts, RetentionCutoffs,
 };
 use manage_our_home::receipts::ocr::{self, MAX_FILE_BYTES};
 use manage_our_home_shared::dto::receipts::ReceiptAnalysis;
@@ -866,6 +870,85 @@ async fn imported_to_the_budget_each_priced_line_is_an_expense(db: PgPool) {
         json!({"error": "receipt_already_imported"})
     );
     assert_eq!(stock_and_budget_rows(&db).await, (4, 2));
+}
+
+/// #1042: a ticket imported to the budget stays while an expense names it,
+/// however old its import. Its expenses deleted through the API, the
+/// retention purge takes it once its import is past 30 days, not before;
+/// the stock written from it stays.
+#[sqlx::test]
+#[serial]
+async fn a_ticket_whose_expenses_are_deleted_goes_30_days_after_its_import(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "spent").await;
+    let owner = user_id(&db, "spent").await;
+    let (receipt, _) = stored_receipt(&db, &group, "spent", None).await;
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({
+            "to_budget": true,
+            "paid_by": owner,
+            "lines": [
+                {"name": "Pain", "quantity": 1.0, "price_cents": 189},
+                {"name": "Lait", "quantity": 1.0, "price_cents": 115},
+            ],
+        }),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let entries: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM budget_entries WHERE receipt_id = $1")
+            .bind(receipt)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(entries.len(), 2);
+
+    // The purge's object deletion fails on this storage and is only logged:
+    // the rows are what is asserted.
+    let storage = common::test_state(db.clone()).storage;
+    let days_on = |days: i64| RetentionCutoffs::at(Utc::now() + Duration::days(days));
+    let none = ReceiptPurgeCounts::default();
+
+    assert_eq!(
+        purge_receipts(&db, &storage, days_on(31)).await.unwrap(),
+        none
+    );
+    assert!(
+        receipt_state(&db, receipt).await.is_some(),
+        "named by an expense"
+    );
+
+    for entry in entries {
+        let res = call(
+            &router,
+            Method::DELETE,
+            &format!("/groups/{group}/budget-entries/{entry}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_status(&res, StatusCode::NO_CONTENT);
+    }
+
+    assert_eq!(
+        purge_receipts(&db, &storage, days_on(29)).await.unwrap(),
+        none
+    );
+    assert!(receipt_state(&db, receipt).await.is_some(), "29 days on");
+
+    assert_eq!(
+        purge_receipts(&db, &storage, days_on(31)).await.unwrap(),
+        ReceiptPurgeCounts {
+            pending: 0,
+            unspent: 1
+        }
+    );
+    assert_eq!(receipt_state(&db, receipt).await, None, "31 days on");
+    assert_eq!(stock_and_budget_rows(&db).await, (2, 0));
 }
 
 /// One line refused refuses the import, wherever it stands and whatever
