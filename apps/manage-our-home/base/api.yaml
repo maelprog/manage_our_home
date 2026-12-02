@@ -120,19 +120,42 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # Memory. Request: what the pod holds at rest, with room — 7 to 8 Mi
-          # measured by `kubectl top` on k3s v1.37.1 (two runs, 90 s after start)
-          # in the PR of #431; the k3d job prints it on every run. Limit: the
-          # upload gate lets 8 attachments of up to 20 MiB be read into
-          # memory at once (apps/http_guard on main), 160 MiB, plus the
-          # rest of the process. No CPU limit: throttling would only stretch
-          # requests out, and the request already reserves the share.
+          # Memory. Request: what the pod holds at rest, with room — 36 Mi by
+          # `kubectl top` on staging on 2026-12-02 (7 to 8 Mi in the PR of
+          # #431); the k3d job prints it on every run.
+          #
+          # Limit: the worst case main bounds (`DECODE_PERMITS` in
+          # apps/api/src/avatar.rs on main), in MiB, recounted for #1056.
+          # The container holds the api and the readers of a till receipt
+          # it runs as subprocesses (apps/api/src/receipts/ocr.rs, #1040),
+          # all under this one limit:
+          #
+          # - the process at rest: 36;
+          # - 7 attachment bodies of the upload gate's 8 permits, each
+          #   20.06 + 0.6 of connection buffer: 144.6;
+          # - the 8th, a photo body (32.06 + 0.6) and its decode
+          #   (`DECODE_PEAK_BYTES`): 32.7 + 50;
+          # - a receipt's reduction whose request was dropped, which runs
+          #   on without the reading permit, its upload body (20.1) and
+          #   its peak (`DECODE_PEAK_BYTES`): 20.1 + 50;
+          # - the next reading meanwhile: a PDF page rendered (13) and
+          #   the text read so far (3), and Tesseract, 355 resident for a
+          #   25 Mpx RGBA picture, the largest it is handed (#1039).
+          #
+          # 704.4 MiB; 861.4 with Tesseract at its address space
+          # (`SUBPROCESS_ADDRESS_SPACE`, 512 MiB), which no reader can pass.
+          # One reading of a 25 Mpx RGBA ticket alone peaked at 368 to 384
+          # MiB in the container (cgroup `memory.peak`, main 2382a1e, PR
+          # of #1056), and was OOM-killed under the former 256 Mi. A limit
+          # is not reserved: the scheduler counts requests only. No CPU
+          # limit: throttling would only stretch requests out, and the
+          # request already reserves the share.
           resources:
             requests:
               cpu: 50m
-              memory: 32Mi
+              memory: 64Mi
             limits:
-              memory: 256Mi
+              memory: 896Mi
           # The process answers at all. Generous: the listener only opens
           # once the pools are connected and the schema checked.
           startupProbe:
