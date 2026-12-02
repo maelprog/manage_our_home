@@ -88,9 +88,13 @@ et son Postgres : `kustomize build apps/manage-our-home/overlays/staging/postgre
   Security `restricted` : l'API server refuse un pod qui s'en écarte.
 - **Mémoire** : requête et limite sur chaque conteneur, Job compris. Au repos,
   api 7 à 8 Mi et web 3 à 5 Mi (`kubectl top`, k3s v1.37.1, deux relevés dans la PR de
-  #431 ; le job k3d le réimprime à chaque passage). Les limites couvrent le
-  pire cas borné sur `main` : api 256 Mi pour la porte d'envoi (8 pièces
-  jointes de 20 Mi lues en mémoire à la fois) ; web 448 Mi pour la même
+  #431 ; le job k3d le réimprime à chaque passage), api 36 Mi sur le
+  staging le 2026-12-02. Les limites couvrent le
+  pire cas borné sur `main` : api 896 Mi pour la porte d'envoi (8 corps
+  d'envoi lus en mémoire à la fois), un décodage de photo, et la lecture
+  d'un ticket de caisse par Tesseract dans le même conteneur (#1040 ;
+  704 Mi, 861 Mi avec Tesseract à sa borne d'espace d'adressage, le
+  compte dans `base/api.yaml`) ; web 448 Mi pour la même
   porte (environ 170 Mi) plus deux décodages de photo code-barres
   simultanés (`DECODE_PERMITS = 2`, jusqu'à 124 Mi chacun), soit environ
   420 Mi. Une limite n'est pas réservée : le planificateur ne compte que
