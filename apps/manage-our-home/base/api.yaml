@@ -143,10 +143,17 @@ spec:
           #   25 Mpx RGBA picture, the largest it is handed (#1039).
           #
           # 704.4 MiB; 861.4 with Tesseract at its address space
-          # (`SUBPROCESS_ADDRESS_SPACE`, 512 MiB), which no reader can pass.
-          # One reading of a 25 Mpx RGBA ticket alone peaked at 368 to 384
-          # MiB in the container (cgroup `memory.peak`, main 2382a1e, PR
-          # of #1056), and was OOM-killed under the former 256 Mi. A limit
+          # (`SUBPROCESS_ADDRESS_SPACE`, 512 MiB). That is for one reading
+          # and one dropped reduction, not a bound: a reduction runs on in
+          # `spawn_blocking` once its request is dropped, holding no permit,
+          # so dropped requests can stack reductions without limit (30 of
+          # them took the api to 749 MiB, and a reading then got it
+          # OOM-killed at this limit, in the review of #1056). Bounding
+          # them is main's to do, not this limit's.
+          # One reading of a 25 Mpx RGBA ticket alone peaked at 368 to 391
+          # MiB in the container, up to 485 from a cold start (cgroup
+          # `memory.peak`, main 2382a1e, PR of #1056), and was OOM-killed
+          # under the former 256 Mi. A limit
           # is not reserved: the scheduler counts requests only. No CPU
           # limit: throttling would only stretch requests out, and the
           # request already reserves the share.
