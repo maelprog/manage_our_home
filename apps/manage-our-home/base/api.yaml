@@ -124,7 +124,7 @@ spec:
           # `kubectl top` on staging on 2026-12-02 (7 to 8 Mi in the PR of
           # #431); the k3d job prints it on every run.
           #
-          # Limit: the worst case main bounds (`DECODE_PERMITS` in
+          # Limit: the worst case counted from main (`DECODE_PERMITS` in
           # apps/api/src/avatar.rs on main), in MiB, recounted for #1056.
           # The container holds the api and the readers of a till receipt
           # it runs as subprocesses (apps/api/src/receipts/ocr.rs, #1040),
