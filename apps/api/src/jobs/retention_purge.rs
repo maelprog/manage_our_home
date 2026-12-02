@@ -519,7 +519,9 @@ async fn purge_receipt_rows(
     // Read first, decided by `ReceiptForRetention`, then deleted by id, as
     // the unverified accounts are. `FOR UPDATE` waits for an import in
     // progress, which locks the row too (`receipts::import`): the row is
-    // then read again, imported or gone.
+    // then read again, imported or gone. The `WHERE` leaves out the
+    // receipts an expense still names, so the hourly pass neither reads
+    // nor locks the proofs that stay.
     let candidates = sqlx::query!(
         r#"
         SELECT r.id, r.created_at, r.imported_at,
@@ -527,7 +529,8 @@ async fn purge_receipt_rows(
                    AS "expenses!"
         FROM receipts r
         WHERE (r.imported_at IS NULL AND r.created_at < $1)
-           OR r.imported_at < $2
+           OR (r.imported_at < $2
+               AND NOT EXISTS (SELECT 1 FROM budget_entries b WHERE b.receipt_id = r.id))
         FOR UPDATE OF r
         "#,
         cutoffs.pending_receipt,
