@@ -48,7 +48,7 @@ Chaque conteneur a une limite mémoire (`ci/render-test.sh` et
 chaque composant, Argo CD et Kyverno allégés. Sur le rendu de la branche
 (#438, conteneurs principaux, Traefik compris, sans les autres pods
 propres à k3s), les requêtes
-mémoire du staging font 1 160 Mi et ses limites 4 512 Mi : une limite
+mémoire du staging font 1 192 Mi et ses limites 5 152 Mi : une limite
 n'est pas réservée, la somme peut dépasser la RAM. Relevé sur une VM
 Debian 13 de 4 Go (2 Go de swap) avec un seul nœud, le staging déployé
 par Argo CD : `kubectl top nodes` à 3 010 Mi juste après l'installation,
@@ -68,7 +68,7 @@ Postgres à 512 Mi de requête et 1 Gi de limite au lieu de 256 et 384 Mi),
 plus l'observabilité : 1 267 Mi pour le namespace `monitoring` au repos
 sur un passage local du job `observability` (`platform/README.md`,
 « Mémoire »), qui grossit avec les mesures et les journaux gardés. Sur
-le rendu, ses requêtes font 2 544 Mi et ses limites 8 992 Mi (mêmes
+le rendu, ses requêtes font 2 608 Mi et ses limites 10 272 Mi (mêmes
 règles de compte que ci-dessus) ; 8 Go laissent la place des requêtes,
 de k3s et du système, pas celle de toutes les limites atteintes à la
 fois. Aucune prod n'a encore tourné : ce chiffre n'est pas mesuré.

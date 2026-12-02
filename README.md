@@ -717,8 +717,10 @@ chaque push sur `deploy` (et, sur chaque push seulement,
    ClusterIssuers, ClusterPolicy, Cluster, ScheduledBackup,
    IngressRoutes, Middlewares, Certificate et HelmChartConfig).
 2. `ci/render-test.sh` : tests sur le rendu des overlays — empreintes,
-   limites mémoire, jamais sous leur plancher (api 256 Mi et web 448 Mi,
-   le pire cas borné ci-dessus ; migrate 128 Mi, la limite sous laquelle
+   limites mémoire, jamais sous leur plancher (api 256 Mi, le pire cas
+   de la seule porte d'envoi, antérieur à la lecture des tickets de
+   #1040 et sous la limite d'aujourd'hui ; web 448 Mi, le pire cas borné
+   ci-dessus ; migrate 128 Mi, la limite sous laquelle
    les migrations de `main` ont tourné, observée et non bornée), sécurité
    des conteneurs, sondes, délais d'arrêt, une seule source `envFrom` (la
    ConfigMap, sans préfixe), hook `PreSync` du Job et sa politique de
