@@ -682,6 +682,134 @@ async fn an_unverified_former_member_goes_with_its_personal_rows_unless_it_autho
     assert_eq!(expenses, 1, "the author's content stays");
 }
 
+/// #1042: every key onto `users` with no `ON DELETE` — read from the
+/// catalog, not listed by hand — would fail the `DELETE` of an unverified
+/// account that a row names, and the whole pass with it. For each, an
+/// unverified account named by one row behind it is kept and the pass
+/// succeeds: `AccountForRetention::shared_content_author` checks them all.
+/// A new key of that kind fails here until that check and the seeds below
+/// name it.
+#[sqlx::test]
+async fn every_key_onto_users_without_on_delete_keeps_the_account_it_names(db: PgPool) {
+    let now = Utc::now();
+    let long_ago = now - Duration::days(400);
+    let owner = insert_user(&db, "owner@example.test", false).await;
+    sqlx::query("UPDATE users SET email_verified = true, created_at = $2 WHERE id = $1")
+        .bind(owner)
+        .bind(long_ago)
+        .execute(&db)
+        .await
+        .unwrap();
+    let group: Uuid =
+        sqlx::query_scalar("INSERT INTO groups (name, created_by) VALUES ('G', $1) RETURNING id")
+            .bind(owner)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let event: Uuid = sqlx::query_scalar(
+        "INSERT INTO events (group_id, created_by, title, starts_at, ends_at)
+         VALUES ($1, $2, 'Courses', now(), now()) RETURNING id",
+    )
+    .bind(group)
+    .bind(owner)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let recipe: Uuid = sqlx::query_scalar(
+        "INSERT INTO recipes (group_id, created_by, name) VALUES ($1, $2, 'Soupe') RETURNING id",
+    )
+    .bind(group)
+    .bind(owner)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    // `a` NO ACTION, `r` RESTRICT: the two that refuse the `DELETE`.
+    let keys: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.conrelid::regclass::text, a.attname::text
+         FROM pg_constraint c
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+         WHERE c.contype = 'f' AND c.confrelid = 'users'::regclass
+           AND c.confdeltype IN ('a', 'r')
+         ORDER BY 1, 2",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert!(!keys.is_empty());
+
+    for (table, column) in &keys {
+        let key = format!("{table}.{column}");
+        // $1 the family, $2 the unverified account, $3 an event, $4 a recipe.
+        let seed = match key.as_str() {
+            "budget_entries.created_by" => {
+                "INSERT INTO budget_entries (group_id, created_by, name, amount_cents)
+                 VALUES ($1, $2, 'Pain', 120)"
+            }
+            "event_attachments.uploaded_by" => {
+                "INSERT INTO event_attachments (event_id, uploaded_by, storage_key, filename,
+                                                mime_type, size_bytes)
+                 VALUES ($3, $2, 'attachments/' || gen_random_uuid(), 'a.pdf',
+                         'application/pdf', 1)"
+            }
+            "event_occurrence_completions.completed_by" => {
+                "INSERT INTO event_occurrence_completions (event_id, completed_by, occurrence_at)
+                 VALUES ($3, $2, now())"
+            }
+            "events.created_by" => {
+                "INSERT INTO events (group_id, created_by, title, starts_at, ends_at)
+                 VALUES ($1, $2, 'Dentiste', now(), now())"
+            }
+            "grocery_items.created_by" => {
+                "INSERT INTO grocery_items (group_id, created_by, name) VALUES ($1, $2, 'Lait')"
+            }
+            "groups.created_by" => "INSERT INTO groups (name, created_by) VALUES ('H', $2)",
+            "meal_history.created_by" => {
+                "INSERT INTO meal_history (group_id, created_by, recipe_id) VALUES ($1, $2, $4)"
+            }
+            "messages.created_by" => {
+                "INSERT INTO messages (group_id, created_by, content) VALUES ($1, $2, '\\x00')"
+            }
+            "recipe_selections.created_by" => {
+                "INSERT INTO recipe_selections (group_id, created_by, recipe_id)
+                 VALUES ($1, $2, $4)"
+            }
+            "recipes.created_by" => {
+                "INSERT INTO recipes (group_id, created_by, name) VALUES ($1, $2, 'Tarte')"
+            }
+            "stock_items.created_by" => {
+                "INSERT INTO stock_items (group_id, created_by, name) VALUES ($1, $2, 'Riz')"
+            }
+            _ => panic!(
+                "{key} refuses the deletion of the account it names: have \
+                 `shared_content_author` check it, or give it an ON DELETE, then seed it here"
+            ),
+        };
+        let email = format!("{key}@example.test");
+        let author = insert_user(&db, &email, false).await;
+        sqlx::query("UPDATE users SET created_at = $2 WHERE id = $1")
+            .bind(author)
+            .bind(long_ago)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(seed))
+            .bind(group)
+            .bind(author)
+            .bind(event)
+            .bind(recipe)
+            .execute(&db)
+            .await
+            .unwrap_or_else(|e| panic!("seeding {key}: {e}"));
+
+        let counts = purge(&db, RetentionCutoffs::at(now))
+            .await
+            .unwrap_or_else(|e| panic!("{key}: the pass failed: {e:?}"));
+        assert_eq!(counts.unverified_accounts, 0, "{key}");
+        assert_eq!(user_ids(&db, &email).await, [author], "{key}");
+    }
+}
+
 /// An invitation an account accepted keeps its row when the account goes,
 /// without its name (0075's `SET NULL`).
 #[sqlx::test]
