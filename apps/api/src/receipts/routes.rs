@@ -25,8 +25,9 @@
 //!    store and the date read, the object, the stock lines the proposal is
 //!    planned against.
 //!
-//! The text read is never logged nor returned: only the articles' labels as
-//! the parse cut them, and how many lines it could not read.
+//! The text read is never logged nor returned whole: only what the parse
+//! drew from it — the articles' labels as it cut them, the store, the date
+//! and the total — and how many lines it could not read, not those lines.
 
 use std::time::Duration;
 
