@@ -95,11 +95,24 @@ const MAX_DIMENSION: u32 = 8192;
 /// (41.4 MiB, see `DECODE_PEAK_BYTES`). A photo upload waiting for the permit holds a gate
 /// permit and its connection buffer only, less than an attachment body.
 ///
-/// A receipt's reduction (`receipts::ocr`, #1040) is not counted above: it
-/// runs under the reading's own permit, not this one, at once with a
-/// decode, within `DECODE_PEAK_BYTES` (`tests/receipt_ocr_memory.rs`).
-/// With it, 235.3 + 50 = 285.3 MiB: past the pod's limit by 29.3 MiB. That
-/// limit is set by the deployment, not here.
+/// A receipt's reading (`receipts::ocr`, #1040) is not counted above: it
+/// runs under its own permit, not this one, at once with a decode, in the
+/// same container and under the same limit. Its body is one of the 7
+/// above; on top of them:
+///
+/// - its reduction, in this process: within `DECODE_PEAK_BYTES`, 50 MiB
+///   (`tests/receipt_ocr_memory.rs`);
+/// - Tesseract, a subprocess: 355 MiB resident for a 25 Mpx RGBA PNG, the
+///   largest picture it is handed (`receipts::ocr::MAX_PIXELS`, measured
+///   on 2026-11-28); bounded only by `SUBPROCESS_ADDRESS_SPACE`, 512 MiB.
+///
+/// In a reading they follow each other, but a reduction whose request is
+/// dropped runs on without the permit until it ends, while the
+/// next reading's Tesseract runs. 235.3 + 50 + 355 = 640.3 MiB (590.3
+/// without that overlap, 797.3 with Tesseract at its address space): one
+/// reading alone takes the api past the pod's limit of 256 MiB, by 384.3
+/// MiB at worst. That limit is set by the deployment, not here, and has
+/// to be raised there before the route is served.
 const DECODE_PERMITS: usize = 1;
 
 /// What one decode holds at its peak, in bytes, at most: the upload's
