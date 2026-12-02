@@ -814,6 +814,64 @@ mod tests {
         );
     }
 
+    fn stock_line(name: &str, unit: &str, barcode: Option<&str>) -> StockItemRow {
+        StockItemRow {
+            id: Uuid::from_u128(1),
+            group_id: Uuid::nil(),
+            created_by: Uuid::nil(),
+            name: name.into(),
+            category: None,
+            quantity: 1.0,
+            unit: unit.into(),
+            reorder_threshold: None,
+            expires_on: None,
+            barcode: barcode.map(str::to_string),
+        }
+    }
+
+    /// 800 g of an article scanned in kilograms enter as 0,8 kg, its name
+    /// and date kept (#824).
+    #[test]
+    fn an_article_named_as_a_scanned_line_enters_in_its_unit() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10);
+        let sugar = Line {
+            name: "Sucre en poudre".into(),
+            quantity: 800.0,
+            unit: "g".into(),
+            expires_on: date,
+        };
+        let stock = [stock_line("sucre en poudre", "kg", Some("3017620422003"))];
+        assert_eq!(
+            in_scanned_unit(&sugar, &stock),
+            Line {
+                name: "Sucre en poudre".into(),
+                quantity: 0.8,
+                unit: "kg".into(),
+                expires_on: date,
+            }
+        );
+    }
+
+    /// A line of the same name typed by hand (no barcode), a scanned line of
+    /// another name, or a unit that does not convert: the article as it is.
+    #[test]
+    fn otherwise_the_article_enters_as_it_is() {
+        let sugar = article("Sucre en poudre", "g", None);
+        for stock in [
+            stock_line("Sucre en poudre", "kg", None),
+            stock_line("Sucre glace", "kg", Some("3017620422003")),
+            stock_line("Sucre en poudre", "L", Some("3017620422003")),
+        ] {
+            assert_eq!(
+                in_scanned_unit(&sugar, std::slice::from_ref(&stock)),
+                sugar,
+                "{} {}",
+                stock.name,
+                stock.unit
+            );
+        }
+    }
+
     #[test]
     fn merge_with_nothing_to_merge_into_is_a_conflict() {
         assert!(matches!(
