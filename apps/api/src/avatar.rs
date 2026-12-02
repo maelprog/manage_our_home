@@ -94,6 +94,25 @@ const MAX_DIMENSION: u32 = 8192;
 /// rest of the process; 226.7 MiB with the largest decode counted
 /// (41.4 MiB, see `DECODE_PEAK_BYTES`). A photo upload waiting for the permit holds a gate
 /// permit and its connection buffer only, less than an attachment body.
+///
+/// A receipt's reading (`receipts::ocr`, #1040) is not counted above: it
+/// runs under its own permit, not this one, at once with a decode, in the
+/// same container and under the same limit. Its body is one of the 7
+/// above; on top of them:
+///
+/// - its reduction, in this process: within `DECODE_PEAK_BYTES`, 50 MiB
+///   (`tests/receipt_ocr_memory.rs`);
+/// - Tesseract, a subprocess: 355 MiB resident for a 25 Mpx RGBA PNG, the
+///   largest picture it is handed (`receipts::ocr::MAX_PIXELS`, measured
+///   on 2026-11-28); bounded only by `SUBPROCESS_ADDRESS_SPACE`, 512 MiB.
+///
+/// In a reading they follow each other, but a reduction whose request is
+/// dropped runs on without the permit until it ends, while the
+/// next reading's Tesseract runs. 235.3 + 50 + 355 = 640.3 MiB (590.3
+/// without that overlap, 797.3 with Tesseract at its address space): one
+/// reading alone takes the api past the pod's limit of 256 MiB, by 384.3
+/// MiB at worst. That limit is set by the deployment, not here, and has
+/// to be raised there before the route is served.
 const DECODE_PERMITS: usize = 1;
 
 /// What one decode holds at its peak, in bytes, at most: the upload's
@@ -134,9 +153,11 @@ const DECODE_PERMITS: usize = 1;
 pub const DECODE_PEAK_BYTES: usize = 50 * 1024 * 1024;
 
 /// Shared with the attachments' thumbnails (#774, `agenda::thumbnail`):
-/// one decode at a time in the process, a photo or a thumbnail, so the
-/// count above holds. A thumbnail's upload body is one of the gate's
-/// attachment bodies already counted.
+/// one decode at a time in the process, a photo or a thumbnail. A
+/// thumbnail's upload body is one of the gate's attachment bodies already
+/// counted. A receipt's reduction is not one of them: it runs under the
+/// reading's own permit (`receipts::ocr`, #1040), and the count above
+/// says what it adds.
 pub(crate) static DECODES: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(DECODE_PERMITS));
 
 /// Why an upload is refused.

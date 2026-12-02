@@ -11,7 +11,8 @@
 //!   dimensions on its header, a PDF's page count and encryption on
 //!   `pdfinfo`'s report (`MAX_PAGES`, encrypted ones refused);
 //! - at most `OCR_PERMITS` readings at once in the process (`OCRS`), each
-//!   within `TIME_BUDGET` from the call, permit wait included;
+//!   within `TIME_BUDGET` from the call, permit wait included — the import
+//!   takes the permit without waiting (`Reading`);
 //! - each subprocess (`run_confined`): no shell, a fixed program by its
 //!   absolute path, arguments that are `'static` — none is ever built from
 //!   the file, which only ever reaches a program through its standard
@@ -24,8 +25,9 @@
 //!
 //! A picture of up to `MAX_PIXELS` goes to Tesseract as it is. A larger
 //! one is reduced first, in this process, to grey (arbitrage of
-//! 2026-11-28: reduce, do not refuse), under the avatar's
-//! decode permit (`avatar::DECODES`) and within its bound
+//! 2026-11-28: reduce, do not refuse), under the reading's own permit —
+//! not the avatar's `avatar::DECODES` (arbitrage of 2026-11-28, #1040) —
+//! and within the avatar's bound
 //! (`avatar::DECODE_PEAK_BYTES`; `tests/receipt_ocr_memory.rs` counted
 //! 32.0 MiB at most on 2026-11-28, on 28 cores as on one, a CMYK JPEG
 //! of 16 384²): a JPEG in
@@ -51,8 +53,9 @@ use tokio::time::Instant;
 
 use crate::avatar::{self, AvatarError};
 
-/// The largest file read, in bytes (arbitrage of 2026-11-28).
-pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+/// The largest file read, in bytes: the attachments' cap (arbitrage of
+/// 2026-11-28, #1040), 10 MiB before it.
+pub const MAX_FILE_BYTES: usize = crate::storage::MAX_ATTACHMENT_SIZE_BYTES;
 
 /// The largest picture handed to Tesseract as it is, in pixels (arbitrage
 /// of 2026-11-28). Tesseract 5.3.0 (bookworm) read a 25 Mpx RGBA PNG of a
@@ -83,8 +86,10 @@ pub const MAX_PAGES: u32 = 3;
 /// every subprocess, the reduction (arbitrage of 2026-11-28).
 pub const TIME_BUDGET: Duration = Duration::from_secs(20);
 
-/// Readings at once in the process (arbitrage of 2026-11-28).
-pub const OCR_PERMITS: usize = 2;
+/// Readings at once in the process (arbitrages of 2026-11-28): one, its
+/// reduction included. The import refuses another while it goes
+/// (`Reading::try_start`).
+pub const OCR_PERMITS: usize = 1;
 
 /// The address space of each subprocess (`RLIMIT_AS`), in bytes (arbitrage
 /// of 2026-11-28). A reader that needs more fails its allocation and the
@@ -194,6 +199,8 @@ pub enum ExtractError {
     TimedOut,
     /// A reader is missing, or could not be started confined.
     EngineUnavailable,
+    /// Another reading holds the process's permit (`Reading::try_start`).
+    Busy,
 }
 
 impl ExtractError {
@@ -208,6 +215,7 @@ impl ExtractError {
             ExtractError::Encrypted => "encrypted_pdf",
             ExtractError::TimedOut => "ocr_timed_out",
             ExtractError::EngineUnavailable => "ocr_unavailable",
+            ExtractError::Busy => "ocr_busy",
         }
     }
 }
@@ -219,6 +227,46 @@ enum Kind {
     Jpeg,
     Webp,
     Pdf,
+}
+
+/// The process's reading permit, held: the import takes it before it
+/// stores anything, and reads under it (`Reading::extract_text`).
+pub struct Reading {
+    _permit: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl Reading {
+    /// The permit at once, or `Busy` when another reading holds it: the
+    /// import answers 503 rather than queue a member behind a reading of
+    /// up to `TIME_BUDGET` (arbitrage of 2026-11-28).
+    pub fn try_start() -> Result<Reading, ExtractError> {
+        OCRS.try_acquire()
+            .map(|permit| Reading { _permit: permit })
+            .map_err(|_| ExtractError::Busy)
+    }
+
+    /// `extract_text` under this permit: within `TIME_BUDGET` from this
+    /// call, with nothing to wait for.
+    pub async fn extract_text(self, bytes: Bytes, mime: &str) -> Result<String, ExtractError> {
+        let deadline = Instant::now() + TIME_BUDGET;
+        let kind = admit(&bytes, mime)?;
+        read(bytes, kind, deadline).await
+    }
+}
+
+/// Whether a reading holds the permit now. Only a hint: the permit may be
+/// taken or given back the moment after.
+pub fn is_busy() -> bool {
+    OCRS.available_permits() == 0
+}
+
+/// The type of an upload, sniffed from its bytes alone, when it is one
+/// read here: what the import stores it as and hands `extract_text`.
+pub fn receipt_type(bytes: &[u8]) -> Option<&'static str> {
+    match infer::get(bytes).map(|kind| kind.mime_type()) {
+        Some(mime @ ("image/png" | "image/jpeg" | "image/webp" | "application/pdf")) => Some(mime),
+        _ => None,
+    }
 }
 
 /// The text of a till receipt, a PNG, JPEG or WebP picture or a PDF of
@@ -236,14 +284,24 @@ async fn extract_text_within(
     budget: Duration,
 ) -> Result<String, ExtractError> {
     let deadline = Instant::now() + budget;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(ExtractError::TooLarge);
-    }
-    let kind = sniff(&bytes, mime)?;
+    let kind = admit(&bytes, mime)?;
     let _permit = tokio::time::timeout_at(deadline, OCRS.acquire())
         .await
         .map_err(|_| ExtractError::TimedOut)?
         .map_err(|_| ExtractError::EngineUnavailable)?;
+    read(bytes, kind, deadline).await
+}
+
+/// What is checked before a reading: the size, then the type.
+fn admit(bytes: &[u8], mime: &str) -> Result<Kind, ExtractError> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(ExtractError::TooLarge);
+    }
+    sniff(bytes, mime)
+}
+
+/// A file of `kind` read, under the permit, by `deadline`.
+async fn read(bytes: Bytes, kind: Kind, deadline: Instant) -> Result<String, ExtractError> {
     match kind {
         Kind::Pdf => read_pdf(bytes, deadline).await,
         Kind::Png | Kind::Jpeg | Kind::Webp => read_picture(bytes, kind, deadline).await,
@@ -256,10 +314,10 @@ async fn read_picture(bytes: Bytes, kind: Kind, deadline: Instant) -> Result<Str
     let picture = if u64::from(width) * u64::from(height) <= MAX_PIXELS {
         bytes
     } else {
-        let _decode = tokio::time::timeout_at(deadline, avatar::DECODES.acquire())
-            .await
-            .map_err(|_| ExtractError::TimedOut)?
-            .map_err(|_| ExtractError::EngineUnavailable)?;
+        // Under the reading's own permit, one in the process (`OCRS`), not
+        // the avatar's `DECODES` (arbitrage of 2026-11-28): a reduction may
+        // run up to `TIME_BUDGET`, and the photos and thumbnails waiting on
+        // `DECODES` would wait that long.
         let until = deadline.into_std();
         let reduced = tokio::task::spawn_blocking(move || reduce(&bytes, kind, until))
             .await
@@ -920,6 +978,32 @@ mod tests {
         assert_eq!(sniff(JPEG_MAGIC, "image/jpeg"), Ok(Kind::Jpeg));
         assert_eq!(sniff(WEBP_MAGIC, "image/webp"), Ok(Kind::Webp));
         assert_eq!(sniff(PDF_MAGIC, "application/pdf"), Ok(Kind::Pdf));
+    }
+
+    #[test]
+    fn an_upload_is_typed_by_its_bytes_alone() {
+        assert_eq!(receipt_type(PNG_MAGIC), Some("image/png"));
+        assert_eq!(receipt_type(JPEG_MAGIC), Some("image/jpeg"));
+        assert_eq!(receipt_type(WEBP_MAGIC), Some("image/webp"));
+        assert_eq!(receipt_type(PDF_MAGIC), Some("application/pdf"));
+        assert_eq!(receipt_type(b"GIF89a\x01\0\x01\0"), None);
+        assert_eq!(receipt_type(b"plain text"), None);
+        assert_eq!(receipt_type(b""), None);
+    }
+
+    /// One reading at a time in the process (arbitrage of 2026-11-28): a
+    /// second one asked while the first goes is refused at once, and the
+    /// permit comes back when the first ends.
+    #[test]
+    #[serial_test::serial(readers)]
+    fn a_second_reading_is_refused_while_one_goes() {
+        assert_eq!(OCR_PERMITS, 1);
+        let first = Reading::try_start().unwrap();
+        assert!(is_busy());
+        assert!(matches!(Reading::try_start(), Err(ExtractError::Busy)));
+        drop(first);
+        assert!(!is_busy());
+        assert!(Reading::try_start().is_ok());
     }
 
     #[test]

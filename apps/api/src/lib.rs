@@ -162,6 +162,9 @@ pub struct AppState {
     /// publishing to it (#906), counted in Postgres (`rate_limit_log`), on
     /// the pool of the recipe import.
     pub library_throttle: std::sync::Arc<recipes::library::LibraryThrottle>,
+    /// The per-member limit on reading till receipts (#1040), counted in
+    /// Postgres (`rate_limit_log`), on the pool of the recipe import.
+    pub receipt_throttle: std::sync::Arc<receipts::routes::ReceiptThrottle>,
     /// The per-address cap on the "account exists" notice `register` mails
     /// (#570), counted in Postgres (`rate_limit_log`), on a pool of its own.
     pub account_exists_throttle: std::sync::Arc<auth::account_exists_notice::NoticeThrottle>,
@@ -435,6 +438,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/groups/{id}/stock-items/reception",
             get(stocks::reception::get_reception).post(stocks::reception::receive),
+        )
+        .route(
+            "/groups/{id}/receipts",
+            // The attachments' body limit: the cap is theirs (#1040).
+            post(receipts::routes::upload_receipt)
+                .layer(DefaultBodyLimit::max(storage::MAX_UPLOAD_BODY_BYTES)),
         )
         .route(
             "/groups/{id}/stock-items/{item_id}/ingredient",
