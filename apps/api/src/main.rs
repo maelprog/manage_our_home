@@ -370,9 +370,13 @@ async fn main() -> anyhow::Result<()> {
         state.storage.clone(),
         state.frontend_base_url.clone(),
     ));
-    // On the admin pool too: `invitations` is under a forced RLS policy,
-    // and the pass refuses to run without BYPASSRLS (#138).
-    tokio::spawn(jobs::retention_purge::run(state.admin_db.clone()));
+    // On the admin pool too: `invitations` and `receipts` are under forced
+    // RLS policies, and the pass refuses to run without BYPASSRLS (#138);
+    // the storage for the receipts' files (#1042).
+    tokio::spawn(jobs::retention_purge::run(
+        state.admin_db.clone(),
+        state.storage.clone(),
+    ));
     // On the admin pool: `scheduled_notifications` and `events` are under
     // forced RLS policies, and the passes refuse to run without BYPASSRLS
     // (#293).

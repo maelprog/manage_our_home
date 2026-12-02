@@ -56,6 +56,7 @@ données sont-elles conservées ? ».
 | Allergies alimentaires | si vous en déclarez : la catégorie d'aliment concernée (par exemple les arachides) et sa date d'ajout ; pour chaque famille dont vous êtes membre, ce que vous choisissez d'en dire — **rien** (le choix par défaut), **anonymement** (la famille sait seulement qu'un de ses membres est allergique), ou **publiquement** (la famille voit votre nom et l'allergie). Une allergie est une **donnée de santé** : vous seul la voyez et la modifiez, ni le propriétaire ni les administrateurs d'une famille n'y ont accès, et elle n'apparaît ni dans le journal d'audit, ni dans les journaux techniques, ni dans une notification. Elle ne sert qu'à écarter ou signaler les recettes qui ne vous conviennent pas, à vous ou à votre famille | **Consentement explicite** (art. 9(2)(a)) : vous la saisissez vous-même, après avoir coché, pour la première, une case de consentement distincte des conditions d'utilisation, et vous le retirez aussi simplement — retirer une allergie, la repasser à « rien » dans une famille, ou tout effacer d'un coup |
 | Aversions alimentaires et équipement de cuisine | les aliments que vous n'aimez pas, jamais montrés à personne, qui n'agissent que sur ce qui vous est proposé ; l'équipement de cuisine du foyer (four, robot…) et celui qu'une recette demande | Exécution du contrat |
 | Budget | dépenses saisies manuellement, leur catégorie et le membre qui les a payées ; catégories de dépense de la famille (nom, couleur, plafond mensuel facultatif) et plafond mensuel de la famille | Exécution du contrat |
+| Tickets de caisse | le fichier du ticket que vous envoyez (photo ou PDF) — il peut montrer l'enseigne et l'adresse du magasin, la date et l'heure d'achat, les articles et leurs prix, et selon le ticket les derniers chiffres d'une carte bancaire ou un numéro de fidélité ; ce que le serveur en garde en base : l'enseigne et la date d'achat qu'il y a lues, le type et la taille du fichier, le membre qui l'a envoyé, les dates de lecture et d'import. Le ticket est lu sur le serveur même, sans passer par aucun service extérieur ; le texte lu n'est ni conservé ni journalisé : seuls les articles, l'enseigne, la date et le total vous sont proposés, pour relecture avant l'import vers les stocks et, si vous le demandez, le budget (une dépense par article, rattachée au ticket) | Exécution du contrat |
 | Messagerie | messages du fil familial (chiffrés au repos), date de votre dernière lecture du fil | Exécution du contrat |
 | Import calendrier Google | URL de flux iCal (chiffrée), événements importés | Consentement explicite (vous fournissez volontairement l'URL) |
 | Logs d'audit | actions sensibles : export, demande, annulation et exécution de la suppression d'un compte, suppression d'un groupe, transfert de propriété, changement de rôle, actions d'administration (les connexions ne sont pas journalisées) | Intérêt légitime (sécurité, traçabilité) |
@@ -248,7 +249,7 @@ possibles sont :
   pour être complet.
 - **Sauvegardes** (Scaleway, stockage objet) : la base de données du
   service — ce que décrit cette page et que la base conserve : ni les
-  fichiers des pièces jointes, rangés à part, ni la photo d'un code-barres
+  fichiers des pièces jointes et des tickets de caisse, rangés à part, ni la photo d'un code-barres
   ou l'export de vos données, jamais écrits en base, ni les journaux
   techniques — est copiée en continu vers un espace de stockage loué à
   Scaleway (Scaleway SAS), dans sa région de Paris, pour pouvoir restaurer
@@ -404,7 +405,8 @@ plus que ce qui est établi. Voici où en est chacun des cinq cas.
   hébergé par le service lui-même. Si aucun de vos appareils n'est inscrit
   au serveur de test, rien ne part vers Tailscale.
 - **Le reste ne quitte pas le serveur du service** : vos messages, votre
-  agenda, vos listes, votre budget et vos pièces jointes n'y sont partagés
+  agenda, vos listes, votre budget, vos pièces jointes et vos tickets de
+  caisse n'y sont partagés
   avec aucun tiers, sinon par la sauvegarde de la base, conservée chez
   Scaleway dans sa région de Paris. L'hébergeur de ce serveur est nommé
   dans les [mentions légales](/legal-notice).
@@ -446,8 +448,12 @@ de la purge dépasserait.
   qui suit. Demander un nouveau lien ne repousse pas ce délai, compté
   depuis l'inscription. L'adresse est alors libre : s'inscrire à nouveau
   avec elle crée un nouveau compte. Un compte relié à Google, membre d'un
-  groupe ou désactivé par l'administrateur du service n'est jamais
-  supprimé ainsi.
+  groupe, qui a accepté une invitation, envoyé un ticket de caisse ou
+  créé un contenu partagé avec une famille (événement, pièce jointe, tâche
+  cochée, message, article, recette, repas, liste de courses, dépense,
+  groupe), ou désactivé par l'administrateur du service, n'est jamais
+  supprimé ainsi. Les invitations qu'il a envoyées, ses imports calendrier
+  et les entrées des logs d'audit de ses actions sont supprimés avec lui.
 - **Photo de profil** : jusqu'à ce que vous la remplaciez ou la
   supprimiez, et au plus tard jusqu'à la purge du compte, qui la supprime.
   Le fichier d'une photo remplacée ou supprimée est effacé aussitôt ; si
@@ -587,6 +593,18 @@ de la purge dépasserait.
   48 heures après son dépôt, tant que le serveur tourne et que sa
   configuration permet ce balayage, aux mêmes conditions que le passage de
   purge.
+- **Tickets de caisse** : un ticket lu que vous n'avez pas importé est
+  supprimé, fichier compris, au premier passage de purge qui suit les
+  24 heures de sa lecture. Importé sans le budget, il est supprimé, fichier
+  compris, à l'import. Importé au budget, il reste comme justificatif tant
+  qu'une des dépenses importées le désigne ; s'il n'en a donné aucune
+  (aucun article avec un prix) ou que ses dépenses ont toutes été
+  supprimées depuis, il est supprimé au premier passage de purge qui suit
+  les 30 jours de son import. Il est aussi supprimé avec la famille, et à
+  la purge du compte qui l'a envoyé ; les dépenses importées restent alors,
+  sans lien vers lui. Le fichier d'un ticket dont la suppression a échoué,
+  ou que le serveur a reçu sans pouvoir l'enregistrer, est supprimé par le
+  balayage quotidien décrit ci-dessus.
 - **Bibliothèque de recettes** : une recette publiée reste jusqu'à son
   retrait, qui la supprime avec le lien qui vous y rattache (voir « La
   bibliothèque de recettes » pour qui peut la retirer et quand). Les copies
@@ -649,7 +667,8 @@ de la purge dépasserait.
   service, purge d'un compte comprise, reste donc dans les sauvegardes
   jusqu'à 31 jours environ — les 30 jours, plus l'écart avec la copie
   complète de la nuit qui les précède — puis disparaît avec elles. Les
-  sauvegardes ne contiennent pas les fichiers des pièces jointes.
+  sauvegardes ne contiennent pas les fichiers des pièces jointes ni ceux
+  des tickets de caisse.
 
 ### Suppression de votre compte
 
@@ -668,7 +687,9 @@ de la purge dépasserait.
   l'auteur, les invitations que vous avez envoyées (adresses des personnes
   invitées comprises), les imports calendrier que vous avez configurés
   (URL du flux comprise), les recettes que vous avez publiées dans la
-  bibliothèque et les signalements que vous y avez faits. Aucun moyen de
+  bibliothèque et les signalements que vous y avez faits, les tickets de
+  caisse que vous avez envoyés et leurs fichiers (les dépenses importées
+  d'un ticket restent dans le budget, sans lien vers lui). Aucun moyen de
   connexion ne subsiste : ni mot de passe, ni connexion avec Google, ni
   session, et un jeton de vérification ou de réinitialisation qui viserait
   encore le compte est refusé. Se connecter ensuite avec le même compte
@@ -761,9 +782,12 @@ de la purge dépasserait.
   et de celles qui visent votre compte, sans l'identité de leur auteur ;
   les recettes que vous avez publiées dans la bibliothèque, avec la recette
   de votre famille d'où chacune vient, et les signalements que vous y avez
-  faits, avec la décision prise. Les
+  faits, avec la décision prise ; les tickets de caisse que vous avez
+  envoyés, tant qu'ils sont conservés. Les
   pièces jointes y figurent par leurs métadonnées (nom, type, taille, date)
-  et un lien de téléchargement valable 5 minutes, votre photo de profil
+  et un lien de téléchargement valable 5 minutes, les tickets de caisse
+  par ce que le serveur en a lu (enseigne, date d'achat), leur type, leur
+  taille, leurs dates de lecture et d'import et un lien de même durée, votre photo de profil
   par son type et un lien de même durée : relancez l'export pour en
   obtenir un nouveau. N'y figurent ni le contenu créé par les autres
   membres, ni les secrets d'accès (identifiant de session, jeton

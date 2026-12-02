@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT r.id, r.created_at, r.imported_at,\n               EXISTS (SELECT 1 FROM budget_entries b WHERE b.receipt_id = r.id)\n                   AS \"expenses!\"\n        FROM receipts r\n        WHERE (r.imported_at IS NULL AND r.created_at < $1)\n           OR r.imported_at < $2\n        FOR UPDATE OF r\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "receipts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "receipts",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "imported_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "receipts",
+            "name": "imported_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expenses!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "ba979be7fbb89cc05992dce685415f147f83d18488250184e306e9922a52f161"
+}

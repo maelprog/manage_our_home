@@ -1327,6 +1327,7 @@ async fn export_accounts_for_every_table(db: PgPool) {
         ("library_ingredients", "library_recipes"),
         ("library_recipe_publishers", "library_recipes"),
         ("library_reports", "library_reports"),
+        ("receipts", "receipts"),
     ];
     const LEFT_OUT: &[(&str, &str)] = &[
         (
@@ -1399,11 +1400,6 @@ async fn export_accounts_for_every_table(db: PgPool) {
              and the link goes with the membership (0064)",
         ),
         (
-            "receipts",
-            "a family's receipts (#1036): schema only, nothing writes a row before the \
-             upload of #1040; their export comes with #1042",
-        ),
-        (
             "off_products",
             "Open Food Facts' public product records, keyed by code: no family, no account",
         ),
@@ -1472,6 +1468,7 @@ async fn export_accounts_for_every_column_referencing_users(db: PgPool) {
         ("message_read_state", "user_id"),
         ("calendar_imports", "created_by"),
         ("invitations", "created_by"),
+        ("receipts", "uploaded_by"),
     ];
     // Account-scoped columns: read directly on the user's id, no group.
     const ACCOUNT_SCOPED: &[(&str, &str)] = &[
@@ -1536,13 +1533,6 @@ async fn export_accounts_for_every_column_referencing_users(db: PgPool) {
             "ingredient_links",
             "created_by",
             "who set a family's ingredient link; deleted with the membership",
-        ),
-        // #1036: who uploaded a receipt. Nothing writes a row before the
-        // upload of #1040; #1042 brings it into the export and the purge.
-        (
-            "receipts",
-            "uploaded_by",
-            "schema only: no row before #1040, exported with #1042",
         ),
     ];
 
@@ -1900,4 +1890,199 @@ async fn export_keeps_own_rows_on_a_private_event_the_caller_cannot_see(db: PgPo
 
     drop(scoped_router);
     drop_prescribed_role(&db, app_db, &role).await;
+}
+
+/// A till receipt row (#1042), as the upload writes it (#1040), uploaded by
+/// `email`'s account to `group_id` — imported to the budget or not. Its key.
+async fn insert_receipt(db: &PgPool, group_id: &str, email: &str, imported: bool) -> String {
+    sqlx::query_scalar(
+        "INSERT INTO receipts (group_id, uploaded_by, storage_key, mime_type, size_bytes,
+                               store_name, purchased_on, imported_at)
+         SELECT $1::uuid, id, 'receipts/' || $1 || '/' || gen_random_uuid(), 'image/jpeg', 42,
+                'Carrefour', DATE '2026-11-30', CASE WHEN $3 THEN now() END
+         FROM users WHERE email = $2
+         RETURNING storage_key",
+    )
+    .bind(group_id)
+    .bind(email)
+    .bind(imported)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// #1042: the export lists the receipts the caller uploaded — what the
+/// reading found, whether it was imported, and a presigned link to the
+/// file, never its storage key — in their families and in one they left,
+/// where the receipt is the only row left naming them (the `receipts`
+/// branch of `account_export_group_ids()`, 0075). Another member's receipt
+/// never comes out.
+#[sqlx::test]
+async fn export_lists_the_receipts_the_caller_uploaded(db: PgPool) {
+    let router = test_router(db.clone());
+    let owner_cookie =
+        register_verify_login(&router, &db, "ticket-owner@example.test", "owner-password1").await;
+    let left_group = create_group(&router, &owner_cookie, "Foyer Quitte").await;
+    let member_cookie = register_verify_login(
+        &router,
+        &db,
+        "ticket-member@example.test",
+        "member-password1",
+    )
+    .await;
+    join_group(&router, &owner_cookie, &member_cookie, &left_group).await;
+    let own_group = create_group(&router, &member_cookie, "Foyer Garde").await;
+
+    let left_key = insert_receipt(&db, &left_group, "ticket-member@example.test", false).await;
+    let own_key = insert_receipt(&db, &own_group, "ticket-member@example.test", true).await;
+    insert_receipt(&db, &left_group, "ticket-owner@example.test", true).await;
+
+    let leave = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{left_group}/leave"),
+        Some(&member_cookie),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_status(&leave, StatusCode::OK);
+
+    let (role, app_db) = prescribed_role_pool(&db).await;
+    let scoped_router = test_router(app_db.clone());
+    for (label, r) in [("superuser", &router), ("prescribed role", &scoped_router)] {
+        let export = call(
+            r,
+            Method::GET,
+            "/account/export",
+            Some(&member_cookie),
+            None,
+        )
+        .await;
+        assert_status(&export, StatusCode::OK);
+        let doc = json_body(export).await;
+        let receipts = doc["receipts"].as_array().unwrap();
+        let groups: Vec<&str> = receipts
+            .iter()
+            .map(|r| r["group_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            groups,
+            [own_group.as_str(), left_group.as_str()],
+            "{label}: the caller's receipts, current family first"
+        );
+        let own = &receipts[0];
+        assert_eq!(own["store_name"], "Carrefour", "{label}");
+        assert_eq!(own["purchased_on"], "2026-11-30", "{label}");
+        assert_eq!(own["mime_type"], "image/jpeg", "{label}");
+        assert_eq!(own["size_bytes"], 42, "{label}");
+        assert!(own["imported_at"].is_string(), "{label}: {own}");
+        assert!(receipts[1]["imported_at"].is_null(), "{label}");
+        for (receipt, key) in receipts.iter().zip([&own_key, &left_key]) {
+            let url = receipt["download_url"].as_str().unwrap();
+            assert!(url.contains("X-Amz-Signature"), "{label}: {url}");
+            assert!(url.contains(key.as_str()), "{label}: {url}");
+            assert!(receipt.get("storage_key").is_none(), "{label}: {receipt}");
+        }
+    }
+    drop(scoped_router);
+    drop_prescribed_role(&db, app_db, &role).await;
+}
+
+async fn receipt_rows(db: &PgPool, key: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM receipts WHERE storage_key = $1")
+        .bind(key)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn object_exists(s3: &aws_sdk_s3::Client, bucket: &str, key: &str) -> bool {
+    s3.head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .is_ok()
+}
+
+/// #1042: deleting an account, then its family, leaves neither a receipt
+/// row nor a receipt file. The account's purge, at the end of its 30 days,
+/// takes the receipts it uploaded and their files; another member's stay.
+/// The family's deletion by its owner takes the rest.
+#[sqlx::test]
+async fn deleting_the_account_or_the_family_leaves_no_receipt_row_nor_file(db: PgPool) {
+    let Some((s3, bucket)) = common::real_minio_from_env() else {
+        eprintln!(
+            "skipping deleting_the_account_or_the_family_leaves_no_receipt_row_nor_file: \
+             no MINIO_ENDPOINT/ACCESS_KEY/SECRET_KEY/BUCKET in the environment"
+        );
+        return;
+    };
+    let storage = manage_our_home::storage::Storage::new(s3.clone(), bucket.clone());
+    let router = common::test_router_with_storage(db.clone(), storage.clone());
+    let owner_cookie =
+        register_verify_login(&router, &db, "purge-owner@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &owner_cookie, "Foyer Tickets").await;
+    let member_cookie = register_verify_login(
+        &router,
+        &db,
+        "purge-member@example.test",
+        "member-password1",
+    )
+    .await;
+    join_group(&router, &owner_cookie, &member_cookie, &group_id).await;
+
+    let mut keys = Vec::new();
+    for (email, imported) in [
+        ("purge-member@example.test", false),
+        ("purge-member@example.test", true),
+        ("purge-owner@example.test", true),
+    ] {
+        let key = insert_receipt(&db, &group_id, email, imported).await;
+        storage
+            .put_object(&key, bytes::Bytes::from_static(b"ticket"), "image/jpeg")
+            .await
+            .unwrap();
+        keys.push(key);
+    }
+    let (member_keys, owner_key) = (&keys[..2], &keys[2]);
+
+    let delete = call(
+        &router,
+        Method::POST,
+        "/account/delete",
+        Some(&member_cookie),
+        Some(serde_json::json!({"current_password": "member-password1"})),
+    )
+    .await;
+    assert_status(&delete, StatusCode::OK);
+    sqlx::query(
+        "UPDATE users SET deletion_requested_at = now() - interval '31 days'
+         WHERE email = 'purge-member@example.test'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    manage_our_home::jobs::account_purge::purge_due_accounts_and_objects(&db, &storage)
+        .await
+        .unwrap();
+
+    for key in member_keys {
+        assert_eq!(receipt_rows(&db, key).await, 0, "{key}");
+        assert!(!object_exists(&s3, &bucket, key).await, "{key}");
+    }
+    assert_eq!(receipt_rows(&db, owner_key).await, 1);
+    assert!(object_exists(&s3, &bucket, owner_key).await);
+
+    let res = call(
+        &router,
+        Method::DELETE,
+        &format!("/groups/{group_id}"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    assert_eq!(receipt_rows(&db, owner_key).await, 0);
+    assert!(!object_exists(&s3, &bucket, owner_key).await);
 }

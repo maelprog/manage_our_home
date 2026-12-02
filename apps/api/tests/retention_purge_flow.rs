@@ -13,7 +13,9 @@ use chrono::{DateTime, Duration, Months, Utc};
 use common::{
     assert_status, call, drop_prescribed_role, prescribed_role_pool, test_router_with_outbox,
 };
-use manage_our_home::jobs::retention_purge::{purge, PurgeCounts, RetentionCutoffs};
+use manage_our_home::jobs::retention_purge::{
+    purge, purge_receipts, PurgeCounts, ReceiptPurgeCounts, RetentionCutoffs,
+};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -580,6 +582,297 @@ async fn an_unverified_account_that_uploaded_a_receipt_is_kept(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(receipts, 1);
+}
+
+/// #1042 (user's decision of 2026-12-02): the keys from the personal rows
+/// onto `users` had no `ON DELETE`, so an unverified account that had sent
+/// an invitation, set up a calendar import or acted in the audit log while
+/// a member failed the `DELETE`, and the whole pass with it. Since 0075
+/// those rows go with the account. One that authored content shared with
+/// a family is kept, as a member is: that content stays, and its keys keep
+/// no `ON DELETE`.
+#[sqlx::test]
+async fn an_unverified_former_member_goes_with_its_personal_rows_unless_it_authored(db: PgPool) {
+    let now = Utc::now();
+    let long_ago = now - Duration::days(400);
+    let owner = insert_user(&db, "owner@example.test", false).await;
+    let personal = insert_user(&db, "personal@example.test", false).await;
+    let author = insert_user(&db, "author@example.test", false).await;
+    sqlx::query("UPDATE users SET email_verified = (id = $1), created_at = $2")
+        .bind(owner)
+        .bind(long_ago)
+        .execute(&db)
+        .await
+        .unwrap();
+    let group: Uuid =
+        sqlx::query_scalar("INSERT INTO groups (name, created_by) VALUES ('G', $1) RETURNING id")
+            .bind(owner)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    // Written while a member, the memberships since gone.
+    let invitation = insert_invitation(&db, group, personal, now).await;
+    sqlx::query(
+        "INSERT INTO calendar_imports (group_id, created_by, label, feed_url)
+         VALUES ($1, $2, 'Agenda', '\\x00'::bytea)",
+    )
+    .bind(group)
+    .bind(personal)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO audit_log (actor_user_id, action, target_type, target_id)
+         VALUES ($1, 'member_removed', 'group', $2::text)",
+    )
+    .bind(personal)
+    .bind(group)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO budget_entries (group_id, created_by, name, amount_cents)
+         VALUES ($1, $2, 'Pain', 120)",
+    )
+    .bind(group)
+    .bind(author)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let counts = purge(&db, RetentionCutoffs::at(now)).await.unwrap();
+    assert_eq!(counts.unverified_accounts, 1);
+    let mut left = ids(&db, "SELECT id FROM users").await;
+    left.sort();
+    let mut expected = vec![owner, author];
+    expected.sort();
+    assert_eq!(left, expected);
+    for (table, sql) in [
+        (
+            "invitations",
+            "SELECT count(*) FROM invitations WHERE id = $1",
+        ),
+        (
+            "calendar_imports",
+            "SELECT count(*) FROM calendar_imports WHERE group_id = $1",
+        ),
+        (
+            "audit_log",
+            "SELECT count(*) FROM audit_log WHERE target_id = $1::text",
+        ),
+    ] {
+        let id = if table == "invitations" {
+            invitation
+        } else {
+            group
+        };
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+    let expenses: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM budget_entries WHERE created_by = $1")
+            .bind(author)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(expenses, 1, "the author's content stays");
+}
+
+/// An invitation an account accepted keeps its row when the account goes,
+/// without its name (0075's `SET NULL`).
+#[sqlx::test]
+async fn an_invitation_loses_the_name_of_the_account_deleted_that_accepted_it(db: PgPool) {
+    let owner = insert_user(&db, "owner@example.test", false).await;
+    let gone = insert_user(&db, "gone@example.test", false).await;
+    let group: Uuid =
+        sqlx::query_scalar("INSERT INTO groups (name, created_by) VALUES ('G', $1) RETURNING id")
+            .bind(owner)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let invitation = insert_invitation(&db, group, owner, Utc::now()).await;
+    sqlx::query("UPDATE invitations SET consumed_at = now(), consumed_by = $2 WHERE id = $1")
+        .bind(invitation)
+        .bind(gone)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(gone)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let consumed_by: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT consumed_by FROM invitations WHERE id = $1")
+            .bind(invitation)
+            .fetch_optional(&db)
+            .await
+            .unwrap();
+    assert_eq!(consumed_by, Some(None));
+}
+
+/// A receipt (#1042) in `group`, uploaded by `by`, read `created` and
+/// imported `imported` (`None`: never validated). Its id and key.
+async fn insert_receipt(
+    db: &PgPool,
+    group: Uuid,
+    by: Uuid,
+    created: DateTime<Utc>,
+    imported: Option<DateTime<Utc>>,
+) -> (Uuid, String) {
+    sqlx::query_as(
+        "INSERT INTO receipts (group_id, uploaded_by, storage_key, mime_type, size_bytes,
+                               created_at, imported_at)
+         VALUES ($1, $2, 'receipts/' || $1 || '/' || gen_random_uuid(), 'image/jpeg', 6,
+                 $3, $4)
+         RETURNING id, storage_key",
+    )
+    .bind(group)
+    .bind(by)
+    .bind(created)
+    .bind(imported)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// A family and its verified owner, for the receipts below.
+async fn receipt_family(db: &PgPool) -> (Uuid, Uuid) {
+    let owner = insert_user(db, "owner@example.test", false).await;
+    sqlx::query("UPDATE users SET email_verified = true WHERE id = $1")
+        .bind(owner)
+        .execute(db)
+        .await
+        .unwrap();
+    let group: Uuid =
+        sqlx::query_scalar("INSERT INTO groups (name, created_by) VALUES ('G', $1) RETURNING id")
+            .bind(owner)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    (group, owner)
+}
+
+/// #1042: a receipt read and never validated goes past 24 hours; one
+/// validated with expenses stays, however old; one imported without an
+/// expense — or whose expenses were deleted since — goes 30 days after its
+/// import (user's decision of 2026-12-02). Their expenses stay.
+#[sqlx::test]
+async fn receipts_go_past_their_use(db: PgPool) {
+    let now = Utc::now();
+    let hour = Duration::hours(1);
+    let day = Duration::days(1);
+    let (group, owner) = receipt_family(&db).await;
+    let storage = common::test_state(db.clone()).storage;
+
+    let (stale, _) = insert_receipt(&db, group, owner, now - hour * 25, None).await;
+    let (fresh, _) = insert_receipt(&db, group, owner, now - hour, None).await;
+    let old = now - day * 400;
+    let (proof, _) = insert_receipt(&db, group, owner, old, Some(old)).await;
+    sqlx::query(
+        "INSERT INTO budget_entries (group_id, created_by, name, amount_cents, receipt_id)
+         VALUES ($1, $2, 'Pain', 120, $3)",
+    )
+    .bind(group)
+    .bind(owner)
+    .bind(proof)
+    .execute(&db)
+    .await
+    .unwrap();
+    let (unspent, _) = insert_receipt(&db, group, owner, old, Some(now - day * 31)).await;
+    let (recent, _) = insert_receipt(&db, group, owner, old, Some(now - day * 29)).await;
+
+    let counts = purge_receipts(&db, &storage, RetentionCutoffs::at(now))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        counts,
+        ReceiptPurgeCounts {
+            pending: 1,
+            unspent: 1
+        }
+    );
+    let mut left = ids(&db, "SELECT id FROM receipts").await;
+    left.sort();
+    let mut expected = vec![fresh, proof, recent];
+    expected.sort();
+    assert_eq!(left, expected);
+    assert!(!left.contains(&stale) && !left.contains(&unspent));
+    let expenses: i64 = sqlx::query_scalar("SELECT count(*) FROM budget_entries")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(expenses, 1);
+}
+
+/// The file goes with the row: the stale receipt's object is deleted, the
+/// fresh one's stays.
+#[sqlx::test]
+async fn a_stale_receipt_goes_with_its_file(db: PgPool) {
+    let Some((s3, bucket)) = common::real_minio_from_env() else {
+        eprintln!(
+            "skipping a_stale_receipt_goes_with_its_file: \
+             no MINIO_ENDPOINT/ACCESS_KEY/SECRET_KEY/BUCKET in the environment"
+        );
+        return;
+    };
+    let storage = manage_our_home::storage::Storage::new(s3.clone(), bucket.clone());
+    let now = Utc::now();
+    let (group, owner) = receipt_family(&db).await;
+    let (_, stale) = insert_receipt(&db, group, owner, now - Duration::hours(25), None).await;
+    let (_, fresh) = insert_receipt(&db, group, owner, now - Duration::hours(1), None).await;
+    for key in [&stale, &fresh] {
+        storage
+            .put_object(key, bytes::Bytes::from_static(b"ticket"), "image/jpeg")
+            .await
+            .unwrap();
+    }
+
+    purge_receipts(&db, &storage, RetentionCutoffs::at(now))
+        .await
+        .unwrap();
+
+    let exists = |key: String| {
+        let (s3, bucket) = (s3.clone(), bucket.clone());
+        async move {
+            s3.head_object()
+                .bucket(bucket)
+                .key(key)
+                .send()
+                .await
+                .is_ok()
+        }
+    };
+    assert!(!exists(stale).await, "the stale receipt's file");
+    assert!(exists(fresh).await, "the fresh receipt's file");
+}
+
+/// `receipts` is under a forced RLS policy, as `invitations`: on a role
+/// that does not bypass it, the receipts' purge refuses too.
+#[sqlx::test]
+async fn the_receipts_purge_refuses_a_role_that_does_not_bypass_rls(db: PgPool) {
+    let now = Utc::now();
+    let (group, owner) = receipt_family(&db).await;
+    insert_receipt(&db, group, owner, now - Duration::hours(25), None).await;
+    let storage = common::test_state(db.clone()).storage;
+    let (role, app_db) = prescribed_role_pool(&db).await;
+
+    let result = purge_receipts(&app_db, &storage, RetentionCutoffs::at(now)).await;
+    drop_prescribed_role(&db, app_db, &role).await;
+
+    assert!(result.is_err(), "{result:?}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM receipts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
 }
 
 /// `invitations` is under a forced RLS policy: on a role that does not

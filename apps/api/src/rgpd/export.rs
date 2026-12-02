@@ -51,6 +51,9 @@ pub struct ExportCategories {
     pub library_recipes: Vec<Value>,
     /// The reports the person made on publications of the library (#908).
     pub library_reports: Vec<Value>,
+    /// The till receipts the person uploaded (#1042), each with a
+    /// presigned link to its file.
+    pub receipts: Vec<Value>,
 }
 
 /// Assembles the final export document from already-fetched, already-user-
@@ -90,6 +93,7 @@ pub fn build_export(profile: Value, categories: ExportCategories) -> Value {
         "dislikes": categories.dislikes,
         "library_recipes": categories.library_recipes,
         "library_reports": categories.library_reports,
+        "receipts": categories.receipts,
     })
 }
 
@@ -211,6 +215,7 @@ mod tests {
                 dislikes: vec![json!({"id": "di"})],
                 library_recipes: vec![json!({"id": "lr"})],
                 library_reports: vec![json!({"id": "lrr"})],
+                receipts: vec![json!({"id": "rc"})],
             },
         );
 
@@ -247,18 +252,19 @@ mod tests {
             ("dislikes", "di"),
             ("library_recipes", "lr"),
             ("library_reports", "lrr"),
+            ("receipts", "rc"),
         ] {
             assert_eq!(doc[key][0]["id"], id, "{key}");
         }
-        // The profile and the 31 categories, nothing else.
-        assert_eq!(doc.as_object().unwrap().len(), 32);
+        // The profile and the 32 categories, nothing else.
+        assert_eq!(doc.as_object().unwrap().len(), 33);
     }
 
     #[test]
     fn build_export_keeps_every_key_when_empty() {
         let doc = build_export(json!({"id": "u1"}), ExportCategories::default());
         let object = doc.as_object().unwrap();
-        assert_eq!(object.len(), 32);
+        assert_eq!(object.len(), 33);
         for (key, value) in object {
             if key != "profile" {
                 assert_eq!(value.as_array().map(Vec::len), Some(0), "{key}");

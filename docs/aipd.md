@@ -61,7 +61,7 @@ recettes, et le service n'est pas à grande échelle (section 1).
 **Les supports.**
 - Le service, prévu sur un VPS loué à un hébergeur tiers, sous-traitant
   pour l'infrastructure (#440) : `api`, `web`, Postgres et MinIO (pièces
-  jointes) sur un cluster k3s exploité par le responsable
+  jointes, tickets de caisse) sur un cluster k3s exploité par le responsable
   (`docs/v2-deployment.md` #1). Rien n'est déployé à ce jour.
 - Scaleway (Scaleway Object Storage, région `fr-par`), sous-traitant pour
   les sauvegardes continues de la base, conservées 30 jours (#433), qui
@@ -84,14 +84,22 @@ recettes, et le service n'est pas à grande échelle (section 1).
   téléphone (#668).
 - Le navigateur de chaque membre.
 
+**La lecture des tickets de caisse** (#1036 à #1042) se fait sur le
+serveur, dans le processus `api` : Tesseract pour une image, poppler pour
+un PDF, lancés sans shell, sans environnement, sans accès au réseau (filtre
+seccomp) et bornés en mémoire, en durée et en sortie
+(`apps/api/src/receipts/ocr.rs`). Aucun service extérieur ne voit le
+ticket ; s'il en passait un, ce serait un nouveau traitement, et cette
+analyse serait à reprendre.
+
 ## 3. Principes fondamentaux
 
 | Principe | Où il est tenu | Ce qui reste ouvert |
 |---|---|---|
 | Finalités déterminées | Une par catégorie, registre | — |
 | Bases légales | Registre ; exécution du contrat pour l'essentiel ; consentement explicite pour les allergies (art. 9(2)(a)), retirable par « tout effacer » (#817) | — |
-| Minimisation | Une allergie n'est qu'une catégorie d'aliment, sans gravité ni texte libre, partagée famille par famille au choix du membre, `private` par défaut (#817) ; pas de date de naissance (déclaration d'âge seule), pas de téléphone, pas d'adresse, pas d'IP ni d'user-agent en base ; photo de profil facultative, réduite à 256 px et privée de ses métadonnées avant d'être stockée (#467) | — |
-| Durées de conservation | Purge du compte, purge horaire de conservation (#138, #139, #256) | — |
+| Minimisation | Une allergie n'est qu'une catégorie d'aliment, sans gravité ni texte libre, partagée famille par famille au choix du membre, `private` par défaut (#817) ; pas de date de naissance (déclaration d'âge seule), pas de téléphone, pas d'adresse, pas d'IP ni d'user-agent en base ; photo de profil facultative, réduite à 256 px et privée de ses métadonnées avant d'être stockée (#467) ; du ticket de caisse, seuls l'enseigne et la date d'achat lues restent en base, le texte lu n'est ni conservé ni journalisé, et le fichier ne reste que 24 h s'il n'est pas importé, ou comme justificatif des dépenses qui en sont importées (#1042) | — |
+| Durées de conservation | Purge du compte, purge horaire de conservation (#138, #139, #256 ; tickets de caisse : #1042) | — |
 | Information | `docs/privacy-policy.md`, notice de l'art. 14 dans l'email d'invitation | Pseudonyme et contact du responsable encore à renseigner (`docs/v2-deployment.md` #16) ; un pseudonyme plutôt que le nom civil, risque résiduel au regard de l'art. 13(1)(a) décrit au registre, à valider (#379) |
 | Droits d'accès et de portabilité | `GET /account/export` | — |
 | Effacement | `POST /account/delete`, purge à 30 jours ; le contenu partagé reste au groupe, anonymisé (CGU, « Vos contenus ») | — |
@@ -128,10 +136,14 @@ en CI ; journal d'audit des actions sensibles ; la photo de profil n'est
 servie qu'au titulaire et aux membres d'un groupe qu'il partage, contrôle
 écrit dans la requête comme celui de la fiche d'un membre (#466), et par
 l'API elle-même, sans lien vers le stockage hors export — l'export de
-l'art. 15 et 20 en remet un, présigné et valable 5 minutes (#467).
+l'art. 15 et 20 en remet un, présigné et valable 5 minutes (#467) ; le
+fichier d'un ticket de caisse n'est servi à personne, sinon par ce même
+export, au seul membre qui l'a envoyé (#1042).
 
 **Ce qui reste exposé.**
-- Les pièces jointes, les photos de profil et tout le texte libre hors
+- Les pièces jointes, les tickets de caisse (qui peuvent porter les
+  derniers chiffres d'une carte bancaire ou un numéro de fidélité), les
+  photos de profil et tout le texte libre hors
   messagerie ne sont pas chiffrés au repos par l'application. Le chiffrement du volume (mesure 5,
   retenue) les couvrira contre le vol du support, pas sur le serveur en
   marche.

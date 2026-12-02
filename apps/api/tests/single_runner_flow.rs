@@ -217,6 +217,12 @@ async fn expired_audit_line(db: &PgPool) {
     .unwrap();
 }
 
+/// The storage the retention pass deletes receipt files from (#1042):
+/// these tests write no receipt, so it is handed no key to delete.
+fn storage(db: &PgPool) -> manage_our_home::storage::Storage {
+    common::test_state(db.clone()).storage
+}
+
 async fn audit_lines(db: &PgPool) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE target_id = 'old'")
         .fetch_one(db)
@@ -231,13 +237,13 @@ async fn a_purge_another_process_is_running_is_skipped(db: PgPool) {
     expired_audit_line(&db).await;
     let (other, _) = hold(&db, Job::RetentionPurge).await;
 
-    let skipped = scheduled_pass(&db, RetentionCutoffs::at(Utc::now())).await;
+    let skipped = scheduled_pass(&db, &storage(&db), RetentionCutoffs::at(Utc::now())).await;
     assert_eq!(skipped.unwrap(), None);
     assert_eq!(audit_lines(&db).await, 1, "the skipped pass deleted");
 
     release(other, Job::RetentionPurge).await;
-    let ran = scheduled_pass(&db, RetentionCutoffs::at(Utc::now())).await;
-    assert_eq!(ran.unwrap().unwrap().audit_log, 1);
+    let ran = scheduled_pass(&db, &storage(&db), RetentionCutoffs::at(Utc::now())).await;
+    assert_eq!(ran.unwrap().unwrap().0.audit_log, 1);
     assert_eq!(audit_lines(&db).await, 0);
 }
 
@@ -249,7 +255,7 @@ async fn a_lock_whose_connection_was_cut_is_taken_on_the_next_tick(db: PgPool) {
     expired_audit_line(&db).await;
     let (mut other, pid) = hold(&db, Job::RetentionPurge).await;
     assert_eq!(
-        scheduled_pass(&db, RetentionCutoffs::at(Utc::now()))
+        scheduled_pass(&db, &storage(&db), RetentionCutoffs::at(Utc::now()))
             .await
             .unwrap(),
         None
@@ -266,8 +272,8 @@ async fn a_lock_whose_connection_was_cut_is_taken_on_the_next_tick(db: PgPool) {
     drop(other);
     wait_for_backend_gone(&db, pid).await;
 
-    let ran = scheduled_pass(&db, RetentionCutoffs::at(Utc::now())).await;
-    assert_eq!(ran.unwrap().unwrap().audit_log, 1);
+    let ran = scheduled_pass(&db, &storage(&db), RetentionCutoffs::at(Utc::now())).await;
+    assert_eq!(ran.unwrap().unwrap().0.audit_log, 1);
     assert_eq!(audit_lines(&db).await, 0);
 }
 
