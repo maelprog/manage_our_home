@@ -83,6 +83,8 @@ test.describe("Stocks — importer un ticket (#1043)", () => {
     await expect(page.getByRole("list", { name: "Fichier choisi" })).toBeVisible();
     await expect(page.locator("[data-receipt-file]")).toContainText("ticket.png · PNG");
     await expect(page.locator(".thumb canvas")).toHaveCount(1);
+    // The name and what follows it in one piece of text, not spaced apart.
+    await expect(page.locator("[data-receipt-file] > *")).toHaveCount(1);
 
     // « Retirer le fichier » spans the scan's frame, as in the mock-up.
     const clear = page.getByRole("button", { name: "Retirer le fichier" });

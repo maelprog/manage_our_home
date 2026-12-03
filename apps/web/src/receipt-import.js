@@ -107,10 +107,14 @@
     clearPreview();
     var what = label(file);
     kind.textContent = what;
+    // Un seul enfant : `.status` est un flex à espacement, le nom et sa
+    // suite y seraient écartés.
+    var text = document.createElement("span");
     var name = document.createElement("strong");
     name.textContent = file.name || "ticket";
-    line.appendChild(name);
-    line.appendChild(document.createTextNode(" · " + what + " · " + size(file.size)));
+    text.appendChild(name);
+    text.appendChild(document.createTextNode(" · " + what + " · " + size(file.size)));
+    line.appendChild(text);
     reveal(true);
     if (what !== "PDF") draw(file);
   }
