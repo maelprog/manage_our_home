@@ -331,7 +331,7 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
         quantity = html_escape(&line.quantity),
         unit = html_escape(&line.unit),
         expiry = expiry_field(i, &line.expires_on),
-        mode = mode_choice(i, &line.merge_label, line.mode),
+        mode = mode_choice(i, &line.merge_label, line.mode, ""),
         excluded = if line.excluded { " checked" } else { "" },
     )
 }

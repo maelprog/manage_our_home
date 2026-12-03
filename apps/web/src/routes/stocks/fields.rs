@@ -49,7 +49,14 @@ pub(crate) fn stock_summary(stock: &StockItemResponse) -> String {
 /// Without a merge label, a new line is the only choice: said, and sent in
 /// a hidden field. Neither radio is checked when `mode` is `None` (a value
 /// that came back unreadable): apps/api then applies its proposal.
-pub(crate) fn mode_choice(i: usize, merge_label: &str, mode: Option<ReceptionMode>) -> String {
+/// `invalid` goes on the radio group as is: its `aria-invalid` and
+/// `aria-describedby` when the choice is in error, else empty.
+pub(crate) fn mode_choice(
+    i: usize,
+    merge_label: &str,
+    mode: Option<ReceptionMode>,
+    invalid: &str,
+) -> String {
     let checked = |on: bool| if on { " checked" } else { "" };
     if merge_label.is_empty() {
         format!(
@@ -58,7 +65,7 @@ pub(crate) fn mode_choice(i: usize, merge_label: &str, mode: Option<ReceptionMod
         )
     } else {
         format!(
-            r#"<div class="field" role="radiogroup" aria-label="Entrée en stock">
+            r#"<div class="field" role="radiogroup" aria-label="Entrée en stock"{invalid}>
 <label class="field inline"><input type="radio" name="mode.{i}" value="merge"{merge}/> {merge_label}</label>
 <label class="field inline"><input type="radio" name="mode.{i}" value="new"{new}/> Nouvelle ligne de stock</label>
 </div>"#,
@@ -88,7 +95,7 @@ mod tests {
     #[test]
     fn a_new_line_is_the_only_choice_and_says_so() {
         assert_eq!(merge_label("Lait", ReceptionMode::New, None), "");
-        let html = mode_choice(3, "", Some(ReceptionMode::New));
+        let html = mode_choice(3, "", Some(ReceptionMode::New), "");
         assert!(html.contains(r#"<input type="hidden" name="mode.3" value="new"/>"#));
         assert!(!html.contains("radio"));
     }
@@ -99,14 +106,14 @@ mod tests {
             merge_label("Lait <bio>", ReceptionMode::Merge, None),
             "Ajouter à la ligne « Lait <bio> » créée plus haut"
         );
-        let html = mode_choice(0, "Ajouter à « <b> »", Some(ReceptionMode::Merge));
+        let html = mode_choice(0, "Ajouter à « <b> »", Some(ReceptionMode::Merge), "");
         assert!(html.contains(r#"name="mode.0" value="merge" checked/> Ajouter à « &lt;b&gt; »"#));
         assert!(html.contains(r#"name="mode.0" value="new"/>"#));
     }
 
     #[test]
     fn an_unreadable_mode_checks_neither_radio() {
-        let html = mode_choice(1, "Ajouter au stock existant (1 L)", None);
+        let html = mode_choice(1, "Ajouter au stock existant (1 L)", None, "");
         assert!(!html.contains("checked"));
     }
 

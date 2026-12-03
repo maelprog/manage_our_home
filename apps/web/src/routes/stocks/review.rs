@@ -823,7 +823,12 @@ fn line_item(
         quantity_error = error_after(error, i, &quantity_errors),
         expiry = expiry_field(i, &line.expires_on),
         date_error = error_after(error, i, &date_errors),
-        mode = mode_choice(i, &line.merge_label, line.mode),
+        mode = mode_choice(
+            i,
+            &line.merge_label,
+            line.mode,
+            &invalid(error, i, &[LineError::NoStockToMerge]),
+        ),
         merge_error = error_after(error, i, &[LineError::NoStockToMerge]),
     )
 }
@@ -2032,6 +2037,25 @@ mod tests {
             r#"<p class="field-error" id="error-1">La quantité doit être supérieure à zéro.</p>"#
         ));
         assert!(html.contains("corrigez les lignes signalées"));
+    }
+
+    #[test]
+    fn a_merge_with_no_stock_line_marks_its_radios_and_points_at_its_message() {
+        let review = read_review();
+        let html = body(
+            &review,
+            &[Some(LineError::NoStockToMerge), None, None],
+            Some(&options()),
+        );
+        assert!(
+            html.contains(
+                r#"<div class="field" role="radiogroup" aria-label="Entrée en stock" aria-invalid="true" aria-describedby="error-0">"#
+            ),
+            "{html}"
+        );
+        assert!(html.contains(r#"<p class="field-error" id="error-0">Aucune ligne de stock"#));
+        // The other lines' radios stay unmarked.
+        assert_eq!(html.matches("aria-invalid").count(), 1, "{html}");
     }
 
     #[test]
