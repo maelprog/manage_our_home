@@ -13,15 +13,16 @@
 //! under way. Its copy is all written here, on the markup.
 //!
 //! The file is checked here too, before it is sent on (`check_file`): by
-//! its first bytes, as apps/api sniffs it, and against the attachments'
+//! its first bytes (`sniff`), and against the attachments'
 //! cap (`MAX_ATTACHMENT_SIZE_BYTES`, 20 Mo). apps/api stays the authority.
 //!
 //! « Importer aussi dans le budget », with a default category and payer,
 //! is offered only to a member who reaches the family's budget (#865):
 //! apps/api would refuse the import of the others' (#1041).
 
+use axum::extract::multipart::MultipartError;
 use axum::extract::{Multipart, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use manage_our_home_shared::dto::budget::{BudgetCategory, BudgetCategoryList};
 use manage_our_home_shared::dto::groups::GroupMember;
@@ -71,11 +72,13 @@ pub(crate) enum FileError {
     TooLarge,
 }
 
-/// The type of a receipt file by its signature, as apps/api's
-/// `receipts::ocr::receipt_type` reads it: `%PDF`, the PNG signature, a
-/// JPEG's SOI and first marker, a RIFF container of WebP. Its name and the
-/// type the browser declares are not looked at: a phone's photo may come
-/// without either.
+/// The type of a receipt file by its signature: `%PDF`, the PNG signature,
+/// a JPEG's SOI and first marker, a RIFF container of WebP. Its name and
+/// the type the browser declares are not looked at: a phone's photo may
+/// come without either. apps/api sniffs on its own
+/// (`receipts::ocr::receipt_type`, through the `infer` crate), more loosely:
+/// the first four bytes of the PNG signature, the `WEBP` mark without the
+/// `RIFF` before it. It keeps the last word.
 pub(crate) fn sniff(bytes: &[u8]) -> Option<ReceiptKind> {
     if bytes.starts_with(b"%PDF") {
         Some(ReceiptKind::Pdf)
@@ -446,16 +449,28 @@ struct Posted {
     paid_by: Option<String>,
 }
 
-/// Reads the form. A file over the cap is read to its end and dropped, so
-/// that the browser, which sends the whole body, gets the page; past the
-/// route's body limit the read stops there.
+/// Whether a failed read of the form is the file's size: it had already
+/// gone over the cap, or the body went over the route's limit, which axum
+/// reports as a 413 (apps/api's `receipts::routes::multipart_error` reads
+/// it the same way).
+fn cut_for_size(over_cap: bool, error: &MultipartError) -> bool {
+    over_cap || error.status() == StatusCode::PAYLOAD_TOO_LARGE
+}
+
+/// Reads the form. A file over the cap is read on and dropped, so that the
+/// fields after it are read too, up to the route's body limit. Past that
+/// limit, or with a declared `Content-Length` already past it, the read
+/// stops where it is: the fields not reached are not known.
 async fn read_form(multipart: &mut Multipart) -> Result<Posted, ()> {
     let mut posted = Posted::default();
     loop {
         let mut field = match multipart.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => return Ok(posted),
-            Err(_) if posted.too_large => return Ok(posted),
+            Err(e) if cut_for_size(posted.too_large, &e) => {
+                posted.too_large = true;
+                return Ok(posted);
+            }
             Err(_) => return Err(()),
         };
         match field.name() {
@@ -481,7 +496,7 @@ async fn read_form(multipart: &mut Multipart) -> Result<Posted, ()> {
                             }
                         }
                         Ok(None) => break,
-                        Err(_) if over => {
+                        Err(e) if cut_for_size(over, &e) => {
                             posted.too_large = true;
                             return Ok(posted);
                         }
@@ -537,12 +552,25 @@ pub async fn post(
         Ok(posted) => posted,
         Err(()) => return refused(BudgetChoices::default(), ReadError::Unavailable).await,
     };
-    let choices = budget_choices(
-        fam.reaches_budget,
-        posted.to_budget.as_deref(),
-        posted.category.as_deref(),
-        posted.paid_by.as_deref(),
-    );
+    let choices = if posted.too_large
+        && posted.to_budget.is_none()
+        && posted.category.is_none()
+        && posted.paid_by.is_none()
+    {
+        // The read stopped before the budget's fields: the screen's own
+        // defaults, as on `get`, not « Personne ».
+        BudgetChoices {
+            paid_by: Some(me.user_id),
+            ..BudgetChoices::default()
+        }
+    } else {
+        budget_choices(
+            fam.reaches_budget,
+            posted.to_budget.as_deref(),
+            posted.category.as_deref(),
+            posted.paid_by.as_deref(),
+        )
+    };
     if posted.too_large {
         let declared = headers
             .get(axum::http::header::CONTENT_LENGTH)
@@ -968,5 +996,193 @@ mod tests {
         assert!(html.contains(r#"<p class="eyebrow">Ticket du 28/11/2026</p>"#));
         assert!(html.contains("1 ligne lue."));
         assert!(html.contains("rien n'a été ajouté au stock ni au budget."));
+    }
+
+    // -- the route, a file over the cap without JavaScript ------------------
+
+    mod route {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use axum::body::{Body, Bytes};
+        use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use http_body_util::channel::Channel;
+        use manage_our_home_http_guard::{BodyReadLimits, UploadGate, MAX_UPLOAD_BODY_BYTES};
+        use tower::ServiceExt;
+        use uuid::Uuid;
+
+        use super::MIB;
+        use crate::state::AppState;
+
+        const BOUNDARY: &str = "----receiptboundary";
+
+        async fn me(headers: HeaderMap) -> Response<Body> {
+            let user = headers
+                .get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|c| c.strip_prefix("session="))
+                .and_then(|id| id.parse::<Uuid>().ok());
+            match user {
+                Some(id) => Json(serde_json::json!({
+                    "user_id": id,
+                    "email": "membre@example.test",
+                    "display_name": "Membre",
+                    "email_verified": true,
+                }))
+                .into_response(),
+                None => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        }
+
+        /// apps/api: the member owns one family; a receipt that reaches
+        /// it is counted, and refused.
+        async fn web() -> (Router, Arc<AtomicUsize>) {
+            let relayed = Arc::new(AtomicUsize::new(0));
+            let counted = relayed.clone();
+            let api = Router::new()
+                .route("/auth/me", get(me))
+                .route(
+                    "/groups",
+                    get(|| async {
+                        Json(serde_json::json!([{
+                            "group_id": Uuid::nil(),
+                            "name": "Foyer",
+                            "role": "owner",
+                        }]))
+                    }),
+                )
+                .route(
+                    "/groups/{gid}/receipts",
+                    post(move || async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+            let router = crate::build_router(AppState {
+                http: reqwest::Client::new(),
+                api_internal_base_url: format!("http://{addr}"),
+                api_public_base_url: "/api".into(),
+                body_read_limits: BodyReadLimits::PRODUCTION,
+                upload_gate: UploadGate::new(8, 2),
+                shutdown: manage_our_home_http_guard::Shutdown::new(),
+            });
+            (router, relayed)
+        }
+
+        /// The form as a browser sends it: the file, the empty photo, then
+        /// the budget's box ticked.
+        fn form_with_file_of(size: usize) -> Vec<u8> {
+            let mut body = format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ticket.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+            )
+            .into_bytes();
+            let mut file = b"%PDF-1.4\n".to_vec();
+            file.resize(size, b' ');
+            body.extend_from_slice(&file);
+            body.extend_from_slice(
+                format!(
+                    "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\
+                     \r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"to_budget\"\r\n\r\n1\
+                     \r\n--{BOUNDARY}--\r\n"
+                )
+                .as_bytes(),
+            );
+            body
+        }
+
+        fn request(body: Body, length: Option<usize>) -> Request<Body> {
+            let session = Uuid::from_u128(0x1043);
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri("/stocks/receipt")
+                .header(header::COOKIE, format!("session={session}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={BOUNDARY}"),
+                );
+            if let Some(length) = length {
+                req = req.header(header::CONTENT_LENGTH, length);
+            }
+            req.body(body).unwrap()
+        }
+
+        async fn page(router: Router, req: Request<Body>) -> (StatusCode, String) {
+            let resp = tokio::time::timeout(Duration::from_secs(20), router.oneshot(req))
+                .await
+                .expect("no answer within 20 s")
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+
+        /// Just over the cap, under the route's body limit: the whole form
+        /// is read, the box comes back ticked.
+        #[tokio::test]
+        async fn a_file_just_over_the_cap_is_too_large_and_the_box_kept() {
+            let (router, relayed) = web().await;
+            let body = form_with_file_of(20 * MIB as usize + 1);
+            let len = body.len();
+            assert!(len < MAX_UPLOAD_BODY_BYTES);
+            let (status, html) = page(router, request(Body::from(body), Some(len))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                html.contains("Ce fichier fait 21 Mo : au-delà de 20 Mo"),
+                "{html}"
+            );
+            assert!(html.contains(r#"data-receipt-budget checked"#), "{html}");
+            assert_eq!(relayed.load(Ordering::SeqCst), 0);
+        }
+
+        /// Past the route's body limit, its length declared: refused for
+        /// its size, which is quoted, not « Service indisponible ».
+        #[tokio::test]
+        async fn a_declared_body_past_the_limit_is_too_large_with_its_size() {
+            let (router, relayed) = web().await;
+            let body = form_with_file_of(27 * MIB as usize - 4096);
+            let len = body.len();
+            assert!(len > MAX_UPLOAD_BODY_BYTES);
+            let (status, html) = page(router, request(Body::from(body), Some(len))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                html.contains("Ce fichier fait 27 Mo : au-delà de 20 Mo"),
+                "{html}"
+            );
+            assert!(!html.contains("indisponible"), "{html}");
+            assert_eq!(relayed.load(Ordering::SeqCst), 0);
+        }
+
+        /// Past the limit, its length not declared (chunked): refused for
+        /// its size, without one to quote.
+        #[tokio::test]
+        async fn an_undeclared_body_past_the_limit_is_too_large() {
+            let (router, relayed) = web().await;
+            let body = form_with_file_of(27 * MIB as usize);
+            let (mut tx, rx) = Channel::<Bytes>::new(4);
+            tokio::spawn(async move {
+                for chunk in body.chunks(64 * 1024) {
+                    if tx.send_data(Bytes::copy_from_slice(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let (status, html) = page(router, request(Body::new(rx), None)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                html.contains("Ce fichier dépasse 20 Mo : il est refusé"),
+                "{html}"
+            );
+            assert!(!html.contains("indisponible"), "{html}");
+            assert_eq!(relayed.load(Ordering::SeqCst), 0);
+        }
     }
 }

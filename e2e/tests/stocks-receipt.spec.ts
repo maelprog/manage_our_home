@@ -138,6 +138,39 @@ test.describe("Stocks — importer un ticket (#1043)", () => {
     await context.close();
   });
 
+  test("without JavaScript, a file over the cap is refused for its size, the box kept", async ({
+    page,
+    browser,
+  }) => {
+    await registerAndLogin(page, "e2e-receipt-large");
+    await createGroup(page, "Foyer Gros Fichier");
+    const context = await browser.newContext({
+      javaScriptEnabled: false,
+      storageState: await page.context().storageState(),
+    });
+    const noJs = await context.newPage();
+    await noJs.goto("/stocks/receipt");
+    await noJs.getByLabel("Importer aussi dans le budget").check();
+    // One byte over the 20 Mio cap, under the route's body limit (20 Mio
+    // + 64 Kio): the whole form is read, the fields after the file too.
+    // Past that limit the page cuts the body short, and Chromium shows its
+    // own connection error rather than the page.
+    const large = Buffer.alloc(20 * 1024 * 1024 + 1, 0x20);
+    large.write("%PDF-1.4\n");
+    await noJs.getByLabel("Choisir un fichier").setInputFiles({
+      name: "gros.pdf",
+      mimeType: "application/pdf",
+      buffer: large,
+    });
+    await noJs.getByRole("button", { name: "Lire le ticket" }).click();
+    await expect(noJs.getByRole("alert")).toHaveText(
+      "Ce fichier fait 21 Mo : au-delà de 20 Mo, il est refusé. " +
+        "Choisissez-en un plus léger, ou photographiez le ticket.",
+    );
+    await expect(noJs.getByLabel("Importer aussi dans le budget")).toBeChecked();
+    await context.close();
+  });
+
   test("without JavaScript, a PDF is read the same way", async ({ page, browser }) => {
     await registerAndLogin(page, "e2e-receipt-nojs");
     await createGroup(page, "Foyer Sans Script");
