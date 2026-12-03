@@ -1670,6 +1670,20 @@ mod tests {
     }
 
     #[test]
+    fn the_store_is_escaped_over_the_title_and_in_its_hidden_field() {
+        let mut review = read_review();
+        review.store = "SUPER <U> & \"fils\"".into();
+        let html = body(&review, &[], Some(&options()));
+        assert!(html.contains(
+            r#"<p class="eyebrow">Ticket du 28/11/2026 · SUPER &lt;U&gt; &amp; &quot;fils&quot;</p>"#
+        ));
+        assert!(html.contains(
+            r#"<input type="hidden" name="store" value="SUPER &lt;U&gt; &amp; &quot;fils&quot;"/>"#
+        ));
+        assert!(!html.contains("<U>"), "{html}");
+    }
+
+    #[test]
     fn the_page_round_trips_the_ticket_and_its_lines() {
         let review = read_review();
         let html = body(&review, &[], Some(&options()));
