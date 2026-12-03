@@ -298,7 +298,9 @@ pub struct ContentQuery {
 /// browser must not guess another (an uploaded file read as HTML would run
 /// in this origin); a shared cache must not keep a file only the family
 /// may see.
-fn private_file_headers(builder: axum::http::response::Builder) -> axum::http::response::Builder {
+pub(crate) fn private_file_headers(
+    builder: axum::http::response::Builder,
+) -> axum::http::response::Builder {
     builder
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "private")

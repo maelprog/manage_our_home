@@ -357,9 +357,50 @@ pub fn category_color_name(color: &str) -> &'static str {
     }
 }
 
+/// The name a till receipt kept as the proof of its expenses (#1045) is
+/// served and shown under: `ticket-<dd>-<mm>-<yyyy>` from the ticket's day,
+/// and the extension of its stored type (sniffed at upload: PNG, JPEG, WebP
+/// or PDF), none for any other.
+pub fn receipt_filename(day: NaiveDate, mime_type: &str) -> String {
+    let stem = day.format("ticket-%d-%m-%Y");
+    match mime_type {
+        "image/png" => format!("{stem}.png"),
+        "image/jpeg" => format!("{stem}.jpg"),
+        "image/webp" => format!("{stem}.webp"),
+        "application/pdf" => format!("{stem}.pdf"),
+        _ => stem.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -- the receipt kept as a proof (#1045) ----------------------------------
+
+    #[test]
+    fn a_receipt_is_named_after_its_day_and_its_type() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        assert_eq!(receipt_filename(day, "image/jpeg"), "ticket-02-12-2026.jpg");
+        assert_eq!(receipt_filename(day, "image/png"), "ticket-02-12-2026.png");
+        assert_eq!(
+            receipt_filename(day, "image/webp"),
+            "ticket-02-12-2026.webp"
+        );
+        assert_eq!(
+            receipt_filename(day, "application/pdf"),
+            "ticket-02-12-2026.pdf"
+        );
+    }
+
+    #[test]
+    fn a_receipt_of_another_type_has_no_extension() {
+        let day = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+        assert_eq!(
+            receipt_filename(day, "application/octet-stream"),
+            "ticket-31-01-2026"
+        );
+    }
 
     // -- categories and caps (#532) ------------------------------------------
 

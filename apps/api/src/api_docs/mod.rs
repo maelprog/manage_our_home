@@ -110,6 +110,8 @@ pub const SESSION_SCHEME: &str = "session_cookie";
         crate::budget::entries::list_budget_entries,
         crate::budget::entries::set_grocery_item_price,
         crate::budget::entries::update_budget_entry,
+        crate::budget::receipt::entry_receipt_content,
+        crate::budget::receipt::get_entry_receipt,
         crate::google_calendar::imports::create_calendar_import,
         crate::google_calendar::imports::delete_calendar_import,
         crate::google_calendar::imports::list_calendar_imports,

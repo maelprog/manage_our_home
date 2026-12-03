@@ -239,7 +239,8 @@ fn payer_row(p: &BudgetPayerTotal) -> String {
 
 /// Renders one budget entry: date, name, an optional `Courses` badge (set
 /// when the entry links to grocery items, as one priced on checkout does),
-/// its category in a badge with its swatch, the amount, who paid it (#638)
+/// its category in a badge with its swatch, a `Ticket` badge when it was
+/// imported from a till receipt (#1045), the amount, who paid it (#638)
 /// and — for permitted users — an edit link.
 fn entry_row(
     entry: &BudgetEntryResponse,
@@ -265,6 +266,16 @@ fn entry_row(
             )
         })
         .unwrap_or_default();
+    // Imported from a till receipt (#1045): its proof opens from the
+    // entry's screen.
+    let ticket_html = if entry.receipt_id.is_some() {
+        format!(
+            r#" <span class="badge">{} Ticket</span>"#,
+            icon(Icon::Document)
+        )
+    } else {
+        String::new()
+    };
     let edit_link = if can_edit {
         format!(
             r#"<a class="btn secondary" href="/budget/{id}">Modifier</a>"#,
@@ -275,7 +286,7 @@ fn entry_row(
     };
     format!(
         r#"<li class="list-row">
-<span><span class="muted">{date}</span> <strong>{name}</strong>{badge_html}{category_html} <span class="muted">— {amount}{payer_html}</span></span>
+<span><span class="muted">{date}</span> <strong>{name}</strong>{badge_html}{category_html}{ticket_html} <span class="muted">— {amount}{payer_html}</span></span>
 {edit_link}
 </li>"#,
         date = html_escape(&date),
@@ -472,6 +483,7 @@ mod tests {
             grocery_items: Vec::new(),
             category_id: None,
             paid_by,
+            receipt_id: None,
             name: "Courses".to_string(),
             amount: 12.5,
             spent_at: NaiveDate::from_ymd_opt(2026, 10, 3).unwrap(),
@@ -533,6 +545,23 @@ mod tests {
         assert!(row.contains("12,50 € · payé par Alice"), "{row}");
         let row = entry_row(&entry(None), None, None, false);
         assert!(!row.contains("payé par"), "{row}");
+    }
+
+    #[test]
+    fn an_entry_imported_from_a_ticket_says_so_and_no_other_does() {
+        let mut e = entry(None);
+        let row = entry_row(&e, Some(("Courses", "blue")), None, false);
+        assert!(!row.contains("Ticket"), "{row}");
+        e.receipt_id = Some(Uuid::from_u128(7));
+        let row = entry_row(&e, Some(("Courses", "blue")), None, false);
+        // After its category, as the mock-up draws it.
+        assert!(
+            row.contains(&format!(
+                r#" Courses</span> <span class="badge">{} Ticket</span> <span class="muted">"#,
+                icon(Icon::Document)
+            )),
+            "{row}"
+        );
     }
 
     fn usage(

@@ -338,3 +338,42 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
     await context.close();
   });
 });
+
+test.describe("Budget — le ticket comme justificatif (#1045)", () => {
+  test("an expense imported from a ticket opens the ticket's file", async ({ page }) => {
+    await registerAndLogin(page, "e2e-receipt-proof");
+    await createGroup(page, "Foyer Justificatif");
+    await readTicket(page, "receipt.png", true);
+    await page.getByRole("button", { name: "Importer" }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=receipt_imported/);
+
+    // In the budget, each expense of the ticket says so.
+    await page.goto("/budget?month=2026-11");
+    const lait = page.locator("li.list-row", { hasText: "Lait demi ecreme" });
+    await expect(lait.locator(".badge", { hasText: "Ticket" })).toBeVisible();
+    await lait.getByRole("link", { name: "Modifier" }).click();
+
+    const card = page.getByRole("region", { name: "Justificatif" });
+    await expect(card).toBeVisible();
+    await expect(card.getByText("Ticket du 28/11/2026 · SUPERMARCHE DU CENTRE")).toBeVisible();
+    // The ticket's other expenses, each a way to its own screen.
+    await card.getByText("Les 4 autres dépenses de ce ticket").click();
+    await expect(card.getByRole("link", { name: "Pommes golden" })).toBeVisible();
+    // Not its last expense: no word of the file going with it.
+    await expect(page.getByText("C'est la dernière dépense liée à ce ticket")).toHaveCount(0);
+
+    // « Ouvrir le ticket » opens the file in a tab of its own, from this
+    // origin, of the type it was stored under.
+    const open = card.getByRole("link", { name: "Ouvrir le ticket", exact: true });
+    const [tab] = await Promise.all([page.waitForEvent("popup"), open.click()]);
+    await tab.waitForLoadState();
+    expect(tab.url()).toMatch(/\/budget\/[0-9a-f-]{36}\/receipt$/);
+    const file = await page.request.get((await open.getAttribute("href"))!);
+    expect(file.status()).toBe(200);
+    expect(file.headers()["content-type"]).toBe("image/png");
+    expect((await file.body()).equals(fixture("receipt.png"))).toBe(true);
+    // The picture shown on the card is the same file.
+    await expect(card.locator(".thumb img")).toHaveJSProperty("complete", true);
+    expect(await card.locator(".thumb img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  });
+});

@@ -526,6 +526,7 @@ fn build_router(state: AppState) -> Router {
         .route("/budget/{id}", get(routes::budget::edit::get))
         .route("/budget/{id}/edit", post(routes::budget::edit::post))
         .route("/budget/{id}/delete", post(routes::budget::edit::delete))
+        .route("/budget/{id}/receipt", get(routes::budget::receipt::file))
         .route(
             "/messagerie",
             get(routes::messagerie::thread::get).post(routes::messagerie::thread::post),

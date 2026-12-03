@@ -70,9 +70,10 @@ pub const LIBRARY_REPORT_RETENTION_MONTHS: u32 = 6;
 /// hours to import it; past them, its file — which may show the last digits
 /// of a card or a loyalty number — has no purpose left.
 pub const PENDING_RECEIPT_RETENTION_HOURS: i64 = 24;
-/// A receipt imported to the budget without a single priced line, or whose
-/// expenses were all deleted since, proves nothing: it goes 30 days after
-/// its import (user's decision of 2026-12-02, #1042).
+/// A receipt imported to the budget without a single priced line proves
+/// nothing: it goes 30 days after its import (user's decision of
+/// 2026-12-02, #1042). One whose last expense is deleted goes with it at
+/// once (`budget::entries::delete_budget_entry`, #1045).
 pub const UNSPENT_RECEIPT_RETENTION_DAYS: i64 = 30;
 
 /// The instant, per table, before which a row has outlived its retention.
@@ -176,8 +177,9 @@ impl ReceiptForRetention {
     /// A receipt never validated goes once strictly older than
     /// `cutoffs.pending_receipt`; one imported goes once its import is
     /// strictly older than `cutoffs.unspent_receipt` and no expense names
-    /// it any more — imported without a priced line, or its expenses
-    /// deleted since. One an expense still names is its proof, and stays.
+    /// it — imported without a priced line. One an expense names is its
+    /// proof, and stays; deleting its last expense deletes it on the spot
+    /// (`budget::entries::delete_budget_entry`, #1045).
     pub fn is_purgeable(&self, cutoffs: &RetentionCutoffs) -> bool {
         match self.imported_at {
             None => self.created_at < cutoffs.pending_receipt,

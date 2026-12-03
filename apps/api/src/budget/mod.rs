@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod categories;
 pub mod entries;
+pub mod receipt;
 
 use uuid::Uuid;
 

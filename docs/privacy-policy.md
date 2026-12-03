@@ -1,6 +1,6 @@
 # Politique de confidentialité — Manage Our Home
 
-Dernière mise à jour : 2026-11-24.
+Dernière mise à jour : 2026-12-03.
 
 ## Qui est responsable de vos données ?
 
@@ -597,12 +597,12 @@ de la purge dépasserait.
   supprimé, fichier compris, au premier passage de purge qui suit les
   24 heures de sa lecture. Importé sans le budget, il est supprimé, fichier
   compris, à l'import. Importé au budget, il reste comme justificatif tant
-  qu'une des dépenses importées le désigne ; s'il n'en a donné aucune
-  (aucun article avec un prix) ou que ses dépenses ont toutes été
-  supprimées depuis, il est supprimé au premier passage de purge qui suit
-  les 30 jours de son import. Il est aussi supprimé avec la famille, et à
-  la purge du compte qui l'a envoyé ; les dépenses importées restent alors,
-  sans lien vers lui. Le fichier d'un ticket dont la suppression a échoué,
+  qu'une des dépenses importées le désigne, et la suppression de la
+  dernière le supprime aussitôt, fichier compris ; s'il n'en a donné aucune
+  (aucun article avec un prix), il est supprimé au premier passage de purge
+  qui suit les 30 jours de son import. Il est aussi supprimé avec la
+  famille, et à la purge du compte qui l'a envoyé ; les dépenses importées
+  restent alors, sans lien vers lui. Le fichier d'un ticket dont la suppression a échoué,
   ou que le serveur a reçu sans pouvoir l'enregistrer, est supprimé par le
   balayage quotidien décrit ci-dessus.
 - **Bibliothèque de recettes** : une recette publiée reste jusqu'à son

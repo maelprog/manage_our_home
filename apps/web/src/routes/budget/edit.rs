@@ -28,6 +28,7 @@ use super::new::{
     error_message, fetch_choices, form_fields, known_code, parse_amount, parse_spent_at, Choices,
     EntryForm,
 };
+use super::receipt::{fetch_receipt, Proof};
 use super::{
     budget_cookie, can_modify, entry_not_found_page, family_context, forbidden_page,
     service_unavailable_page, uuids_from_raw_form,
@@ -61,6 +62,7 @@ fn page(
     payer: Option<Uuid>,
     items: &[Uuid],
     error: Option<&str>,
+    proof: &Proof,
 ) -> String {
     let error_html = error
         .map(|e| format!(r#"<p class="notice error">{}</p>"#, html_escape(e)))
@@ -68,6 +70,7 @@ fn page(
     let fields = form_fields(form, choices, category, payer, items);
     let body = format!(
         r#"<h1>Modifier — {name_esc}</h1>
+{card}
 {error_html}
 <form method="post" action="/budget/{id}/edit">
 {fields}
@@ -76,10 +79,28 @@ fn page(
 <form method="post" action="/budget/{id}/delete" class="actions">
 <button type="submit" class="secondary danger">Supprimer</button>
 </form>
+{note}
 <div class="links"><a href="/budget">Retour au budget</a></div>"#,
         name_esc = html_escape(name),
+        card = proof.card,
+        note = proof.last_note,
     );
     shell_with_header(Width::Form, "Modifier la dépense", header, &body)
+}
+
+/// What the screen shows of the ticket the entry was imported from (#1045),
+/// nothing for an entry without one, or when apps/api gives none.
+async fn proof_of(
+    state: &AppState,
+    gid: Uuid,
+    entry: &BudgetEntryResponse,
+    cookie: Option<&str>,
+) -> Proof {
+    let receipt = match entry.receipt_id {
+        Some(_) => fetch_receipt(state, gid, entry.id, cookie).await,
+        None => None,
+    };
+    Proof::of(entry.id, entry.spent_at, receipt.as_ref())
 }
 
 /// Fetches an entry, returning it or an early boxed `Response` (404/unavailable).
@@ -130,7 +151,8 @@ pub async fn get(
     }
 
     let choices = fetch_choices(&state, fam.gid, cookie.as_deref(), Some(&entry)).await;
-    Html(entry_page(&fam.header, &entry, &choices, None)).into_response()
+    let proof = proof_of(&state, fam.gid, &entry, cookie.as_deref()).await;
+    Html(entry_page(&fam.header, &entry, &choices, None, &proof)).into_response()
 }
 
 /// The edit screen over the entry as stored.
@@ -139,6 +161,7 @@ fn entry_page(
     entry: &BudgetEntryResponse,
     choices: &Choices,
     error: Option<&str>,
+    proof: &Proof,
 ) -> String {
     let form = EntryForm {
         name: entry.name.clone(),
@@ -157,6 +180,7 @@ fn entry_page(
         entry.paid_by,
         &items,
         error,
+        proof,
     )
 }
 
@@ -183,11 +207,13 @@ pub async fn post(
             Err(resp) => return *resp,
         };
         let choices = fetch_choices(&state, fam.gid, cookie.as_deref(), Some(&entry)).await;
+        let proof = proof_of(&state, fam.gid, &entry, cookie.as_deref()).await;
         let html = entry_page(
             &fam.header,
             &entry,
             &choices,
             Some(error_message("invalid_form")),
+            &proof,
         );
         return (StatusCode::UNPROCESSABLE_ENTITY, Html(html)).into_response();
     };
@@ -204,6 +230,10 @@ pub async fn post(
             // What the form had no pills for keeps the entry's value.
             let entry = fetch_entry(state, gid, entry_id, cookie).await.ok();
             let choices = fetch_choices(state, gid, cookie, entry.as_ref()).await;
+            let proof = match &entry {
+                Some(entry) => proof_of(state, gid, entry, cookie).await,
+                None => Proof::default(),
+            };
             let category = form
                 .category()
                 .unwrap_or_else(|| entry.as_ref().and_then(|e| e.category_id));
@@ -224,6 +254,7 @@ pub async fn post(
                 payer,
                 &items,
                 Some(error_message(code)),
+                &proof,
             ))
             .into_response()
         }
@@ -360,6 +391,62 @@ mod tests {
         let f = form("name=Courses&amount=12&paid_by=&payers_present=1");
         let json = serde_json::to_value(update_body(&f, 12.0, &[])).unwrap();
         assert_eq!(json["paid_by"], serde_json::Value::Null, "{json}");
+    }
+
+    fn choices() -> Choices {
+        Choices {
+            categories: None,
+            items: None,
+            members: None,
+        }
+    }
+
+    #[test]
+    fn the_proof_of_a_ticket_comes_before_the_form_and_its_note_after_supprimer() {
+        let id = Uuid::from_u128(1);
+        let proof = Proof {
+            card: "<section>CARTE</section>".to_string(),
+            last_note: "<p>DERNIÈRE</p>".to_string(),
+        };
+        let html = page(
+            "",
+            id,
+            "Lait",
+            &EntryForm::default(),
+            &choices(),
+            None,
+            None,
+            &[],
+            None,
+            &proof,
+        );
+        let heading = html.find("<h1>Modifier — Lait</h1>").expect(&html);
+        let card = html.find("<section>CARTE</section>").expect(&html);
+        let form = html
+            .find(&format!(
+                r#"<form method="post" action="/budget/{id}/edit">"#
+            ))
+            .expect(&html);
+        let delete = html.find(">Supprimer</button>").expect(&html);
+        let note = html.find("<p>DERNIÈRE</p>").expect(&html);
+        assert!(heading < card && card < form && delete < note, "{html}");
+    }
+
+    #[test]
+    fn an_entry_without_a_ticket_shows_no_proof() {
+        let html = page(
+            "",
+            Uuid::from_u128(1),
+            "Lait",
+            &EntryForm::default(),
+            &choices(),
+            None,
+            None,
+            &[],
+            None,
+            &Proof::default(),
+        );
+        assert!(!html.contains("Justificatif"), "{html}");
     }
 
     #[test]

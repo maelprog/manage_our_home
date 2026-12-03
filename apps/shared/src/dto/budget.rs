@@ -113,11 +113,48 @@ pub struct BudgetEntryResponse {
     /// has since left the family.
     #[serde(default)]
     pub paid_by: Option<Uuid>,
+    /// The till receipt the entry was imported from (#1045), `None` for an
+    /// entry written by hand — and once its receipt is deleted.
+    #[serde(default)]
+    pub receipt_id: Option<Uuid>,
     pub name: String,
     pub amount: f64,
     pub spent_at: NaiveDate,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// `GET /groups/:id/budget-entries/:entry_id/receipt` response (#1045): the
+/// till receipt an entry was imported from, kept as its proof. The API
+/// answers with this very struct.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EntryReceiptResponse {
+    pub id: Uuid,
+    /// The store read on the ticket, `None` when none was.
+    #[serde(default)]
+    pub store_name: Option<String>,
+    /// The day read on the ticket, `None` when none was.
+    #[serde(default)]
+    pub purchased_on: Option<NaiveDate>,
+    /// The file's type, sniffed at upload.
+    pub mime_type: String,
+    /// The name the file is served under (`validation::budget::receipt_filename`).
+    pub filename: String,
+    /// The file's path under the API, `…/receipt/content`.
+    pub content_url: String,
+    /// Every expense the ticket gave that is still there, the entry asked
+    /// for included.
+    pub entries: Vec<ReceiptExpense>,
+}
+
+/// One expense of a till receipt, `amount` in euros.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReceiptExpense {
+    pub id: Uuid,
+    pub name: String,
+    pub amount: f64,
 }
 
 /// A grocery item a budget entry links to. Mirrors `LinkedGroceryItem`.

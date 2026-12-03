@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at\n        FROM budget_entries\n        WHERE group_id = $1\n        ORDER BY spent_at DESC, created_at DESC\n        ",
+  "query": "\n        SELECT id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at\n        FROM budget_entries\n        WHERE group_id = $1\n        ORDER BY spent_at DESC, created_at DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "receipt_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "budget_entries",
+            "name": "receipt_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "amount_cents",
         "type_info": "Int8",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "spent_at",
         "type_info": "Date",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -125,6 +136,7 @@
       false,
       true,
       true,
+      true,
       false,
       false,
       false,
@@ -132,5 +144,5 @@
       false
     ]
   },
-  "hash": "d34b7b440519cb0332cc57ff4eb528e9d9740b0326db93f0dece34fe3c801d62"
+  "hash": "684f4e2592d9506e559d82d9e75644ea174e75300fdaff6e8d22310f5a106d4c"
 }

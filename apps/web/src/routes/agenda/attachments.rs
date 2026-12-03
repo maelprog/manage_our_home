@@ -268,7 +268,7 @@ pub async fn thumb(
 /// The headers of apps/api's answer that reach the browser, and no other:
 /// what describes the bytes and how to show them. A `Location` or a
 /// `Set-Cookie` of apps/api's would not.
-const RELAYED_HEADERS: [header::HeaderName; 7] = [
+pub(crate) const RELAYED_HEADERS: [header::HeaderName; 7] = [
     header::CONTENT_TYPE,
     header::CONTENT_LENGTH,
     header::CONTENT_RANGE,

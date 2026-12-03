@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                INSERT INTO budget_entries (group_id, created_by, name, amount_cents, spent_at)\n                VALUES ($1, $2, $3, $4, $5)\n                RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at\n                ",
+  "query": "\n                UPDATE budget_entries SET\n                    name = $3,\n                    amount_cents = $4,\n                    spent_at = $5,\n                    updated_at = now()\n                WHERE id = $1 AND group_id = $2\n                RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at\n                ",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "receipt_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "budget_entries",
+            "name": "receipt_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "amount_cents",
         "type_info": "Int8",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "spent_at",
         "type_info": "Date",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -129,6 +140,7 @@
       false,
       true,
       true,
+      true,
       false,
       false,
       false,
@@ -136,5 +148,5 @@
       false
     ]
   },
-  "hash": "3938dc04b6da1d8e49699ee4025be307e0311772351b26f3e21605a7279ea358"
+  "hash": "8e06c1d3c60b6193e41003560ab198ff35c9275851a79cfb2a7d7ec49621ee44"
 }

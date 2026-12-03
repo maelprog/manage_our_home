@@ -29,6 +29,7 @@
 pub mod edit;
 pub mod list;
 pub mod new;
+pub mod receipt;
 pub mod settings;
 
 use axum::http::{HeaderMap, StatusCode};
@@ -223,6 +224,7 @@ mod tests {
                 .collect(),
             category_id: None,
             paid_by: None,
+            receipt_id: None,
             name: "Dépense".to_string(),
             amount: 1.0,
             spent_at: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
