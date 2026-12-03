@@ -732,10 +732,12 @@ fn line_item(
         "" => "Sans catégorie".to_string(),
         c => html_escape(c),
     };
+    // Both come back as posted on a 422, the unit as read too: escaped.
     let quantity = match line.quantity.trim().replace(',', ".").parse::<f64>() {
         Ok(q) if q.is_finite() => format_quantity(q, &line.unit),
         _ => format!("{} {}", line.quantity.trim(), line.unit.trim()),
     };
+    let quantity = html_escape(&quantity);
     let entry = if line.mode == Some(ReceptionMode::Merge) {
         "Fusionne avec le stock existant"
     } else {
@@ -2043,6 +2045,28 @@ mod tests {
             r#"<input type="hidden" name="store" value="SUPER &lt;U&gt; &amp; &quot;fils&quot;"/>"#
         ));
         assert!(!html.contains("<U>"), "{html}");
+    }
+
+    #[test]
+    fn the_quantity_and_unit_are_escaped_in_the_line_summary() {
+        let mut review = read_review();
+        // A unit posted back, or read, with markup in it.
+        review.lines[0].quantity = "1".into();
+        review.lines[0].unit = "<b id=pwn>L</b>".into();
+        // A quantity that is no number, shown as typed.
+        review.lines[1].quantity = "<i id=q>x</i>".into();
+        review.lines[1].unit = "kg & co".into();
+        let html = body(&review, &[], Some(&options()));
+        assert!(!html.contains("<b id=pwn>"), "{html}");
+        assert!(!html.contains("<i id=q>"), "{html}");
+        assert!(
+            html.contains("1 &lt;b id=pwn&gt;L&lt;/b&gt;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("&lt;i id=q&gt;x&lt;/i&gt; kg &amp; co</span>"),
+            "{html}"
+        );
     }
 
     #[test]
