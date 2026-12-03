@@ -7,7 +7,8 @@
 //! `/stocks/receipt/{receipt_id}/import`, its fields numbered by line
 //! (`name.0`, `quantity.0`…). Like the reception of the groceries, it
 //! round-trips everything it shows — the label as printed, how sure the
-//! recognition was, the wording of the merge choice ride in hidden fields —
+//! recognition was, the category recognised, the wording of the merge
+//! choice ride in hidden fields —
 //! so that a line in error comes back as it was typed.
 //!
 //! Each line is a `<details>`: closed, its summary (name, category,
@@ -28,7 +29,7 @@ use manage_our_home_shared::dto::budget::BudgetCategory;
 use manage_our_home_shared::dto::groups::GroupMember;
 use manage_our_home_shared::dto::receipts::{
     ReceiptAnalysis, ReceiptConfidence, ReceiptImportLine, ReceiptImportRequest,
-    ReceiptImportResponse,
+    ReceiptImportResponse, ReceiptLine,
 };
 use manage_our_home_shared::validation::budget::{amount_to_cents, format_euros, EntryFormError};
 use manage_our_home_shared::validation::stocks::{format_quantity, ReceptionMode, MAX_QUANTITY};
@@ -54,8 +55,11 @@ pub(crate) struct ReviewLine {
     pub label: String,
     pub confidence: ReceiptConfidence,
     pub name: String,
-    /// The stock line's category, the one recognised to begin with.
+    /// The stock line's category: a place, `default_place` to begin with.
     pub category: String,
+    /// The Open Food Facts category recognised, by its French name: a hint
+    /// beside the label read, never sent.
+    pub recognised: String,
     pub quantity: String,
     pub unit: String,
     pub expires_on: String,
@@ -149,6 +153,65 @@ pub(crate) fn parse_price(s: &str) -> Result<Option<i64>, LineError> {
     }
 }
 
+/// The place proposed for a line's stock category, to be changed at will:
+/// the one of the stock line it adds to, when it has one; else, from the
+/// Open Food Facts category recognised (`en:semi-skimmed-milks`), the
+/// freezer for a frozen food, the fridge for a fresh one by its last word
+/// (milks, yogurts, butters, cheeses, hams…) unless a word before makes it
+/// a cupboard one (peanut butters, coconut milks), the cupboard otherwise;
+/// nothing for an article not recognised. The Open Food Facts label itself
+/// is no place: each would become a filter of /stocks.
+pub(crate) fn default_place(line: &ReceiptLine) -> String {
+    // Last words of a fresh food's category, plural `s` dropped.
+    const FRESH: [&str; 16] = [
+        "milk",
+        "yogurt",
+        "yoghurt",
+        "cream",
+        "butter",
+        "cheese",
+        "emmentaler",
+        "comte",
+        "mozzarella",
+        "ham",
+        "lardon",
+        "steak",
+        "breast",
+        "salmon",
+        "fish",
+        "egg",
+    ];
+    // Words before that keep it in the cupboard.
+    const SHELF: [&str; 6] = ["peanut", "coconut", "almond", "soy", "oat", "powdered"];
+    let held = line
+        .stock_item
+        .as_ref()
+        .and_then(|s| s.category.as_deref())
+        .map(str::trim)
+        .unwrap_or_default();
+    if !held.is_empty() {
+        return held.to_string();
+    }
+    let tag = line.category.as_deref().unwrap_or_default().trim();
+    let tag = tag.split_once(':').map_or(tag, |(_, t)| t);
+    if tag.is_empty() {
+        return String::new();
+    }
+    let words: Vec<&str> = tag.split('-').collect();
+    let place = if words.contains(&"frozen") {
+        "Congélateur"
+    } else {
+        let (last, before) = words.split_last().unwrap_or((&"", &[]));
+        let last = last.strip_suffix('s').unwrap_or(last);
+        if FRESH.contains(&last) && !before.iter().any(|w| SHELF.contains(w)) {
+            "Frigo"
+        } else {
+            "Placard"
+        }
+    };
+    place.to_string()
+}
+
 /// The review of a ticket just read: every line taken, its name, category,
 /// quantity and unit as recognised, apps/api's merge proposal, its price;
 /// the budget's choices of the import screen, its default category on
@@ -161,7 +224,8 @@ pub(crate) fn from_analysis(analysis: &ReceiptAnalysis, choices: &BudgetChoices)
             label: l.label.clone(),
             confidence: l.confidence,
             name: l.name.clone(),
-            category: l.category_label.clone().unwrap_or_default(),
+            category: default_place(l),
+            recognised: l.category_label.clone().unwrap_or_default(),
             quantity: fmt_num(l.quantity),
             unit: l.unit.clone(),
             expires_on: String::new(),
@@ -248,6 +312,7 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
             confidence: read_confidence(f.get("confidence").copied().unwrap_or_default()),
             name: text(f, "name"),
             category: text(f, "category"),
+            recognised: text(f, "recognised"),
             quantity: text(f, "quantity"),
             unit: text(f, "unit"),
             expires_on: text(f, "expires_on"),
@@ -264,6 +329,7 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
             confidence: ReceiptConfidence::Exact,
             name: text(&added, "name"),
             category: text(&added, "category"),
+            recognised: String::new(),
             quantity: text(&added, "quantity"),
             unit: text(&added, "unit"),
             expires_on: text(&added, "expires_on"),
@@ -586,11 +652,15 @@ fn line_item(
         ReceiptConfidence::None => "\n<p class=\"notice warning\">Cet article n'a pas été reconnu : donnez-lui un nom et une catégorie.</p>",
         _ => "",
     };
+    let recognised = match line.recognised.trim() {
+        "" => String::new(),
+        r => format!(", reconnu comme « {} »", html_escape(r)),
+    };
     let read_as = if line.label.trim().is_empty() {
         String::new()
     } else {
         format!(
-            "\n<p class=\"muted\">Lu sur le ticket : <code>{}</code></p>",
+            "\n<p class=\"muted\">Lu sur le ticket : <code>{}</code>{recognised}</p>",
             html_escape(&line.label)
         )
     };
@@ -655,6 +725,7 @@ fn line_item(
 <div class="rl-body">{read_as}{hint}
 <input type="hidden" name="label.{i}" value="{label}"/>
 <input type="hidden" name="confidence.{i}" value="{confidence}"/>
+<input type="hidden" name="recognised.{i}" value="{recognised_value}"/>
 <input type="hidden" name="merge_label.{i}" value="{merge_label}"/>
 <label>Nom<input type="text" name="name.{i}" value="{name}"{name_invalid}/></label>{name_error}
 {category_field}
@@ -671,6 +742,7 @@ fn line_item(
         expand = icon(Icon::Expand),
         label = html_escape(&line.label),
         confidence = confidence_code(line.confidence),
+        recognised_value = html_escape(&line.recognised),
         merge_label = html_escape(&line.merge_label),
         name_invalid = invalid(error, i, &name_errors),
         name_error = error_after(error, i, &name_errors),
@@ -913,7 +985,7 @@ pub async fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manage_our_home_shared::dto::receipts::{ImportedReceiptLine, ReceiptLine};
+    use manage_our_home_shared::dto::receipts::ImportedReceiptLine;
     use manage_our_home_shared::dto::stocks::StockItemResponse;
     use manage_our_home_shared::validation::stocks::ExpiryStatus;
 
@@ -976,6 +1048,7 @@ mod tests {
             confidence: ReceiptConfidence::Exact,
             name: name.into(),
             category: String::new(),
+            recognised: String::new(),
             quantity: "1".into(),
             unit: "L".into(),
             expires_on: String::new(),
@@ -1065,8 +1138,10 @@ mod tests {
         let first = &r.lines[0];
         assert_eq!(first.label, "LAIT <DEMI>");
         assert_eq!(first.name, "Lait <demi>");
-        // The recognised category, by its French name.
-        assert_eq!(first.category, "Laits");
+        // A place proposed, not Open Food Facts' category; that one kept
+        // as a hint, by its French name.
+        assert_eq!(first.category, "Frigo");
+        assert_eq!(first.recognised, "Laits");
         assert_eq!(first.quantity, "6");
         assert_eq!(first.unit, "L");
         assert_eq!(first.expires_on, "");
@@ -1087,8 +1162,79 @@ mod tests {
         l.category_label = None;
         let r = from_analysis(&analysis(vec![l]), &BudgetChoices::default());
         assert_eq!(r.lines[0].category, "");
+        assert_eq!(r.lines[0].recognised, "");
         assert_eq!(r.lines[0].budget_category, None);
         assert!(!r.to_budget);
+    }
+
+    fn tagged(tag: Option<&str>) -> ReceiptLine {
+        let mut l = read("Article", ReceiptConfidence::Exact, None);
+        l.category = tag.map(str::to_string);
+        l.category_label = tag.map(|_| "Libellé Open Food Facts".to_string());
+        l
+    }
+
+    #[test]
+    fn the_place_proposed_is_the_one_of_the_stock_line_merged_into() {
+        let mut held = stock("Lait", 6.0, "L");
+        held.category = Some("Cellier".into());
+        let mut l = tagged(Some("en:semi-skimmed-milks"));
+        l.stock_item = Some(held.clone());
+        assert_eq!(default_place(&l), "Cellier");
+        // A stock line with no place leaves the proposal to the category.
+        held.category = Some("  ".into());
+        l.stock_item = Some(held);
+        assert_eq!(default_place(&l), "Frigo");
+    }
+
+    #[test]
+    fn a_frozen_food_goes_to_the_freezer() {
+        for tag in ["en:frozen-chips", "en:frozen-fish-fillets", "en:frozen-pizzas"] {
+            assert_eq!(default_place(&tagged(Some(tag))), "Congélateur", "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_food_goes_to_the_fridge_by_its_last_word() {
+        for tag in [
+            "en:semi-skimmed-milks",
+            "en:plain-yogurts",
+            "en:fermented-creams",
+            "en:unsalted-butters",
+            "en:grated-emmentaler",
+            "en:comte",
+            "en:mozzarella",
+            "en:goat-cheeses",
+            "en:white-hams",
+            "en:smoked-lardons",
+            "en:ground-steaks",
+            "en:chicken-breasts",
+            "en:smoked-salmons",
+            "en:free-range-chicken-eggs",
+        ] {
+            assert_eq!(default_place(&tagged(Some(tag))), "Frigo", "{tag}");
+        }
+    }
+
+    #[test]
+    fn anything_else_recognised_goes_to_the_cupboard() {
+        for tag in [
+            "en:peanut-butters",
+            "en:coconut-milks",
+            "en:milk-chocolates",
+            "en:basmati-rices",
+            "en:ground-coffees",
+            "en:orange-juices",
+            "en:wheat-flour-type-55-for-bread",
+        ] {
+            assert_eq!(default_place(&tagged(Some(tag))), "Placard", "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn an_article_not_recognised_has_no_place_proposed() {
+        assert_eq!(default_place(&tagged(None)), "");
+        assert_eq!(default_place(&tagged(Some(" "))), "");
     }
 
     // -- the numbered form ----------------------------------------------------
@@ -1119,6 +1265,7 @@ mod tests {
                 ("name.0", "Lait"),
                 ("name.0", "doublon"),
                 ("category.0", "Frigo"),
+                ("recognised.0", "Laits"),
                 ("quantity.0", "6"),
                 ("unit.0", "L"),
                 ("expires_on.0", "2026-12-24"),
@@ -1141,6 +1288,7 @@ mod tests {
         assert_eq!(l.label, "LAIT");
         assert_eq!(l.confidence, ReceiptConfidence::Exact);
         assert_eq!(l.category, "Frigo");
+        assert_eq!(l.recognised, "Laits");
         assert_eq!(l.quantity, "6");
         assert_eq!(l.expires_on, "2026-12-24");
         assert_eq!(l.mode, Some(ReceptionMode::Merge));
@@ -1563,10 +1711,13 @@ mod tests {
         ));
         // Closed, the line says what it is; open, it is edited.
         assert!(html.contains("<strong>Lait &lt;demi&gt;</strong>"));
-        assert!(html.contains(r#"<span class="muted">Laits · 6 L</span>"#));
+        assert!(html.contains(r#"<span class="muted">Frigo · 6 L</span>"#));
         assert!(html.contains("Fusionne avec le stock existant"));
         assert!(html.contains(r#"<span class="amt" data-budget-only>7,14 €</span>"#));
-        assert!(html.contains("Lu sur le ticket : <code>LAIT &lt;DEMI&gt;</code>"));
+        assert!(html.contains(
+            "Lu sur le ticket : <code>LAIT &lt;DEMI&gt;</code>, reconnu comme « Laits »</p>"
+        ));
+        assert!(html.contains(r#"<input type="hidden" name="recognised.0" value="Laits"/>"#));
         assert!(html
             .contains(r#"name="mode.0" value="merge" checked/> Ajouter au stock existant (6 L)"#));
         assert!(html.contains(
