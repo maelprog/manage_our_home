@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at\n           FROM budget_entries WHERE id = $1 AND group_id = $2",
+  "query": "\n        UPDATE budget_entries SET\n            name = $3,\n            amount_cents = $4,\n            spent_at = $5,\n            category_id = $6,\n            paid_by = $7,\n            updated_at = now()\n        WHERE id = $1 AND group_id = $2\n        RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "receipt_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "budget_entries",
+            "name": "receipt_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "amount_cents",
         "type_info": "Int8",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "spent_at",
         "type_info": "Date",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -117,6 +128,11 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Date",
+        "Uuid",
         "Uuid"
       ]
     },
@@ -126,6 +142,7 @@
       false,
       true,
       true,
+      true,
       false,
       false,
       false,
@@ -133,5 +150,5 @@
       false
     ]
   },
-  "hash": "e88f07687c11a187c00a49359de09e1cb14b7d4b32d29b0e84f3298eca7a652d"
+  "hash": "35044146cbc930f007936210b2b24af0d8afab543e985c3baace2f295d8cac6a"
 }

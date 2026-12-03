@@ -607,6 +607,14 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(budget::entries::delete_budget_entry),
         )
         .route(
+            "/groups/{id}/budget-entries/{entry_id}/receipt",
+            get(budget::receipt::get_entry_receipt),
+        )
+        .route(
+            "/groups/{id}/budget-entries/{entry_id}/receipt/content",
+            get(budget::receipt::entry_receipt_content),
+        )
+        .route(
             "/groups/{id}/budget-categories",
             post(budget::categories::create_budget_category)
                 .get(budget::categories::list_budget_categories),

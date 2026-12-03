@@ -76,7 +76,7 @@ const UNDOCUMENTED: [&str; 5] = [
 /// The routes this household cannot get a 2xx from, and why. Called all the
 /// same: a refusal must not write either. Every other route must answer
 /// 2xx, so that the comparison is made on the path that reads the data.
-const NOT_REACHED: [(&str, &str); 7] = [
+const NOT_REACHED: [(&str, &str); 8] = [
     // An upgrade: a plain GET is refused before the socket opens.
     ("/groups/{id}/messages/ws", "no upgrade headers"),
     // The test storage is unreachable on purpose (`common::test_state`).
@@ -87,6 +87,10 @@ const NOT_REACHED: [(&str, &str); 7] = [
     (
         "/groups/{id}/events/{event_id}/attachments/{attachment_id}/thumbnail",
         "no attachment without storage",
+    ),
+    (
+        "/groups/{id}/budget-entries/{entry_id}/receipt/content",
+        "no receipt file without storage",
     ),
     ("/groups/{id}/members/{user_id}/avatar", "no profile photo"),
     ("/me/avatar", "no profile photo"),
@@ -287,6 +291,21 @@ async fn household(db: &PgPool, router: &axum::Router) -> Household {
         serde_json::json!({"name": "Farine", "amount": 2.5}),
     )
     .await;
+    // The expense as a till receipt's import leaves it (#1045): its
+    // receipt is read through it.
+    sqlx::query(
+        "WITH r AS (
+             INSERT INTO receipts (group_id, uploaded_by, storage_key, mime_type, size_bytes, imported_at)
+             SELECT group_id, created_by, 'receipts/side-effects', 'image/png', 4, now()
+             FROM budget_entries WHERE id = $1::uuid
+             RETURNING id
+         )
+         UPDATE budget_entries SET receipt_id = (SELECT id FROM r) WHERE id = $1::uuid",
+    )
+    .bind(&budget_entry)
+    .execute(db)
+    .await
+    .unwrap();
     // The recipe, published to the shared library (#906).
     let res = call(
         router,

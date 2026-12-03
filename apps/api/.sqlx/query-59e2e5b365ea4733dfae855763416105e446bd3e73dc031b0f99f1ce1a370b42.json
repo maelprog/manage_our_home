@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT created_by FROM budget_entries WHERE id = $1 AND group_id = $2",
+  "query": "SELECT storage_key FROM receipts WHERE id = $1 AND group_id = $2 FOR UPDATE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "created_by",
-        "type_info": "Uuid",
+        "name": "storage_key",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "budget_entries",
-            "name": "created_by"
+            "table": "receipts",
+            "name": "storage_key"
           }
         }
       }
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "f4f7be66ad977b97b9533bd8f84651f7e653e5d37ea0e736df207560e204a7f8"
+  "hash": "59e2e5b365ea4733dfae855763416105e446bd3e73dc031b0f99f1ce1a370b42"
 }

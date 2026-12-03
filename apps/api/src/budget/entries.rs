@@ -12,6 +12,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use crate::agenda::attachments::delete_objects;
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::budget::alerts;
 use crate::budget::categories::{cents_to_euros, family_cap_cents};
@@ -98,6 +99,11 @@ pub struct BudgetEntryResponse {
     /// The member who paid (#638): `null` for nobody, and once the payer's
     /// membership ends (`budget_entries_paid_by_fkey`, 0039).
     pub paid_by: Option<Uuid>,
+    /// The till receipt the expense was imported from (#1045): `null` for
+    /// one written by hand, and once the receipt is deleted
+    /// (`budget_entries_receipt_fkey`, 0073). Its file is served by
+    /// `GET …/budget-entries/{entry_id}/receipt/content`.
+    pub receipt_id: Option<Uuid>,
     pub name: String,
     pub amount: f64,
     pub spent_at: NaiveDate,
@@ -111,6 +117,7 @@ struct BudgetEntryRow {
     created_by: Uuid,
     category_id: Option<Uuid>,
     paid_by: Option<Uuid>,
+    receipt_id: Option<Uuid>,
     name: String,
     amount_cents: i64,
     spent_at: NaiveDate,
@@ -127,6 +134,7 @@ impl BudgetEntryResponse {
             grocery_items,
             category_id: r.category_id,
             paid_by: r.paid_by,
+            receipt_id: r.receipt_id,
             name: r.name,
             amount: r.amount_cents as f64 / 100.0,
             spent_at: r.spent_at,
@@ -327,7 +335,7 @@ pub async fn create_budget_entry(
         r#"
         INSERT INTO budget_entries (group_id, created_by, name, amount_cents, spent_at, category_id, paid_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+        RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
         "#,
         group_id,
         auth.user_id,
@@ -378,7 +386,7 @@ pub(crate) async fn insert_receipt_entry(
         r#"
         INSERT INTO budget_entries (group_id, created_by, name, amount_cents, spent_at, category_id, paid_by, receipt_id)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+        RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
         "#,
         group_id,
         created_by,
@@ -534,7 +542,7 @@ pub async fn set_grocery_item_price(
                     spent_at = $5,
                     updated_at = now()
                 WHERE id = $1 AND group_id = $2
-                RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+                RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
                 "#,
                 existing.id,
                 group_id,
@@ -551,7 +559,7 @@ pub async fn set_grocery_item_price(
                 r#"
                 INSERT INTO budget_entries (group_id, created_by, name, amount_cents, spent_at)
                 VALUES ($1, $2, $3, $4, $5)
-                RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+                RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
                 "#,
                 group_id,
                 auth.user_id,
@@ -609,7 +617,7 @@ pub async fn get_budget_entry(
 
     let entry = sqlx::query_as!(
         BudgetEntryRow,
-        r#"SELECT id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+        r#"SELECT id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
            FROM budget_entries WHERE id = $1 AND group_id = $2"#,
         entry_id,
         group_id,
@@ -648,7 +656,7 @@ pub async fn list_budget_entries(
     let rows = sqlx::query_as!(
         BudgetEntryRow,
         r#"
-        SELECT id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+        SELECT id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
         FROM budget_entries
         WHERE group_id = $1
         ORDER BY spent_at DESC, created_at DESC
@@ -758,7 +766,7 @@ pub async fn update_budget_entry(
             paid_by = $7,
             updated_at = now()
         WHERE id = $1 AND group_id = $2
-        RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at
+        RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at
         "#,
         entry_id,
         group_id,
@@ -793,7 +801,7 @@ pub async fn update_budget_entry(
         ("entry_id" = uuid::Uuid, Path, description = "Budget entry id"),
     ),
     responses(
-        (status = 204, description = "Entry deleted"),
+        (status = 204, description = "Entry deleted; the last expense of a till receipt takes the receipt with it, row and file (#1045)"),
         (status = 404, description = "`not_found`: no such resource, or a role without access to the budget", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
@@ -808,7 +816,7 @@ pub async fn delete_budget_entry(
     let actor_role = require_budget_access(&mut tx, group_id, auth.user_id).await?;
 
     let existing = sqlx::query!(
-        "SELECT created_by FROM budget_entries WHERE id = $1 AND group_id = $2",
+        "SELECT created_by, receipt_id FROM budget_entries WHERE id = $1 AND group_id = $2",
         entry_id,
         group_id,
     )
@@ -820,6 +828,21 @@ pub async fn delete_budget_entry(
         return Err(AppError::Forbidden);
     }
 
+    // The ticket's row locked before the expense goes (#1045): two deletes
+    // of its last two expenses wait for each other here, and the second
+    // sees the first's delete, so one of them finds none left.
+    let receipt = match existing.receipt_id {
+        Some(receipt_id) => sqlx::query_scalar!(
+            "SELECT storage_key FROM receipts WHERE id = $1 AND group_id = $2 FOR UPDATE",
+            receipt_id,
+            group_id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|key| (receipt_id, key)),
+        None => None,
+    };
+
     sqlx::query!(
         "DELETE FROM budget_entries WHERE id = $1 AND group_id = $2",
         entry_id,
@@ -827,6 +850,31 @@ pub async fn delete_budget_entry(
     )
     .execute(&mut *tx)
     .await?;
+
+    // The last expense of a ticket takes the ticket with it, row and file:
+    // it was kept only as their proof (#1045). The object before the
+    // commit, as an attachment's delete: storage failing, the expense stays.
+    if let Some((receipt_id, storage_key)) = receipt {
+        let named = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM budget_entries WHERE receipt_id = $1 AND group_id = $2
+               ) AS "named!""#,
+            receipt_id,
+            group_id,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !named {
+            sqlx::query!(
+                "DELETE FROM receipts WHERE id = $1 AND group_id = $2",
+                receipt_id,
+                group_id,
+            )
+            .execute(&mut *tx)
+            .await?;
+            delete_objects(&state.storage, &[storage_key]).await?;
+        }
+    }
     tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)

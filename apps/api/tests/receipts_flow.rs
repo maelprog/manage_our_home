@@ -873,66 +873,40 @@ async fn imported_to_the_budget_each_priced_line_is_an_expense(db: PgPool) {
 }
 
 /// #1042: a ticket imported to the budget stays while an expense names it,
-/// however old its import. Its expenses deleted through the API, the
-/// retention purge takes it once its import is past 30 days, not before;
-/// the stock written from it stays.
+/// however old its import. One imported without a single priced line names
+/// none: the retention purge takes it once its import is past 30 days, not
+/// before; the stock written from it stays. (Since #1045, the delete of a
+/// ticket's last expense takes the ticket at once: see below.)
 #[sqlx::test]
 #[serial]
-async fn a_ticket_whose_expenses_are_deleted_goes_30_days_after_its_import(db: PgPool) {
+async fn a_ticket_without_an_expense_goes_30_days_after_its_import(db: PgPool) {
     let router = test_router(db.clone());
     let (cookie, group) = family(&router, &db, "spent").await;
     let owner = user_id(&db, "spent").await;
     let (receipt, _) = stored_receipt(&db, &group, "spent", None).await;
-    let res = import(
-        &router,
-        &cookie,
-        &group,
-        receipt,
-        json!({
-            "to_budget": true,
-            "paid_by": owner,
-            "lines": [
-                {"name": "Pain", "quantity": 1.0, "price_cents": 189},
-                {"name": "Lait", "quantity": 1.0, "price_cents": 115},
-            ],
-        }),
-    )
-    .await;
-    assert_status(&res, StatusCode::OK);
-    let entries: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM budget_entries WHERE receipt_id = $1")
-            .bind(receipt)
-            .fetch_all(&db)
-            .await
-            .unwrap();
-    assert_eq!(entries.len(), 2);
+    let (named, _) = stored_receipt(&db, &group, "spent", None).await;
+    for (ticket, price) in [(receipt, json!(null)), (named, json!(189))] {
+        let res = import(
+            &router,
+            &cookie,
+            &group,
+            ticket,
+            json!({
+                "to_budget": true,
+                "paid_by": owner,
+                "lines": [{"name": "Pain", "quantity": 1.0, "price_cents": price}],
+            }),
+        )
+        .await;
+        assert_status(&res, StatusCode::OK);
+    }
+    assert_eq!(stock_and_budget_rows(&db).await, (1, 1));
 
     // The purge's object deletion fails on this storage and is only logged:
     // the rows are what is asserted.
     let storage = common::test_state(db.clone()).storage;
     let days_on = |days: i64| RetentionCutoffs::at(Utc::now() + Duration::days(days));
     let none = ReceiptPurgeCounts::default();
-
-    assert_eq!(
-        purge_receipts(&db, &storage, days_on(31)).await.unwrap(),
-        none
-    );
-    assert!(
-        receipt_state(&db, receipt).await.is_some(),
-        "named by an expense"
-    );
-
-    for entry in entries {
-        let res = call(
-            &router,
-            Method::DELETE,
-            &format!("/groups/{group}/budget-entries/{entry}"),
-            Some(&cookie),
-            None,
-        )
-        .await;
-        assert_status(&res, StatusCode::NO_CONTENT);
-    }
 
     assert_eq!(
         purge_receipts(&db, &storage, days_on(29)).await.unwrap(),
@@ -948,7 +922,11 @@ async fn a_ticket_whose_expenses_are_deleted_goes_30_days_after_its_import(db: P
         }
     );
     assert_eq!(receipt_state(&db, receipt).await, None, "31 days on");
-    assert_eq!(stock_and_budget_rows(&db).await, (2, 0));
+    assert!(
+        receipt_state(&db, named).await.is_some(),
+        "named by an expense"
+    );
+    assert_eq!(stock_and_budget_rows(&db).await, (1, 1));
 }
 
 /// One line refused refuses the import, wherever it stands and whatever
@@ -1184,4 +1162,326 @@ async fn the_expenses_of_an_import_alert_as_one_by_one(db: PgPool) {
     .await
     .unwrap();
     assert_eq!(sent, [(None, 80), (None, 100), (Some(food), 100)]);
+}
+
+// -- The ticket as the proof of its expenses (#1045) --------------------------
+
+/// A ticket of the 28th of November imported to the budget from `lines`,
+/// its object written to `storage`: its id, its key and its expenses' ids,
+/// by name.
+async fn ticket_with_expenses(
+    router: &axum::Router,
+    db: &PgPool,
+    storage: &manage_our_home::storage::Storage,
+    (cookie, group, name): (&str, &str, &str),
+    lines: serde_json::Value,
+) -> (Uuid, String, Vec<Uuid>) {
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 28);
+    let (receipt, key) = stored_receipt(db, group, name, day).await;
+    storage
+        .put_object(&key, bytes::Bytes::from_static(b"\x89PNG"), "image/png")
+        .await
+        .unwrap();
+    let res = import(
+        router,
+        cookie,
+        group,
+        receipt,
+        json!({"to_budget": true, "lines": lines}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let entries: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM budget_entries WHERE receipt_id = $1 ORDER BY name")
+            .bind(receipt)
+            .fetch_all(db)
+            .await
+            .unwrap();
+    (receipt, key, entries)
+}
+
+async fn object_exists(s3: &aws_sdk_s3::Client, bucket: &str, key: &str) -> bool {
+    s3.head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .is_ok()
+}
+
+async fn delete_entry(
+    router: &axum::Router,
+    cookie: &str,
+    group: &str,
+    entry: Uuid,
+) -> axum::http::Response<axum::body::Body> {
+    call(
+        router,
+        Method::DELETE,
+        &format!("/groups/{group}/budget-entries/{entry}"),
+        Some(cookie),
+        None,
+    )
+    .await
+}
+
+/// Two priced lines, « Pain » then « Lait ».
+fn two_lines() -> serde_json::Value {
+    json!([
+        {"name": "Pain", "quantity": 1.0, "price_cents": 189},
+        {"name": "Lait", "quantity": 1.0, "price_cents": 115},
+    ])
+}
+
+/// An expense names its ticket (`receipt_id`); the ticket's store, day and
+/// expenses, and its file, are served to whoever reaches the budget — the
+/// file of its stored type, shown in the page under the ticket's name. A
+/// member under the budget's threshold gets 404, as for an unknown expense;
+/// someone outside the family 403; an expense without a ticket, or asked
+/// for under another family, 404.
+#[sqlx::test]
+#[serial]
+async fn the_ticket_of_an_expense_is_served_to_the_budget_only(db: PgPool) {
+    let test = "the_ticket_of_an_expense_is_served_to_the_budget_only";
+    let Some((router, s3, bucket)) = router_on_minio(&db, test) else {
+        return;
+    };
+    let storage = manage_our_home::storage::Storage::new(s3, bucket);
+    let (owner, group) = family(&router, &db, "proof").await;
+    let (stranger, other_group) = family(&router, &db, "proof-other").await;
+    let member = register_verify_login(&router, &db, "proof-member@example.test").await;
+    join_as_standard(&router, &owner, &member, &group).await;
+    let (receipt, _, entries) = ticket_with_expenses(
+        &router,
+        &db,
+        &storage,
+        (&owner, &group, "proof"),
+        two_lines(),
+    )
+    .await;
+    let (lait, pain) = (entries[0], entries[1]);
+
+    let res = call(
+        &router,
+        Method::GET,
+        &format!("/groups/{group}/budget-entries/{lait}"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    assert_eq!(json_body(res).await["receipt_id"], receipt.to_string());
+
+    let meta = format!("/groups/{group}/budget-entries/{lait}/receipt");
+    let content = format!("{meta}/content");
+    let res = call(&router, Method::GET, &meta, Some(&owner), None).await;
+    assert_status(&res, StatusCode::OK);
+    assert_eq!(
+        json_body(res).await,
+        json!({
+            "id": receipt,
+            "store_name": "SUPERMARCHE DU CENTRE",
+            "purchased_on": "2026-11-28",
+            "mime_type": "image/png",
+            "filename": "ticket-28-11-2026.png",
+            "content_url": content,
+            "entries": [
+                {"id": lait, "name": "Lait", "amount": 1.15},
+                {"id": pain, "name": "Pain", "amount": 1.89},
+            ],
+        })
+    );
+
+    let res = call(&router, Method::GET, &content, Some(&owner), None).await;
+    assert_status(&res, StatusCode::OK);
+    let headers = res.headers().clone();
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(headers[header::CACHE_CONTROL], "private");
+    assert!(
+        headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with(r#"inline; filename="ticket-28-11-2026.png""#),
+        "{headers:?}"
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"\x89PNG");
+
+    // Under the budget's threshold, the 404 of an unknown expense; outside
+    // the family, 403.
+    for uri in [&meta, &content] {
+        let res = call(&router, Method::GET, uri, Some(&member), None).await;
+        assert_status(&res, StatusCode::NOT_FOUND);
+        let res = call(&router, Method::GET, uri, Some(&stranger), None).await;
+        assert_status(&res, StatusCode::FORBIDDEN);
+    }
+
+    // An expense written by hand has no ticket.
+    let res = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group}/budget-entries"),
+        Some(&owner),
+        Some(json!({"name": "Plombier", "amount": 80.0})),
+    )
+    .await;
+    assert_status(&res, StatusCode::CREATED);
+    let by_hand = json_body(res).await;
+    assert!(by_hand["receipt_id"].is_null(), "{by_hand}");
+    let by_hand = by_hand["id"].as_str().unwrap().to_string();
+    for (cookie, uri) in [
+        (
+            &owner,
+            format!("/groups/{group}/budget-entries/{by_hand}/receipt"),
+        ),
+        (
+            &owner,
+            format!("/groups/{group}/budget-entries/{by_hand}/receipt/content"),
+        ),
+        // This family's expense, asked for under another family.
+        (
+            &stranger,
+            format!("/groups/{other_group}/budget-entries/{lait}/receipt"),
+        ),
+        (
+            &stranger,
+            format!("/groups/{other_group}/budget-entries/{lait}/receipt/content"),
+        ),
+    ] {
+        let res = call(&router, Method::GET, &uri, Some(cookie), None).await;
+        assert_status(&res, StatusCode::NOT_FOUND);
+    }
+}
+
+/// The ticket goes with the last of its expenses (#1045), row and file;
+/// before it, an expense deleted leaves it as it is. The stock written
+/// from it stays.
+#[sqlx::test]
+#[serial]
+async fn deleting_the_last_expense_of_a_ticket_deletes_its_file(db: PgPool) {
+    let test = "deleting_the_last_expense_of_a_ticket_deletes_its_file";
+    let Some((router, s3, bucket)) = router_on_minio(&db, test) else {
+        return;
+    };
+    let storage = manage_our_home::storage::Storage::new(s3.clone(), bucket.clone());
+    let (cookie, group) = family(&router, &db, "last").await;
+    let (receipt, key, entries) = ticket_with_expenses(
+        &router,
+        &db,
+        &storage,
+        (&cookie, &group, "last"),
+        two_lines(),
+    )
+    .await;
+
+    let res = delete_entry(&router, &cookie, &group, entries[0]).await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    assert!(
+        receipt_state(&db, receipt).await.is_some(),
+        "one expense left"
+    );
+    assert!(object_exists(&s3, &bucket, &key).await, "one expense left");
+    let res = call(
+        &router,
+        Method::GET,
+        &format!("/groups/{group}/budget-entries/{}/receipt", entries[1]),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    assert_eq!(json_body(res).await["entries"].as_array().unwrap().len(), 1);
+
+    let res = delete_entry(&router, &cookie, &group, entries[1]).await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    assert_eq!(
+        receipt_state(&db, receipt).await,
+        None,
+        "the row is deleted"
+    );
+    assert!(
+        !object_exists(&s3, &bucket, &key).await,
+        "the object is deleted"
+    );
+    assert_eq!(stock_and_budget_rows(&db).await, (2, 0));
+}
+
+/// The ticket's object is deleted before the expense's delete commits:
+/// storage failing, the last expense stays, and its ticket.
+#[sqlx::test]
+#[serial]
+async fn storage_failing_the_last_expense_of_a_ticket_stays(db: PgPool) {
+    // The tests' default storage answers nothing (`common::test_state`).
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "last-down").await;
+    let (receipt, _) = stored_receipt(&db, &group, "last-down", None).await;
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true,
+               "lines": [{"name": "Pain", "quantity": 1.0, "price_cents": 189}]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let entry = json_body(res).await["lines"][0]["budget_entry"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let res = delete_entry(&router, &cookie, &group, entry).await;
+    assert_status(&res, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stock_and_budget_rows(&db).await, (1, 1));
+    assert!(receipt_state(&db, receipt).await.is_some());
+}
+
+/// The last two expenses of a ticket deleted at once: the ticket's row,
+/// locked by both deletes, puts one after the other, and the second
+/// deletes the ticket — never both leaving it behind.
+#[sqlx::test]
+#[serial]
+async fn the_last_two_expenses_deleted_at_once_delete_the_ticket(db: PgPool) {
+    let test = "the_last_two_expenses_deleted_at_once_delete_the_ticket";
+    let Some((router, s3, bucket)) = router_on_minio(&db, test) else {
+        return;
+    };
+    let storage = manage_our_home::storage::Storage::new(s3.clone(), bucket.clone());
+    let (cookie, group) = family(&router, &db, "race").await;
+    let (receipt, key, entries) = ticket_with_expenses(
+        &router,
+        &db,
+        &storage,
+        (&cookie, &group, "race"),
+        two_lines(),
+    )
+    .await;
+
+    // Both deletes held on the expenses' table: without the ticket's lock,
+    // both would delete at once, each still seeing the other's expense.
+    let mut hold = manage_our_home::db::begin(&db).await.unwrap();
+    sqlx::query("LOCK TABLE budget_entries IN SHARE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let mut deletes = tokio::task::JoinSet::new();
+    for entry in entries {
+        let (router, cookie, group) = (router.clone(), cookie.clone(), group.clone());
+        deletes.spawn(async move { delete_entry(&router, &cookie, &group, entry).await.status() });
+    }
+    assert_eq!(
+        common::waiting_on_table(&db, 2, "budget_entries").await,
+        1,
+        "the second delete waits on the ticket's row, not on the table"
+    );
+    hold.rollback().await.unwrap();
+    while let Some(status) = deletes.join_next().await {
+        assert_eq!(status.unwrap(), StatusCode::NO_CONTENT);
+    }
+    assert_eq!(receipt_state(&db, receipt).await, None);
+    assert!(!object_exists(&s3, &bucket, &key).await);
 }

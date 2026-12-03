@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE budget_entries SET\n            name = $3,\n            amount_cents = $4,\n            spent_at = $5,\n            category_id = $6,\n            paid_by = $7,\n            updated_at = now()\n        WHERE id = $1 AND group_id = $2\n        RETURNING id, group_id, created_by, category_id, paid_by, name, amount_cents, spent_at, created_at, updated_at\n        ",
+  "query": "\n        INSERT INTO budget_entries (group_id, created_by, name, amount_cents, spent_at, category_id, paid_by, receipt_id)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n        RETURNING id, group_id, created_by, category_id, paid_by, receipt_id, name, amount_cents, spent_at, created_at, updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "receipt_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "budget_entries",
+            "name": "receipt_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "amount_cents",
         "type_info": "Int8",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "spent_at",
         "type_info": "Date",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -122,6 +133,7 @@
         "Int8",
         "Date",
         "Uuid",
+        "Uuid",
         "Uuid"
       ]
     },
@@ -131,6 +143,7 @@
       false,
       true,
       true,
+      true,
       false,
       false,
       false,
@@ -138,5 +151,5 @@
       false
     ]
   },
-  "hash": "0bdc5847b815268ea2fc9137c41a761325c9b0f746c721832c83f46b502cda0f"
+  "hash": "26ff087971e5cbc5f8be75eb002616a78306180f3c0bb4e42c95764913dd65f3"
 }

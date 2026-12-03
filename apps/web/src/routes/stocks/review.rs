@@ -2498,6 +2498,7 @@ mod tests {
                 grocery_items: Vec::new(),
                 category_id: None,
                 paid_by: None,
+                receipt_id: None,
                 name: "Lait".into(),
                 amount: 1.0,
                 spent_at: NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
