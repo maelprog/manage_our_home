@@ -1059,6 +1059,29 @@ mod tests {
                     }),
                 )
                 .route(
+                    "/groups/{gid}",
+                    get(|| async {
+                        Json(serde_json::json!({
+                            "id": Uuid::nil(),
+                            "name": "Foyer",
+                            "members": [
+                                {
+                                    "user_id": Uuid::from_u128(0x7),
+                                    "role": "admin",
+                                    "display_name": "Autre",
+                                    "email": "autre@example.test",
+                                },
+                                {
+                                    "user_id": Uuid::from_u128(0x1043),
+                                    "role": "owner",
+                                    "display_name": "Membre",
+                                    "email": "membre@example.test",
+                                },
+                            ],
+                        }))
+                    }),
+                )
+                .route(
                     "/groups/{gid}/receipts",
                     post(move || async move {
                         counted.fetch_add(1, Ordering::SeqCst);
@@ -1146,6 +1169,20 @@ mod tests {
             assert_eq!(relayed.load(Ordering::SeqCst), 0);
         }
 
+        /// The read stopped before the budget's fields: the payer is the
+        /// member, as on the empty screen, not « Personne ».
+        fn payer_is_the_member(html: &str) {
+            let me = Uuid::from_u128(0x1043);
+            assert!(
+                html.contains(&format!(r#"name="paid_by" value="{me}" checked"#)),
+                "{html}"
+            );
+            assert!(
+                !html.contains(r#"name="paid_by" value="" checked"#),
+                "{html}"
+            );
+        }
+
         /// Past the route's body limit, its length declared: refused for
         /// its size, which is quoted, not « Service indisponible ».
         #[tokio::test]
@@ -1161,6 +1198,7 @@ mod tests {
                 "{html}"
             );
             assert!(!html.contains("indisponible"), "{html}");
+            payer_is_the_member(&html);
             assert_eq!(relayed.load(Ordering::SeqCst), 0);
         }
 
@@ -1185,6 +1223,7 @@ mod tests {
                 "{html}"
             );
             assert!(!html.contains("indisponible"), "{html}");
+            payer_is_the_member(&html);
             assert_eq!(relayed.load(Ordering::SeqCst), 0);
         }
     }
