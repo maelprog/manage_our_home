@@ -19,7 +19,8 @@
 //! the boxes and the prices change.
 //!
 //! The lot is all or nothing on apps/api's side: the lines are checked here
-//! first (`build_import`), so that the error shows on its line.
+//! first (`build_import`), then their merges against the family's stock
+//! (`unmergeable`), so that the error shows on its line.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -32,7 +33,10 @@ use manage_our_home_shared::dto::receipts::{
     ReceiptImportResponse, ReceiptLine,
 };
 use manage_our_home_shared::validation::budget::{amount_to_cents, format_euros, EntryFormError};
-use manage_our_home_shared::validation::stocks::{format_quantity, ReceptionMode, MAX_QUANTITY};
+use manage_our_home_shared::validation::stocks::{
+    format_quantity, merge_target, normalize_unit, scanned_entry, ReceptionMode, StockCandidate,
+    MAX_QUANTITY,
+};
 use uuid::Uuid;
 
 use crate::app::{html_escape, shell_with_header, Width};
@@ -40,6 +44,7 @@ use crate::assets::Script;
 use crate::icons::{icon, icon_link, Icon};
 use crate::layout::CurrentUser;
 use crate::routes::agenda::new::is_form_urlencoded;
+use crate::routes::grocery_list::reception::stock_lines;
 use crate::state::{api_request_auth, AppState};
 
 use super::fields::{expiry_field, merge_label, mode_choice};
@@ -101,6 +106,9 @@ pub(crate) enum LineError {
     /// Not a number, or below zero.
     PriceInvalid,
     PriceTooLarge,
+    /// « Ajouter au stock existant » with no stock line left to add to: the
+    /// name, the unit or the date changed since the proposal.
+    NoStockToMerge,
 }
 
 impl LineError {
@@ -114,6 +122,9 @@ impl LineError {
                 "Le prix doit être un montant positif ou nul, par exemple 3,49."
             }
             LineError::PriceTooLarge => "Le prix dépasse le montant maximal d'une dépense.",
+            LineError::NoStockToMerge => {
+                "Aucune ligne de stock de ce nom et de cette unité ne peut recevoir cet article (vérifiez le nom, l'unité et la date de péremption) : choisissez sinon « Nouvelle ligne de stock »."
+            }
         }
     }
 }
@@ -431,6 +442,59 @@ pub(crate) fn build_import(review: &Review) -> Result<ReceiptImportRequest, LotE
     }
 }
 
+/// The lines whose « Ajouter au stock existant » finds no stock line to add
+/// to, by apps/api's rule (`stocks::reception::plan`, as the import applies
+/// it): in the unit of a scanned stock line of the same name when its own
+/// converts into it, among the family's stock (`stock`, the scanned ones
+/// `scanned`) and the new lines the earlier lines of the ticket make.
+/// `None` when every merge finds its line; else one entry per line of the
+/// review. The lines ticked are taken as `build_import` sent them.
+pub(crate) fn unmergeable(
+    review: &Review,
+    stock: &[StockCandidate<'_>],
+    scanned: &[StockCandidate<'_>],
+) -> Option<Vec<Option<LineError>>> {
+    let sent: Vec<(usize, ReceiptImportLine)> = review
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.included)
+        .filter_map(|(i, l)| validate_line(l, false).ok().map(|s| (i, s)))
+        .collect();
+    let units: Vec<String> = sent
+        .iter()
+        .map(|(_, s)| {
+            let unit = normalize_unit(&s.unit);
+            scanned_entry(&s.name, s.quantity, &unit, scanned)
+                .map(|(_, u)| u)
+                .unwrap_or(unit)
+        })
+        .collect();
+    let mut candidates = stock.to_vec();
+    let mut errors = vec![None; review.lines.len()];
+    for ((i, s), unit) in sent.iter().zip(&units) {
+        let target = merge_target(&s.name, unit, s.expires_on, &candidates);
+        let new_line = match s.mode {
+            Some(ReceptionMode::Merge) => false,
+            Some(ReceptionMode::New) => true,
+            None => target.is_none(),
+        };
+        if new_line {
+            // A line of its own: one the lines after it may add to.
+            candidates.push(StockCandidate {
+                id: Uuid::nil(),
+                name: &s.name,
+                unit,
+                expires_on: s.expires_on,
+            });
+        }
+        if s.mode == Some(ReceptionMode::Merge) && target.is_none() {
+            errors[*i] = Some(LineError::NoStockToMerge);
+        }
+    }
+    errors.iter().any(Option::is_some).then_some(errors)
+}
+
 /// What the import will write, as the form stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Tally {
@@ -731,7 +795,7 @@ fn line_item(
 {category_field}
 <div class="pair"><label>Quantité<input type="number" step="any" name="quantity.{i}" value="{quantity_value}"{quantity_invalid}/></label>{unit_field}</div>{quantity_error}
 {expiry}{date_error}
-{mode}{budget_fields}
+{mode}{merge_error}{budget_fields}
 </div>
 </details>
 </li>
@@ -754,6 +818,7 @@ fn line_item(
         expiry = expiry_field(i, &line.expires_on),
         date_error = error_after(error, i, &date_errors),
         mode = mode_choice(i, &line.merge_label, line.mode),
+        merge_error = error_after(error, i, &[LineError::NoStockToMerge]),
     )
 }
 
@@ -947,6 +1012,33 @@ pub async fn import(
             return again(StatusCode::UNPROCESSABLE_ENTITY, &[], String::new())
         }
     };
+    // A merge left without its stock line (a name, a unit or a date
+    // changed) shown on its line, rather than by apps/api's 409 for the
+    // whole lot. A stock that cannot be read leaves that to apps/api.
+    if let Some(stock) = stock_lines(&state, fam.gid, cookie.as_deref()).await {
+        let candidates: Vec<StockCandidate<'_>> = stock
+            .iter()
+            .map(|s| StockCandidate {
+                id: s.id,
+                name: &s.name,
+                unit: &s.unit,
+                expires_on: s.expires_on,
+            })
+            .collect();
+        let scanned: Vec<StockCandidate<'_>> = stock
+            .iter()
+            .zip(&candidates)
+            .filter(|(s, _)| s.barcode.is_some())
+            .map(|(_, c)| *c)
+            .collect();
+        if let Some(errors) = unmergeable(&review, &candidates, &scanned) {
+            return again(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &errors,
+                banner(422, "lines"),
+            );
+        }
+    }
     let result = api_request_auth(
         &state,
         reqwest::Method::POST,
@@ -1535,6 +1627,96 @@ mod tests {
         );
     }
 
+    fn merging(name: &str, unit: &str) -> ReviewLine {
+        ReviewLine {
+            unit: unit.into(),
+            mode: Some(ReceptionMode::Merge),
+            ..line(name)
+        }
+    }
+
+    fn held<'a>(name: &'a str, unit: &'a str, expires_on: Option<NaiveDate>) -> StockCandidate<'a> {
+        StockCandidate {
+            id: Uuid::from_u128(77),
+            name,
+            unit,
+            expires_on,
+        }
+    }
+
+    #[test]
+    fn a_merge_that_finds_its_stock_line_is_no_error() {
+        let stock = [held("Lait", "L", None)];
+        // Compared trimmed and lowercased, as apps/api does.
+        let r = review(vec![merging(" lait ", "l"), line("Beurre")], false);
+        assert_eq!(unmergeable(&r, &stock, &[]), None);
+    }
+
+    #[test]
+    fn a_merge_whose_name_or_unit_changed_is_pointed_at_on_its_line() {
+        let stock = [held("Lait", "L", None)];
+        let r = review(
+            vec![
+                line("Beurre"),
+                merging("Lait d'avoine", "L"),
+                merging("Lait", "kg"),
+                ReviewLine {
+                    included: false,
+                    ..merging("Autre", "L")
+                },
+            ],
+            false,
+        );
+        assert_eq!(
+            unmergeable(&r, &stock, &[]),
+            Some(vec![
+                None,
+                Some(LineError::NoStockToMerge),
+                Some(LineError::NoStockToMerge),
+                None,
+            ])
+        );
+    }
+
+    #[test]
+    fn a_merge_dated_unlike_its_stock_line_finds_nothing() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 24);
+        let stock = [held("Lait", "L", day)];
+        let mut l = merging("Lait", "L");
+        l.expires_on = "2026-12-31".into();
+        let r = review(vec![l.clone()], false);
+        assert_eq!(
+            unmergeable(&r, &stock, &[]),
+            Some(vec![Some(LineError::NoStockToMerge)])
+        );
+        l.expires_on = "2026-12-24".into();
+        assert_eq!(unmergeable(&review(vec![l], false), &stock, &[]), None);
+    }
+
+    #[test]
+    fn a_merge_into_a_line_made_above_holds_only_while_that_one_is_ticked() {
+        let r = review(vec![line("Lait"), merging("Lait", "L")], false);
+        assert_eq!(unmergeable(&r, &[], &[]), None);
+        let mut r = r;
+        r.lines[0].included = false;
+        assert_eq!(
+            unmergeable(&r, &[], &[]),
+            Some(vec![None, Some(LineError::NoStockToMerge)])
+        );
+    }
+
+    #[test]
+    fn a_merge_is_weighed_in_the_unit_of_a_scanned_line_of_its_name() {
+        let scanned = [held("Farine", "kg", None)];
+        let r = review(vec![merging("Farine", "g")], false);
+        assert_eq!(unmergeable(&r, &scanned, &scanned), None);
+        // Not scanned: grams do not go into kilograms.
+        assert_eq!(
+            unmergeable(&r, &scanned, &[]),
+            Some(vec![Some(LineError::NoStockToMerge)])
+        );
+    }
+
     #[test]
     fn a_lot_with_every_line_left_out_is_nothing_to_import() {
         let r = review(
@@ -2014,6 +2196,19 @@ mod tests {
                     "/groups/{gid}/budget-categories",
                     get(|| async { Json(serde_json::json!({ "categories": [] })) }),
                 )
+                // One stock line, « Lait » in litres.
+                .route(
+                    "/groups/{gid}/stock-items",
+                    get(|| async {
+                        Json(serde_json::json!({ "items": [{
+                            "id": Uuid::from_u128(77), "group_id": Uuid::nil(),
+                            "created_by": Uuid::nil(), "name": "Lait", "category": "Frigo",
+                            "quantity": 6.0, "unit": "L", "reorder_threshold": null,
+                            "low_stock": false, "expires_on": null,
+                            "expiry_status": "unknown", "barcode": null,
+                        }] }))
+                    }),
+                )
                 .route(
                     "/groups/{gid}/receipts/{rid}/import",
                     post(move |Json(lot): Json<serde_json::Value>| async move {
@@ -2114,6 +2309,36 @@ mod tests {
             assert_eq!(lot["lines"][0]["price_cents"], 714);
             assert_eq!(lot["lines"][0]["category"], "Frigo");
             assert_eq!(lot["lines"][1]["price_cents"], 190);
+        }
+
+        #[tokio::test]
+        async fn a_merge_left_without_its_stock_line_is_pointed_at_and_nothing_sent() {
+            let (router, sent) = web(StatusCode::OK, serde_json::json!({})).await;
+            // Renamed, the line no longer matches « Lait » in the stock.
+            let form = FORM
+                .replace("name.0=Lait", "name.0=Lait+d%27avoine")
+                .replace("mode.0=new", "mode.0=merge");
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains("corrigez les lignes signalées"), "{html}");
+            assert_eq!(html.matches("<details open>").count(), 1);
+            assert!(html.contains(
+                r#"<p class="field-error" id="error-0">Aucune ligne de stock de ce nom et de cette unité"#
+            ));
+            assert!(sent.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_merge_that_finds_its_stock_line_is_sent() {
+            let (router, sent) = web(
+                StatusCode::OK,
+                serde_json::json!({ "receipt_id": Uuid::from_u128(1044), "kept": true, "lines": [] }),
+            )
+            .await;
+            let form = FORM.replace("mode.0=new", "mode.0=merge");
+            let (status, _, _) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+            assert_eq!(sent.lock().unwrap().len(), 1);
         }
 
         #[tokio::test]

@@ -399,8 +399,9 @@ pub async fn get(
 }
 
 /// The family's stock lines, which a `merge` is checked against; `None`
-/// when they cannot be read.
-async fn stock_lines(
+/// when they cannot be read. Also the import of a till receipt's
+/// (`stocks::review::import`).
+pub(crate) async fn stock_lines(
     state: &AppState,
     gid: Uuid,
     cookie: Option<&str>,
