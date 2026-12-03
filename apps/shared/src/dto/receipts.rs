@@ -66,3 +66,66 @@ pub struct ReceiptAnalysis {
     pub unreadable_lines: usize,
     pub lines: Vec<ReceiptLine>,
 }
+
+/// One line of `POST /groups/:id/receipts/:receipt_id/import` (#1041), as
+/// the member corrected it. Mirrors apps/api's `ImportLine`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReceiptImportLine {
+    pub name: String,
+    /// The stock line's category, set on a line the import creates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    pub quantity: f64,
+    /// Blank: the default unit.
+    #[serde(default)]
+    pub unit: String,
+    /// `None`: the reception's proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReceptionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_on: Option<NaiveDate>,
+    /// Read only with `to_budget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_cents: Option<i64>,
+    /// Read only with `to_budget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_category_id: Option<Uuid>,
+    /// Left out of the import: neither validated nor written.
+    #[serde(default)]
+    pub excluded: bool,
+}
+
+/// `POST /groups/:id/receipts/:receipt_id/import` request body. Mirrors
+/// apps/api's `ImportRequest`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReceiptImportRequest {
+    pub lines: Vec<ReceiptImportLine>,
+    #[serde(default)]
+    pub to_budget: bool,
+    /// Read only with `to_budget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_by: Option<Uuid>,
+}
+
+/// One line as the import wrote it. Mirrors `ImportedLineResponse`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportedReceiptLine {
+    pub index: usize,
+    pub mode: ReceptionMode,
+    pub stock_item: StockItemResponse,
+    #[serde(default)]
+    pub budget_entry: Option<crate::dto::budget::BudgetEntryResponse>,
+}
+
+/// `POST /groups/:id/receipts/:receipt_id/import` response. Mirrors
+/// `ReceiptImportResponse`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReceiptImportResponse {
+    pub receipt_id: Uuid,
+    pub kept: bool,
+    pub lines: Vec<ImportedReceiptLine>,
+}

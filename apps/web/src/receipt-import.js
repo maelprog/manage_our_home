@@ -183,3 +183,102 @@
     });
   });
 })();
+
+// « Vérifier le ticket » (#1044, `stocks::review::page_body`), après le
+// formulaire des lignes lues. Sans JavaScript, la phrase au-dessus
+// d'« Importer » est celle du serveur, comptée au chargement. Ici :
+//
+// - elle se recompte quand une case, un mode, un prix ou la case du budget
+//   change, avec les mots du serveur (`review::summary_text`), la ligne
+//   ajoutée à la main comprise dès qu'elle a un nom ;
+// - tant qu'aucune ligne n'est cochée, « Importer » attend et la notice
+//   « Toutes les lignes sont exclues » (`data-review-none`) se montre ;
+// - à l'envoi, la ligne d'état dit que l'import est en cours.
+(function () {
+  "use strict";
+
+  var form = document.querySelector("form[data-receipt-review]");
+  if (!form) return;
+  var summary = form.querySelector("[data-review-summary]");
+  var status = form.querySelector("[data-review-status]");
+  var submit = form.querySelector('button[type="submit"]');
+  var box = form.querySelector("[data-review-budget]");
+  var none = document.querySelector("[data-review-none]");
+
+  function plural(n) {
+    return n > 1 ? "s" : "";
+  }
+
+  // Un prix lisible et au-dessus de zéro, en centimes ; sinon 0, qui ne
+  // fait pas de dépense.
+  function cents(field) {
+    var text = field ? field.value.trim().replace(",", ".") : "";
+    var n = text ? Number(text) : 0;
+    return isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
+  }
+
+  function count() {
+    var n = 0;
+    var merged = 0;
+    var expenses = 0;
+    var spent = 0;
+    function priced(field) {
+      var c = cents(field);
+      if (c > 0) {
+        expenses += 1;
+        spent += c;
+      }
+    }
+    var boxes = form.querySelectorAll('input[name^="include."]');
+    Array.prototype.forEach.call(boxes, function (include) {
+      if (!include.checked) return;
+      var i = include.name.slice("include.".length);
+      n += 1;
+      var mode =
+        form.querySelector('input[name="mode.' + i + '"]:checked') ||
+        form.querySelector('input[type="hidden"][name="mode.' + i + '"]');
+      if (mode && mode.value === "merge") merged += 1;
+      priced(form.querySelector('[name="price.' + i + '"]'));
+    });
+    var added = form.querySelector('input[name="name.new"]');
+    if (added && added.value.trim()) {
+      n += 1;
+      priced(form.querySelector('[name="price.new"]'));
+    }
+    var text = "Rien à importer.";
+    if (n) {
+      var fresh = n - merged;
+      text =
+        n + " article" + plural(n) + " au stock (" +
+        merged + " ajouté" + plural(merged) + " à une ligne existante, " +
+        fresh + " nouvelle" + plural(fresh) + ")";
+      if (box && box.checked) {
+        text +=
+          " · " + expenses + " dépense" + plural(expenses) + ", " +
+          (spent / 100).toFixed(2).replace(".", ",") + " €";
+      }
+    }
+    summary.textContent = text;
+    submit.disabled = !n;
+    none.hidden = n > 0;
+  }
+
+  form.addEventListener("change", count);
+  form.addEventListener("input", function (event) {
+    var name = event.target.name || "";
+    if (/^price\./.test(name) || name === "name.new") count();
+  });
+  count();
+
+  form.addEventListener("submit", function () {
+    if (form.hasAttribute("data-busy")) return;
+    status.classList.remove("sr-only");
+    status.textContent = form.getAttribute("data-importing");
+  });
+
+  window.addEventListener("pageshow", function () {
+    status.textContent = "";
+    status.classList.add("sr-only");
+    count();
+  });
+})();

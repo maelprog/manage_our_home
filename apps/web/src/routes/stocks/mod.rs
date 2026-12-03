@@ -24,10 +24,12 @@
 
 pub mod detail;
 pub mod edit;
+pub(crate) mod fields;
 pub mod list;
 pub mod new;
 pub mod photo;
 pub mod receipt;
+pub mod review;
 
 use axum::http::HeaderMap;
 use axum::response::Html;

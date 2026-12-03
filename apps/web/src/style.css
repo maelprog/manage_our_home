@@ -1023,6 +1023,31 @@ input.picked { border-color: var(--accent); background: var(--accent-soft); }
    groups of fields, not a card on a card. */
 .sheet { margin-top: 0; }
 .sheet .card { margin-top: 0; padding: 0; box-shadow: none; }
+/* « Fermer » stays beside the title, however long the eyebrow over it (a
+   store's name on « Vérifier le ticket », #1044): the title wraps, not the
+   row. */
+.sheet > .page-header { flex-wrap: nowrap; align-items: flex-start; }
+.sheet > .page-header > hgroup { min-width: 0; overflow-wrap: anywhere; }
+/* A line of a till receipt under review (#1044): its box, then a
+   <details> whose summary is the line as read and whose body its fields.
+   The box is a --s12 target; a line left out is struck through. */
+.rl { flex-wrap: nowrap; align-items: flex-start; gap: 0; }
+.rl > details { flex: 1; min-width: 0; }
+.rl .inc { flex: none; width: var(--s12); min-height: var(--s12); justify-content: center; }
+.rl .inc input { width: 1.25rem; height: 1.25rem; margin: 0; padding: 0; accent-color: var(--accent); }
+.rl summary { display: flex; align-items: flex-start; gap: var(--s3); min-height: var(--s12); padding: var(--s2x) 0; color: var(--fg); font-size: var(--t-base); list-style: none; }
+.rl summary::-webkit-details-marker { display: none; }
+.rl summary > .icon { flex: none; margin-top: var(--s1); color: var(--muted); }
+.rl details[open] summary > .icon { transform: rotate(180deg); }
+.rl .amt { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rl:has(.inc input:not(:checked)) strong { color: var(--muted); text-decoration: line-through; }
+.rl-body { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s2x) 0 var(--s4); }
+/* The prices and budget categories show while « Importer aussi dans le
+   budget » is ticked, without a script. */
+form:has([data-review-budget]:not(:checked)) [data-budget-only] { display: none; }
+/* « Importer » while every line is left out (receipt-import.js): greyed,
+   as the crop's buttons; not while an import is on its way. */
+[data-receipt-review] > button:disabled:not([aria-busy="true"]) { border-color: var(--line); background: var(--hover); color: var(--muted); cursor: not-allowed; }
 /* "Assigné à" as a row of pills (#525): the checkbox, the member's
    initial, the name. A ticked one takes the accent's tint. */
 .picks { display: flex; flex-wrap: wrap; gap: var(--s2x); }

@@ -28,15 +28,19 @@ use manage_our_home_shared::dto::stocks::{
     StockItemResponse,
 };
 use manage_our_home_shared::validation::stocks::{
-    format_quantity, merge_target, normalize_unit, packs_hint, scanned_entry, ReceptionMode,
-    StockCandidate, MAX_QUANTITY,
+    merge_target, normalize_unit, packs_hint, scanned_entry, ReceptionMode, StockCandidate,
+    MAX_QUANTITY,
 };
 use uuid::Uuid;
 
 use crate::app::{html_escape, shell_with_header, Width};
 use crate::layout::CurrentUser;
 use crate::routes::agenda::new::is_form_urlencoded;
-use crate::routes::stocks::{fmt_date, fmt_num};
+use crate::routes::stocks::fields::{expiry_field, merge_label, mode_choice};
+use crate::routes::stocks::fmt_num;
+// Tested here since the reception's merge choice names its stock line so.
+#[cfg(test)]
+use crate::routes::stocks::fields::stock_summary;
 use crate::state::{api_request_auth, AppState};
 
 use super::{family_context, grocery_cookie, service_unavailable_page};
@@ -97,34 +101,16 @@ pub(crate) enum LotError {
 
 /// The line the form shows for one proposal of apps/api.
 pub(crate) fn form_line(line: &ReceptionLine) -> FormLine {
-    let merge_label = match (line.mode, &line.stock_item) {
-        (ReceptionMode::New, _) => String::new(),
-        (ReceptionMode::Merge, Some(stock)) => {
-            format!("Ajouter au stock existant ({})", stock_summary(stock))
-        }
-        (ReceptionMode::Merge, None) => {
-            format!("Ajouter à la ligne « {} » créée plus haut", line.name)
-        }
-    };
     FormLine {
         grocery_item_id: line.grocery_item_id,
         name: line.name.clone(),
-        merge_label,
+        merge_label: merge_label(&line.name, line.mode, line.stock_item.as_ref()),
         quantity: fmt_num(line.quantity),
         unit: line.unit.clone(),
         expires_on: line.expires_on.map(|d| d.to_string()).unwrap_or_default(),
         mode: Some(line.mode),
         excluded: false,
         pack_hint: line.pack.as_ref().map(packs_hint).unwrap_or_default(),
-    }
-}
-
-/// A stock line as the merge choice names it: what it holds, and its date.
-fn stock_summary(stock: &StockItemResponse) -> String {
-    let held = format_quantity(stock.quantity, &stock.unit);
-    match stock.expires_on {
-        Some(d) => format!("{held}, péremption le {}", fmt_date(d)),
-        None => held,
     }
 }
 
@@ -309,7 +295,6 @@ pub(crate) fn page_body(lines: &[FormLine], errors: &[Option<LineError>], banner
 
 /// One line of the form, its fields numbered `i`.
 fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String {
-    let checked = |on: bool| if on { " checked" } else { "" };
     let error = error
         .map(|e| format!("<p class=\"field-error\">{}</p>\n", html_escape(e.text())))
         .unwrap_or_default();
@@ -325,24 +310,6 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
             ),
         )
     };
-    let mode = if line.merge_label.is_empty() {
-        format!(
-            r#"<input type="hidden" name="mode.{i}" value="new"/>
-<p class="muted">Nouvelle ligne de stock</p>"#
-        )
-    } else {
-        // Neither is checked when the mode came back unreadable: apps/api
-        // then applies its proposal.
-        format!(
-            r#"<div class="field" role="radiogroup" aria-label="Entrée en stock">
-<label class="field inline"><input type="radio" name="mode.{i}" value="merge"{merge}/> {merge_label}</label>
-<label class="field inline"><input type="radio" name="mode.{i}" value="new"{new}/> Nouvelle ligne de stock</label>
-</div>"#,
-            merge = checked(line.mode == Some(ReceptionMode::Merge)),
-            new = checked(line.mode == Some(ReceptionMode::New)),
-            merge_label = html_escape(&line.merge_label),
-        )
-    };
     format!(
         r#"<fieldset class="card">
 <legend>{name}</legend>
@@ -352,9 +319,7 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
 <input type="hidden" name="pack_hint.{i}" value="{pack_hint}"/>
 <label>Quantité <input type="number" name="quantity.{i}" step="any" value="{quantity}"{described}/></label>
 <label>Unité <input type="text" name="unit.{i}" value="{unit}" placeholder="unité si vide (ex. kg, L)"/></label>
-{hint}<label>Date de péremption
-<input type="date" name="expires_on.{i}" value="{expires_on}" data-expiry-shortcuts/>
-</label>
+{hint}{expiry}
 {mode}
 <label class="field inline"><input type="checkbox" name="exclude.{i}"{excluded}/> Ne pas réceptionner</label>
 </fieldset>
@@ -365,8 +330,9 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
         pack_hint = html_escape(&line.pack_hint),
         quantity = html_escape(&line.quantity),
         unit = html_escape(&line.unit),
-        expires_on = html_escape(&line.expires_on),
-        excluded = checked(line.excluded),
+        expiry = expiry_field(i, &line.expires_on),
+        mode = mode_choice(i, &line.merge_label, line.mode, ""),
+        excluded = if line.excluded { " checked" } else { "" },
     )
 }
 
@@ -433,8 +399,9 @@ pub async fn get(
 }
 
 /// The family's stock lines, which a `merge` is checked against; `None`
-/// when they cannot be read.
-async fn stock_lines(
+/// when they cannot be read. Also the import of a till receipt's
+/// (`stocks::review::import`).
+pub(crate) async fn stock_lines(
     state: &AppState,
     gid: Uuid,
     cookie: Option<&str>,

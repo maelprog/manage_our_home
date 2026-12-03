@@ -1,0 +1,2556 @@
+//! « Vérifier le ticket » (#1044): the lines of a till receipt apps/api
+//! read (#1040), listed for review, each opened in place for correction,
+//! then imported (`POST /groups/:id/receipts/:receipt_id/import`, #1041).
+//!
+//! The review is the answer to `POST /stocks/receipt` (apps/api keeps no
+//! reading to fetch again): one form, posted to
+//! `/stocks/receipt/{receipt_id}/import`, its fields numbered by line
+//! (`name.0`, `quantity.0`…). Like the reception of the groceries, it
+//! round-trips everything it shows — the label as printed, how sure the
+//! recognition was, the category recognised, the wording of the merge
+//! choice ride in hidden fields —
+//! so that a line in error comes back as it was typed.
+//!
+//! Each line is a `<details>`: closed, its summary (name, category,
+//! quantity, merge or new line, price); open, its fields. A line in error
+//! comes back open. A box before it, ticked, takes it into the import.
+//! « Ajouter une ligne manquante » adds one, by hand. No JavaScript is
+//! needed; `Script::ReceiptImport` counts again what will be imported as
+//! the boxes and the prices change.
+//!
+//! The lot is all or nothing on apps/api's side: the lines are checked here
+//! first (`build_import`), then their merges against the family's stock
+//! (`unmergeable`), so that the error shows on its line.
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use chrono::NaiveDate;
+use manage_our_home_shared::dto::budget::BudgetCategory;
+use manage_our_home_shared::dto::groups::GroupMember;
+use manage_our_home_shared::dto::receipts::{
+    ReceiptAnalysis, ReceiptConfidence, ReceiptImportLine, ReceiptImportRequest,
+    ReceiptImportResponse, ReceiptLine,
+};
+use manage_our_home_shared::validation::budget::{amount_to_cents, format_euros, EntryFormError};
+use manage_our_home_shared::validation::stocks::{
+    format_quantity, merge_target, normalize_unit, scanned_entry, ReceptionMode, StockCandidate,
+    MAX_QUANTITY,
+};
+use uuid::Uuid;
+
+use crate::app::{html_escape, shell_with_header, Width};
+use crate::assets::Script;
+use crate::icons::{icon, icon_link, Icon};
+use crate::layout::CurrentUser;
+use crate::routes::agenda::new::is_form_urlencoded;
+use crate::routes::grocery_list::reception::stock_lines;
+use crate::state::{api_request_auth, AppState};
+
+use super::fields::{expiry_field, merge_label, mode_choice};
+use super::new::{combo_control, datalist, PLACES, PLACE_COMBO, UNITS, UNIT_COMBO};
+use super::receipt::{budget_options, BudgetChoices, BudgetOptions};
+use super::{family_context, fmt_date, fmt_num, stocks_cookie, FamilyContext};
+
+/// One line of the review, as shown and as posted: every field is the text
+/// of its input, parsed only by `validate_line`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReviewLine {
+    /// As the ticket printed it; empty for a line added by hand.
+    pub label: String,
+    pub confidence: ReceiptConfidence,
+    pub name: String,
+    /// The stock line's category: a place, `default_place` to begin with.
+    pub category: String,
+    /// The Open Food Facts category recognised, by its French name: a hint
+    /// beside the label read, never sent.
+    pub recognised: String,
+    pub quantity: String,
+    pub unit: String,
+    pub expires_on: String,
+    /// `None` for a value that is neither `merge` nor `new`: apps/api then
+    /// applies its proposal.
+    pub mode: Option<ReceptionMode>,
+    /// The wording of the « add to the existing stock » choice
+    /// (`fields::merge_label`); empty when a new line is the only one.
+    pub merge_label: String,
+    /// In euros, as typed (`3,49`); empty for no price.
+    pub price: String,
+    /// The expense's budget category; `None`: « Sans catégorie ».
+    pub budget_category: Option<Uuid>,
+    /// The box before the line: ticked, the line is imported.
+    pub included: bool,
+}
+
+/// The whole review: the ticket, its lines, the budget's choices.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Review {
+    pub store: String,
+    pub purchased_on: Option<NaiveDate>,
+    pub total_cents: Option<i64>,
+    /// The total less the sum of the lines read, when they differ.
+    pub total_mismatch: Option<i64>,
+    pub to_budget: bool,
+    /// `None`: « Personne ».
+    pub paid_by: Option<Uuid>,
+    pub lines: Vec<ReviewLine>,
+}
+
+/// What stops a line from being imported as typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineError {
+    NameRequired,
+    QuantityMustBePositive,
+    QuantityTooLarge,
+    InvalidDate,
+    /// Not a number, or below zero.
+    PriceInvalid,
+    PriceTooLarge,
+    /// « Ajouter au stock existant » with no stock line left to add to: the
+    /// name, the unit or the date changed since the proposal.
+    NoStockToMerge,
+}
+
+impl LineError {
+    fn text(self) -> &'static str {
+        match self {
+            LineError::NameRequired => "Le nom est obligatoire.",
+            LineError::QuantityMustBePositive => "La quantité doit être supérieure à zéro.",
+            LineError::QuantityTooLarge => "La quantité ne peut pas dépasser 1 000 000 000.",
+            LineError::InvalidDate => "La date de péremption n'est pas une date valide.",
+            LineError::PriceInvalid => {
+                "Le prix doit être un montant positif ou nul, par exemple 3,49."
+            }
+            LineError::PriceTooLarge => "Le prix dépasse le montant maximal d'une dépense.",
+            LineError::NoStockToMerge => {
+                "Aucune ligne de stock de ce nom et de cette unité ne peut recevoir cet article (vérifiez le nom, l'unité et la date de péremption) : choisissez sinon « Nouvelle ligne de stock »."
+            }
+        }
+    }
+}
+
+/// Why the lot is not sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LotError {
+    /// One entry per line, `Some` on the lines in error.
+    Lines(Vec<Option<LineError>>),
+    /// Every line is left out.
+    NothingToImport,
+}
+
+/// A price in cents as the field shows it: `349` → `3,49`.
+pub(crate) fn price_text(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let cents = cents.unsigned_abs();
+    format!("{sign}{},{:02}", cents / 100, cents % 100)
+}
+
+/// A typed price, in cents: empty is no price; a comma or a point before
+/// the cents; below zero or not a number is `PriceInvalid`, past the
+/// budget's bound `PriceTooLarge` (`amount_to_cents`).
+pub(crate) fn parse_price(s: &str) -> Result<Option<i64>, LineError> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let euros = t
+        .replace(',', ".")
+        .parse::<f64>()
+        .map_err(|_| LineError::PriceInvalid)?;
+    match amount_to_cents(euros) {
+        Ok(cents) => Ok(Some(cents)),
+        Err(EntryFormError::AmountTooLarge) => Err(LineError::PriceTooLarge),
+        Err(_) => Err(LineError::PriceInvalid),
+    }
+}
+
+/// The place proposed for a line's stock category, to be changed at will:
+/// the one of the stock line it adds to, when it has one; else, from the
+/// Open Food Facts category recognised (`en:semi-skimmed-milks`), the
+/// freezer for a frozen food, the fridge for a fresh one by its last word
+/// (milks, yogurts, butters, cheeses, hams, fishes…) unless a word before makes it
+/// a cupboard one (peanut butters, coconut milks), the cupboard otherwise;
+/// nothing for an article not recognised. The Open Food Facts label itself
+/// is no place: each would become a filter of /stocks.
+pub(crate) fn default_place(line: &ReceiptLine) -> String {
+    // Last words of a fresh food's category, plural `s` or `es` dropped.
+    const FRESH: [&str; 16] = [
+        "milk",
+        "yogurt",
+        "yoghurt",
+        "cream",
+        "butter",
+        "cheese",
+        "emmentaler",
+        "comte",
+        "mozzarella",
+        "ham",
+        "lardon",
+        "steak",
+        "breast",
+        "salmon",
+        "fish",
+        "egg",
+    ];
+    // Words before that keep it in the cupboard.
+    const SHELF: [&str; 6] = ["peanut", "coconut", "almond", "soy", "oat", "powdered"];
+    let held = line
+        .stock_item
+        .as_ref()
+        .and_then(|s| s.category.as_deref())
+        .map(str::trim)
+        .unwrap_or_default();
+    if !held.is_empty() {
+        return held.to_string();
+    }
+    let tag = line.category.as_deref().unwrap_or_default().trim();
+    let tag = tag.split_once(':').map_or(tag, |(_, t)| t);
+    if tag.is_empty() {
+        return String::new();
+    }
+    let words: Vec<&str> = tag.split('-').collect();
+    let place = if words.contains(&"frozen") {
+        "Congélateur"
+    } else {
+        let (last, before) = words.split_last().unwrap_or((&"", &[]));
+        // `cheeses` drops its `s`, `fishes` its `es`.
+        let fresh = [Some(*last), last.strip_suffix('s'), last.strip_suffix("es")]
+            .into_iter()
+            .flatten()
+            .any(|w| FRESH.contains(&w));
+        if fresh && !before.iter().any(|w| SHELF.contains(w)) {
+            "Frigo"
+        } else {
+            "Placard"
+        }
+    };
+    place.to_string()
+}
+
+/// The review of a ticket just read: every line taken, its name, category,
+/// quantity and unit as recognised, apps/api's merge proposal, its price;
+/// the budget's choices of the import screen, its default category on
+/// every line.
+pub(crate) fn from_analysis(analysis: &ReceiptAnalysis, choices: &BudgetChoices) -> Review {
+    let lines = analysis
+        .lines
+        .iter()
+        .map(|l| ReviewLine {
+            label: l.label.clone(),
+            confidence: l.confidence,
+            name: l.name.clone(),
+            category: default_place(l),
+            recognised: l.category_label.clone().unwrap_or_default(),
+            quantity: fmt_num(l.quantity),
+            unit: l.unit.clone(),
+            expires_on: String::new(),
+            mode: Some(l.mode),
+            merge_label: merge_label(&l.name, l.mode, l.stock_item.as_ref()),
+            price: price_text(l.price_cents),
+            budget_category: choices.category,
+            included: true,
+        })
+        .collect();
+    Review {
+        store: analysis.store.clone().unwrap_or_default(),
+        purchased_on: analysis.purchased_on,
+        total_cents: analysis.total_cents,
+        total_mismatch: analysis.total_mismatch,
+        to_budget: choices.to_budget,
+        paid_by: choices.paid_by,
+        lines,
+    }
+}
+
+fn confidence_code(c: ReceiptConfidence) -> &'static str {
+    match c {
+        ReceiptConfidence::Exact => "exact",
+        ReceiptConfidence::Alias => "alias",
+        ReceiptConfidence::Approximate => "approximate",
+        ReceiptConfidence::None => "none",
+    }
+}
+
+/// A posted confidence; anything else reads as sure, which shows nothing.
+fn read_confidence(v: &str) -> ReceiptConfidence {
+    match v {
+        "alias" => ReceiptConfidence::Alias,
+        "approximate" => ReceiptConfidence::Approximate,
+        "none" => ReceiptConfidence::None,
+        _ => ReceiptConfidence::Exact,
+    }
+}
+
+fn read_mode(v: Option<&str>) -> Option<ReceptionMode> {
+    match v {
+        Some("merge") => Some(ReceptionMode::Merge),
+        Some("new") => Some(ReceptionMode::New),
+        _ => None,
+    }
+}
+
+fn read_id(v: Option<&str>) -> Option<Uuid> {
+    v.and_then(|v| Uuid::parse_str(v.trim()).ok())
+}
+
+/// Reads the numbered fields back into the review, lines in their order. A
+/// repeated field keeps its first occurrence. The line added by hand
+/// (`name.new`…) comes last, when it has a name. A member who does not
+/// reach the budget imports nothing to it, whatever was posted.
+pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> Review {
+    use std::collections::btree_map::{BTreeMap, Entry};
+    // The page's own fields, then line index → field name → value; the
+    // line added by hand under its own key.
+    let mut page: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut fields: BTreeMap<usize, BTreeMap<&str, &str>> = BTreeMap::new();
+    let mut added: BTreeMap<&str, &str> = BTreeMap::new();
+    for (key, value) in pairs {
+        let slot = match key.split_once('.') {
+            None => page.entry(key.as_str()),
+            Some((field, "new")) => added.entry(field),
+            Some((field, index)) => match index.parse::<usize>() {
+                Ok(index) => fields.entry(index).or_default().entry(field),
+                Err(_) => continue,
+            },
+        };
+        if let Entry::Vacant(slot) = slot {
+            slot.insert(value);
+        }
+    }
+    let text = |f: &BTreeMap<&str, &str>, name: &str| {
+        f.get(name).map(|v| v.to_string()).unwrap_or_default()
+    };
+    let mut lines: Vec<ReviewLine> = fields
+        .values()
+        .map(|f| ReviewLine {
+            label: text(f, "label"),
+            confidence: read_confidence(f.get("confidence").copied().unwrap_or_default()),
+            name: text(f, "name"),
+            category: text(f, "category"),
+            recognised: text(f, "recognised"),
+            quantity: text(f, "quantity"),
+            unit: text(f, "unit"),
+            expires_on: text(f, "expires_on"),
+            mode: read_mode(f.get("mode").copied()),
+            merge_label: text(f, "merge_label"),
+            price: text(f, "price"),
+            budget_category: read_id(f.get("budget_category").copied()),
+            included: f.contains_key("include"),
+        })
+        .collect();
+    if added.get("name").is_some_and(|n| !n.trim().is_empty()) {
+        lines.push(ReviewLine {
+            label: String::new(),
+            confidence: ReceiptConfidence::Exact,
+            name: text(&added, "name"),
+            category: text(&added, "category"),
+            recognised: String::new(),
+            quantity: text(&added, "quantity"),
+            unit: text(&added, "unit"),
+            expires_on: text(&added, "expires_on"),
+            mode: Some(ReceptionMode::New),
+            merge_label: String::new(),
+            price: text(&added, "price"),
+            budget_category: read_id(added.get("budget_category").copied()),
+            included: true,
+        });
+    }
+    Review {
+        store: text(&page, "store"),
+        purchased_on: page
+            .get("purchased_on")
+            .and_then(|d| d.trim().parse::<NaiveDate>().ok()),
+        total_cents: page.get("total_cents").and_then(|v| v.trim().parse().ok()),
+        total_mismatch: page
+            .get("total_mismatch")
+            .and_then(|v| v.trim().parse().ok()),
+        to_budget: reaches_budget && page.contains_key("to_budget"),
+        paid_by: if reaches_budget {
+            read_id(page.get("paid_by").copied())
+        } else {
+            None
+        },
+        lines,
+    }
+}
+
+/// One line checked the way apps/api will (`receipts::import::compose`),
+/// in its order — the name, the quantity, the date, then, to the budget
+/// only, the price — and composed into what is sent.
+pub(crate) fn validate_line(
+    line: &ReviewLine,
+    to_budget: bool,
+) -> Result<ReceiptImportLine, LineError> {
+    let name = line.name.trim();
+    if name.is_empty() {
+        return Err(LineError::NameRequired);
+    }
+    // A text that does not read as a number is not above zero; `NaN` and
+    // infinity read, and are refused as too large, as apps/api does.
+    let quantity = match line.quantity.trim().replace(',', ".").parse::<f64>() {
+        Ok(q) if q > 0.0 && q.is_finite() && q <= MAX_QUANTITY => q,
+        Ok(q) if q > 0.0 || q.is_nan() => return Err(LineError::QuantityTooLarge),
+        _ => return Err(LineError::QuantityMustBePositive),
+    };
+    let expires_on = match line.expires_on.trim() {
+        "" => None,
+        d => Some(d.parse::<NaiveDate>().map_err(|_| LineError::InvalidDate)?),
+    };
+    let (price_cents, budget_category_id) = if to_budget {
+        (parse_price(&line.price)?, line.budget_category)
+    } else {
+        (None, None)
+    };
+    let category = line.category.trim();
+    Ok(ReceiptImportLine {
+        name: name.to_string(),
+        category: (!category.is_empty()).then(|| category.to_string()),
+        quantity,
+        unit: line.unit.trim().to_string(),
+        mode: line.mode,
+        expires_on,
+        price_cents,
+        budget_category_id,
+        excluded: false,
+    })
+}
+
+/// The import of the lines ticked, each checked (`validate_line`); the
+/// lines left out are not sent.
+pub(crate) fn build_import(review: &Review) -> Result<ReceiptImportRequest, LotError> {
+    let mut errors = Vec::with_capacity(review.lines.len());
+    let mut lines = Vec::new();
+    for line in &review.lines {
+        if !line.included {
+            errors.push(None);
+            continue;
+        }
+        match validate_line(line, review.to_budget) {
+            Ok(sent) => {
+                errors.push(None);
+                lines.push(sent);
+            }
+            Err(e) => errors.push(Some(e)),
+        }
+    }
+    if errors.iter().any(Option::is_some) {
+        Err(LotError::Lines(errors))
+    } else if lines.is_empty() {
+        Err(LotError::NothingToImport)
+    } else {
+        Ok(ReceiptImportRequest {
+            lines,
+            to_budget: review.to_budget,
+            paid_by: review.paid_by.filter(|_| review.to_budget),
+        })
+    }
+}
+
+/// The lines whose « Ajouter au stock existant » finds no stock line to add
+/// to, by apps/api's rule (`stocks::reception::plan`, as the import applies
+/// it): in the unit of a scanned stock line of the same name when its own
+/// converts into it, among the family's stock (`stock`, the scanned ones
+/// `scanned`) and the new lines the earlier lines of the ticket make.
+/// `None` when every merge finds its line; else one entry per line of the
+/// review. The lines ticked are taken as `build_import` sent them.
+pub(crate) fn unmergeable(
+    review: &Review,
+    stock: &[StockCandidate<'_>],
+    scanned: &[StockCandidate<'_>],
+) -> Option<Vec<Option<LineError>>> {
+    let sent: Vec<(usize, ReceiptImportLine)> = review
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.included)
+        .filter_map(|(i, l)| validate_line(l, false).ok().map(|s| (i, s)))
+        .collect();
+    let units: Vec<String> = sent
+        .iter()
+        .map(|(_, s)| {
+            let unit = normalize_unit(&s.unit);
+            scanned_entry(&s.name, s.quantity, &unit, scanned)
+                .map(|(_, u)| u)
+                .unwrap_or(unit)
+        })
+        .collect();
+    let mut candidates = stock.to_vec();
+    let mut errors = vec![None; review.lines.len()];
+    for ((i, s), unit) in sent.iter().zip(&units) {
+        let target = merge_target(&s.name, unit, s.expires_on, &candidates);
+        let new_line = match s.mode {
+            Some(ReceptionMode::Merge) => false,
+            Some(ReceptionMode::New) => true,
+            None => target.is_none(),
+        };
+        if new_line {
+            // A line of its own: one the lines after it may add to.
+            candidates.push(StockCandidate {
+                id: Uuid::nil(),
+                name: &s.name,
+                unit,
+                expires_on: s.expires_on,
+            });
+        }
+        if s.mode == Some(ReceptionMode::Merge) && target.is_none() {
+            errors[*i] = Some(LineError::NoStockToMerge);
+        }
+    }
+    errors.iter().any(Option::is_some).then_some(errors)
+}
+
+/// What the import will write, as the form stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Tally {
+    pub articles: usize,
+    /// Of the articles, those added to a stock line.
+    pub merged: usize,
+    /// Lines priced above zero, to the budget only.
+    pub expenses: usize,
+    pub spent_cents: i64,
+}
+
+pub(crate) fn tally(review: &Review) -> Tally {
+    let mut t = Tally::default();
+    for line in review.lines.iter().filter(|l| l.included) {
+        t.articles += 1;
+        if line.mode == Some(ReceptionMode::Merge) {
+            t.merged += 1;
+        }
+        if review.to_budget {
+            if let Ok(Some(cents)) = parse_price(&line.price) {
+                if cents > 0 {
+                    t.expenses += 1;
+                    t.spent_cents += cents;
+                }
+            }
+        }
+    }
+    t
+}
+
+/// The sentence under the lines, above « Importer ».
+pub(crate) fn summary_text(tally: &Tally, to_budget: bool) -> String {
+    let n = tally.articles;
+    if n == 0 {
+        return "Rien à importer.".to_string();
+    }
+    let s = |n: usize| if n > 1 { "s" } else { "" };
+    let (m, f) = (tally.merged, n.saturating_sub(tally.merged));
+    let stock = format!(
+        "{n} article{} au stock ({m} ajouté{} à une ligne existante, {f} nouvelle{})",
+        s(n),
+        s(m),
+        s(f)
+    );
+    if to_budget {
+        let e = tally.expenses;
+        format!(
+            "{stock} · {e} dépense{}, {}",
+            s(e),
+            format_euros(tally.spent_cents as f64 / 100.0)
+        )
+    } else {
+        stock
+    }
+}
+
+/// Where a successful import lands: the stocks, with what was written for
+/// its notice (`list::receipt_notice`).
+pub(crate) fn import_target(response: &ReceiptImportResponse) -> String {
+    let added = response.lines.len();
+    let merged = response
+        .lines
+        .iter()
+        .filter(|l| l.mode == ReceptionMode::Merge)
+        .count();
+    let mut target = format!("/stocks?notice=receipt_imported&added={added}&merged={merged}");
+    if response.kept {
+        let expenses = response
+            .lines
+            .iter()
+            .filter(|l| l.budget_entry.is_some())
+            .count();
+        target.push_str(&format!("&expenses={expenses}"));
+    }
+    target
+}
+
+/// The banner of an error of the whole lot, by apps/api's status and code,
+/// or one found here (`lines`, `unavailable`). HTML: two
+/// of them link back to the stocks.
+pub(crate) fn banner(status: u16, code: &str) -> String {
+    const BACK: &str = r#" <a href="/stocks">Retour aux stocks</a>"#;
+    let (text, link) = match (status, code) {
+        (_, "lines") => (
+            "Certaines lignes ne peuvent pas être importées telles quelles : corrigez les lignes signalées.",
+            "",
+        ),
+        (_, "lines_required") => (
+            "Toutes les lignes sont exclues : il n'y a rien à importer.",
+            "",
+        ),
+        (403, _) => (
+            "Vous n'avez pas accès au budget : décochez « Importer aussi dans le budget », ou demandez l'accès à un administrateur. Rien n'a été ajouté au stock.",
+            "",
+        ),
+        (409, "receipt_already_imported") => ("Ce ticket a déjà été importé.", BACK),
+        (404, _) => (
+            "Ce ticket, ou une catégorie du budget choisie, n'existe plus : rien n'a été importé.",
+            BACK,
+        ),
+        (409, "no_stock_to_merge") => (
+            "Un article ne peut plus être ajouté au stock existant : choisissez « Nouvelle ligne de stock » pour lui.",
+            "",
+        ),
+        (400, "quantity_too_large") => (
+            "Une quantité, ou le stock qu'elle complète, dépasserait 1 000 000 000.",
+            "",
+        ),
+        (400, "paid_by_not_a_member") => (
+            "Le payeur choisi n'est plus membre de la famille : choisissez-en un autre.",
+            "",
+        ),
+        (400, "too_many_lines") => (
+            "Ce ticket a trop de lignes pour un seul import : laissez-en de côté, et ajoutez le reste ensuite.",
+            "",
+        ),
+        (400, _) => (
+            "Certaines lignes ne peuvent pas être importées telles quelles : vérifiez les noms, les quantités et les prix.",
+            "",
+        ),
+        _ => (
+            "Service momentanément indisponible, merci de réessayer. Vos corrections sont conservées sur cette page.",
+            "",
+        ),
+    };
+    format!(
+        r#"<p class="notice error" role="alert">{}{link}</p>"#,
+        html_escape(text)
+    )
+}
+
+// -- the page -------------------------------------------------------------------
+
+/// The ticket's store and date, over the title.
+fn eyebrow(review: &Review) -> String {
+    let mut parts = Vec::new();
+    if let Some(date) = review.purchased_on {
+        parts.push(format!("Ticket du {}", fmt_date(date)));
+    }
+    let store = review.store.trim();
+    if !store.is_empty() {
+        parts.push(html_escape(store));
+    }
+    if parts.is_empty() {
+        "Ticket lu".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// The error of a line, under the field it is about.
+fn error_after(error: Option<LineError>, i: usize, which: &[LineError]) -> String {
+    match error {
+        Some(e) if which.contains(&e) => format!(
+            "\n<p class=\"field-error\" id=\"error-{i}\">{}</p>",
+            html_escape(e.text())
+        ),
+        _ => String::new(),
+    }
+}
+
+/// `aria-invalid` and the error's id on the field `which` names.
+fn invalid(error: Option<LineError>, i: usize, which: &[LineError]) -> String {
+    match error {
+        Some(e) if which.contains(&e) => {
+            format!(r#" aria-invalid="true" aria-describedby="error-{i}""#)
+        }
+        _ => String::new(),
+    }
+}
+
+/// The budget category of one line, a `<select>`: « Sans catégorie », then
+/// the family's.
+fn budget_category_select(
+    name: &str,
+    categories: Option<&[BudgetCategory]>,
+    selected: Option<Uuid>,
+) -> String {
+    let mut options = format!(
+        r#"<option value=""{}>Sans catégorie</option>"#,
+        if selected.is_none() { " selected" } else { "" }
+    );
+    for c in categories.unwrap_or_default() {
+        options.push_str(&format!(
+            r#"<option value="{id}"{on}>{label}</option>"#,
+            id = c.id,
+            on = if selected == Some(c.id) {
+                " selected"
+            } else {
+                ""
+            },
+            label = html_escape(&c.name),
+        ));
+    }
+    format!(r#"<label>Catégorie du budget<select name="{name}">{options}</select></label>"#)
+}
+
+/// One line: its box, then its `<details>`, the summary closed, the fields
+/// open. A line in error comes back open, marked « À corriger ».
+fn line_item(
+    i: usize,
+    line: &ReviewLine,
+    error: Option<LineError>,
+    budget: Option<&BudgetOptions>,
+) -> String {
+    let warning = icon(Icon::Warning);
+    let badge = match (error, line.confidence) {
+        (Some(_), _) => r#" <span class="badge late">À corriger</span>"#.to_string(),
+        (None, ReceiptConfidence::Approximate) => {
+            format!(r#" <span class="badge soon">{warning} À vérifier</span>"#)
+        }
+        (None, ReceiptConfidence::None) => {
+            format!(r#" <span class="badge late">{warning} Non reconnu</span>"#)
+        }
+        _ => String::new(),
+    };
+    let hint = match line.confidence {
+        ReceiptConfidence::Approximate => "\n<p class=\"notice warning\">La catégorie est proposée avec un doute : confirmez-la ou changez-la.</p>",
+        ReceiptConfidence::None => "\n<p class=\"notice warning\">Cet article n'a pas été reconnu : donnez-lui un nom et une catégorie.</p>",
+        _ => "",
+    };
+    let recognised = match line.recognised.trim() {
+        "" => String::new(),
+        r => format!(", reconnu comme « {} »", html_escape(r)),
+    };
+    let read_as = if line.label.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n<p class=\"muted\">Lu sur le ticket : <code>{}</code>{recognised}</p>",
+            html_escape(&line.label)
+        )
+    };
+    let category = match line.category.trim() {
+        "" => "Sans catégorie".to_string(),
+        c => html_escape(c),
+    };
+    // Both come back as posted on a 422, the unit as read too: escaped.
+    let quantity = match line.quantity.trim().replace(',', ".").parse::<f64>() {
+        Ok(q) if q.is_finite() => format_quantity(q, &line.unit),
+        _ => format!("{} {}", line.quantity.trim(), line.unit.trim()),
+    };
+    let quantity = html_escape(&quantity);
+    let entry = if line.mode == Some(ReceptionMode::Merge) {
+        "Fusionne avec le stock existant"
+    } else {
+        "Nouvelle ligne"
+    };
+    let (amount, budget_fields) = match budget {
+        Some(options) => {
+            let amount = match parse_price(&line.price) {
+                Ok(Some(cents)) => format!(
+                    r#"<span class="amt" data-budget-only>{}</span>"#,
+                    format_euros(cents as f64 / 100.0)
+                ),
+                _ => String::new(),
+            };
+            let price_errors = [LineError::PriceInvalid, LineError::PriceTooLarge];
+            let fields = format!(
+                r#"
+<div class="pair" data-budget-only><label>Prix (€)<input type="text" inputmode="decimal" name="price.{i}" value="{price}"{invalid}/></label>{select}</div>{error}"#,
+                price = html_escape(&line.price),
+                invalid = invalid(error, i, &price_errors),
+                select = budget_category_select(
+                    &format!("budget_category.{i}"),
+                    options.categories.as_deref(),
+                    line.budget_category,
+                ),
+                error = error_after(error, i, &price_errors),
+            );
+            (amount, fields)
+        }
+        // The price still rides along, unseen, for the count.
+        None => (
+            String::new(),
+            format!(
+                r#"
+<input type="hidden" name="price.{i}" value="{}"/>"#,
+                html_escape(&line.price)
+            ),
+        ),
+    };
+    let name_errors = [LineError::NameRequired];
+    let quantity_errors = [
+        LineError::QuantityMustBePositive,
+        LineError::QuantityTooLarge,
+    ];
+    let date_errors = [LineError::InvalidDate];
+    format!(
+        r#"<li class="list-row rl">
+<label class="field inline inc"><input type="checkbox" name="include.{i}" value="1"{included}/><span class="sr-only">Importer {name}</span></label>
+<details{open}>
+<summary><span class="what"><span><strong>{name}</strong>{badge}</span><span class="muted">{category} · {quantity}</span><span class="muted">{entry}</span></span>{amount}{expand}</summary>
+<div class="rl-body">{read_as}{hint}
+<input type="hidden" name="label.{i}" value="{label}"/>
+<input type="hidden" name="confidence.{i}" value="{confidence}"/>
+<input type="hidden" name="recognised.{i}" value="{recognised_value}"/>
+<input type="hidden" name="merge_label.{i}" value="{merge_label}"/>
+<label>Nom<input type="text" name="name.{i}" value="{name}"{name_invalid}/></label>{name_error}
+{category_field}
+<div class="pair"><label>Quantité<input type="number" step="any" name="quantity.{i}" value="{quantity_value}"{quantity_invalid}/></label>{unit_field}</div>{quantity_error}
+{expiry}{date_error}
+{mode}{merge_error}{budget_fields}
+</div>
+</details>
+</li>
+"#,
+        included = if line.included { " checked" } else { "" },
+        name = html_escape(&line.name),
+        open = if error.is_some() { " open" } else { "" },
+        expand = icon(Icon::Expand),
+        label = html_escape(&line.label),
+        confidence = confidence_code(line.confidence),
+        recognised_value = html_escape(&line.recognised),
+        merge_label = html_escape(&line.merge_label),
+        name_invalid = invalid(error, i, &name_errors),
+        name_error = error_after(error, i, &name_errors),
+        category_field = combo_control(&PLACE_COMBO, &line.category, Some(i)),
+        quantity_value = html_escape(&line.quantity),
+        quantity_invalid = invalid(error, i, &quantity_errors),
+        unit_field = combo_control(&UNIT_COMBO, &line.unit, Some(i)),
+        quantity_error = error_after(error, i, &quantity_errors),
+        expiry = expiry_field(i, &line.expires_on),
+        date_error = error_after(error, i, &date_errors),
+        mode = mode_choice(
+            i,
+            &line.merge_label,
+            line.mode,
+            &invalid(error, i, &[LineError::NoStockToMerge]),
+        ),
+        merge_error = error_after(error, i, &[LineError::NoStockToMerge]),
+    )
+}
+
+/// The payer of the expenses, a `<select>`: « Personne », then the members.
+fn payer_select(members: Option<&[GroupMember]>, selected: Option<Uuid>) -> String {
+    let Some(members) = members else {
+        return r#"<p class="muted">La liste des membres n'a pas pu être chargée : les dépenses seront sans payeur.</p>"#.to_string();
+    };
+    let mut options = format!(
+        r#"<option value=""{}>Personne</option>"#,
+        if selected.is_none() { " selected" } else { "" }
+    );
+    for m in members {
+        options.push_str(&format!(
+            r#"<option value="{id}"{on}>{name}</option>"#,
+            id = m.user_id,
+            on = if selected == Some(m.user_id) {
+                " selected"
+            } else {
+                ""
+            },
+            name = html_escape(&m.display_name),
+        ));
+    }
+    format!(r#"<label>Payé par<select name="paid_by">{options}</select></label>"#)
+}
+
+/// The page under the header. `budget`: what the budget's fields offer, for
+/// a member who reaches it; `None` draws none of them.
+pub(crate) fn page_body(
+    receipt_id: Uuid,
+    review: &Review,
+    errors: &[Option<LineError>],
+    banner: &str,
+    budget: Option<&BudgetOptions>,
+) -> String {
+    let count = review.lines.len();
+    let mismatch = match (review.total_cents, review.total_mismatch) {
+        (Some(total), Some(gap)) if gap != 0 => format!(
+            r#"<p class="notice warning" role="status">Le total lu sur le ticket ({total}) diffère de la somme des lignes ({sum}) : il manque peut-être un article, ou un prix est mal lu. Vérifiez les lignes ou ajoutez celle qui manque.</p>
+"#,
+            total = format_euros(total as f64 / 100.0),
+            sum = format_euros((total - gap) as f64 / 100.0),
+        ),
+        _ => String::new(),
+    };
+    let lines: String = review
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| line_item(i, l, errors.get(i).copied().flatten(), budget))
+        .collect();
+    let added_price = if budget.is_some() {
+        r#"<label data-budget-only>Prix (€)<input type="text" inputmode="decimal" name="price.new"/></label>"#
+    } else {
+        ""
+    };
+    let budget_block = match budget {
+        Some(options) => {
+            let when = match review.purchased_on {
+                Some(d) => format!("datée du {}, jour du ticket", fmt_date(d)),
+                None => "datée du jour, la date du ticket n'ayant pas été lue".to_string(),
+            };
+            format!(
+                r#"<fieldset class="card"><legend>Budget</legend>
+<label class="field inline"><input type="checkbox" name="to_budget" value="1" data-review-budget{checked}/> Importer aussi dans le budget</label>
+{payer}
+<p class="muted">Une dépense par article avec un prix, {when}. Le ticket sert de justificatif.</p>
+</fieldset>
+"#,
+                checked = if review.to_budget { " checked" } else { "" },
+                payer = payer_select(options.members.as_deref(), review.paid_by),
+            )
+        }
+        None => String::new(),
+    };
+    let opt = |v: Option<String>| v.unwrap_or_default();
+    let tally = tally(review);
+    // Every line left out: said here, shown or hidden by the script as the
+    // boxes change.
+    let none = format!(
+        r#"<p class="notice warning" role="status" data-review-none{}>Toutes les lignes sont exclues : il n'y a rien à importer.</p>
+"#,
+        if tally.articles == 0 { "" } else { " hidden" }
+    );
+    format!(
+        r#"<section class="card sheet">
+<div class="page-header"><hgroup><p class="eyebrow">{eyebrow}</p><h1>Vérifier le ticket</h1></hgroup>{close}</div>
+{banner}{mismatch}{none}<p class="muted">{count} {noun} lue{s}. Touchez une ligne pour la corriger ; décochez celles à laisser de côté.</p>
+<form method="post" action="/stocks/receipt/{receipt_id}/import" data-receipt-review data-importing="Import en cours : stock puis budget…">
+<input type="hidden" name="store" value="{store}"/>
+<input type="hidden" name="purchased_on" value="{purchased_on}"/>
+<input type="hidden" name="total_cents" value="{total_cents}"/>
+<input type="hidden" name="total_mismatch" value="{total_mismatch}"/>
+<ul class="list">
+{lines}</ul>
+<details><summary>{plus} Ajouter une ligne manquante</summary>
+<div class="rl-body"><label>Nom<input type="text" name="name.new"/></label><div class="pair"><label>Quantité<input type="number" step="any" name="quantity.new" value="1"/></label><label>Unité<input type="text" name="unit.new" placeholder="unité si vide (ex. kg, L)" list="units"/></label></div>{added_price}</div>
+</details>
+{budget_block}<p class="muted" data-review-summary aria-live="polite">{summary}</p>
+<p class="status sr-only" role="status" aria-live="polite" data-busy-status data-review-status></p>
+<button type="submit" data-busy-label="Importer">Importer</button>
+{units}{places}
+</form>
+</section>
+{script}"#,
+        eyebrow = eyebrow(review),
+        close = icon_link("btn secondary", "/stocks", "Fermer", Icon::Close),
+        noun = if count > 1 { "lignes" } else { "ligne" },
+        s = if count > 1 { "s" } else { "" },
+        store = html_escape(&review.store),
+        purchased_on = opt(review.purchased_on.map(|d| d.to_string())),
+        total_cents = opt(review.total_cents.map(|v| v.to_string())),
+        total_mismatch = opt(review.total_mismatch.map(|v| v.to_string())),
+        plus = icon(Icon::Plus),
+        summary = html_escape(&summary_text(&tally, review.to_budget)),
+        units = datalist(UNIT_COMBO.list, &UNITS),
+        places = datalist(PLACE_COMBO.list, &PLACES),
+        script = Script::ReceiptImport.tag(),
+    )
+}
+
+/// The whole page.
+pub(crate) fn page(
+    fam: &FamilyContext,
+    receipt_id: Uuid,
+    review: &Review,
+    errors: &[Option<LineError>],
+    banner: &str,
+    budget: Option<&BudgetOptions>,
+) -> String {
+    shell_with_header(
+        Width::Form,
+        "Vérifier le ticket",
+        &fam.header,
+        &page_body(receipt_id, review, errors, banner, budget),
+    )
+}
+
+/// `POST /stocks/receipt/{receipt_id}/import`: the lines checked, then sent
+/// to apps/api; imported, back to the stocks with what was written. A line
+/// in error, or a lot apps/api refuses, shows the review again as typed.
+pub async fn import(
+    CurrentUser(me): CurrentUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(receipt_id): Path<Uuid>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    if !is_form_urlencoded(&headers) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let Some(fam) = family_context(&state, &headers, &me, "/stocks/receipt").await else {
+        return Redirect::to("/groups/new").into_response();
+    };
+    let Ok(pairs) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&raw_body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let review = parse_review(&pairs, fam.reaches_budget);
+    let cookie = stocks_cookie(&headers);
+    let options = if fam.reaches_budget {
+        Some(budget_options(&state, fam.gid, cookie.as_deref()).await)
+    } else {
+        None
+    };
+    let again = |status: StatusCode, errors: &[Option<LineError>], banner: String| {
+        (
+            status,
+            Html(page(
+                &fam,
+                receipt_id,
+                &review,
+                errors,
+                &banner,
+                options.as_ref(),
+            )),
+        )
+            .into_response()
+    };
+    let lot = match build_import(&review) {
+        Ok(lot) => lot,
+        Err(LotError::Lines(errors)) => {
+            return again(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &errors,
+                banner(422, "lines"),
+            )
+        }
+        // Told by the page's own notice (`page_body`), not twice.
+        Err(LotError::NothingToImport) => {
+            return again(StatusCode::UNPROCESSABLE_ENTITY, &[], String::new())
+        }
+    };
+    // A merge left without its stock line (a name, a unit or a date
+    // changed) shown on its line, rather than by apps/api's 409 for the
+    // whole lot. A stock that cannot be read leaves that to apps/api.
+    if let Some(stock) = stock_lines(&state, fam.gid, cookie.as_deref()).await {
+        let candidates: Vec<StockCandidate<'_>> = stock
+            .iter()
+            .map(|s| StockCandidate {
+                id: s.id,
+                name: &s.name,
+                unit: &s.unit,
+                expires_on: s.expires_on,
+            })
+            .collect();
+        let scanned: Vec<StockCandidate<'_>> = stock
+            .iter()
+            .zip(&candidates)
+            .filter(|(s, _)| s.barcode.is_some())
+            .map(|(_, c)| *c)
+            .collect();
+        if let Some(errors) = unmergeable(&review, &candidates, &scanned) {
+            return again(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &errors,
+                banner(422, "lines"),
+            );
+        }
+    }
+    let result = api_request_auth(
+        &state,
+        reqwest::Method::POST,
+        &format!("/groups/{}/receipts/{receipt_id}/import", fam.gid),
+        cookie.as_deref(),
+        Some(serde_json::to_value(&lot).unwrap_or_default()),
+    )
+    .await;
+    match result {
+        Ok(resp) if resp.status == reqwest::StatusCode::OK => {
+            // An answer that does not read leaves the counts out.
+            let target = serde_json::from_value::<ReceiptImportResponse>(resp.body)
+                .map(|r| import_target(&r))
+                .unwrap_or_else(|_| "/stocks?notice=receipt_imported".to_string());
+            Redirect::to(&target).into_response()
+        }
+        Ok(resp) if resp.status == reqwest::StatusCode::UNAUTHORIZED => {
+            Redirect::to("/login").into_response()
+        }
+        Ok(resp) => {
+            let status = if resp.status.is_server_error() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            };
+            let code = resp
+                .body
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("");
+            again(status, &[], banner(resp.status.as_u16(), code))
+        }
+        Err(_) => again(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &[],
+            banner(503, "unavailable"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manage_our_home_shared::dto::receipts::ImportedReceiptLine;
+    use manage_our_home_shared::dto::stocks::StockItemResponse;
+    use manage_our_home_shared::validation::stocks::ExpiryStatus;
+
+    fn stock(name: &str, quantity: f64, unit: &str) -> StockItemResponse {
+        StockItemResponse {
+            id: Uuid::from_u128(77),
+            group_id: Uuid::nil(),
+            created_by: Uuid::nil(),
+            name: name.into(),
+            category: None,
+            quantity,
+            unit: unit.into(),
+            reorder_threshold: None,
+            low_stock: false,
+            expires_on: None,
+            expiry_status: ExpiryStatus::Unknown,
+            barcode: None,
+            planned_usage: None,
+        }
+    }
+
+    fn read(
+        name: &str,
+        confidence: ReceiptConfidence,
+        merge: Option<StockItemResponse>,
+    ) -> ReceiptLine {
+        ReceiptLine {
+            label: name.to_uppercase(),
+            name: name.into(),
+            category: Some("en:milks".into()),
+            category_label: Some("Laits".into()),
+            confidence,
+            quantity: 6.0,
+            unit: "L".into(),
+            price_cents: 714,
+            mode: if merge.is_some() {
+                ReceptionMode::Merge
+            } else {
+                ReceptionMode::New
+            },
+            stock_item: merge,
+        }
+    }
+
+    fn analysis(lines: Vec<ReceiptLine>) -> ReceiptAnalysis {
+        ReceiptAnalysis {
+            receipt_id: Uuid::from_u128(1044),
+            store: Some("SUPER U".into()),
+            purchased_on: NaiveDate::from_ymd_opt(2026, 11, 28),
+            total_cents: Some(1500),
+            total_mismatch: Some(72),
+            unreadable_lines: 0,
+            lines,
+        }
+    }
+
+    fn line(name: &str) -> ReviewLine {
+        ReviewLine {
+            label: name.to_uppercase(),
+            confidence: ReceiptConfidence::Exact,
+            name: name.into(),
+            category: String::new(),
+            recognised: String::new(),
+            quantity: "1".into(),
+            unit: "L".into(),
+            expires_on: String::new(),
+            mode: Some(ReceptionMode::New),
+            merge_label: String::new(),
+            price: "2,50".into(),
+            budget_category: None,
+            included: true,
+        }
+    }
+
+    fn review(lines: Vec<ReviewLine>, to_budget: bool) -> Review {
+        Review {
+            store: String::new(),
+            purchased_on: None,
+            total_cents: None,
+            total_mismatch: None,
+            to_budget,
+            paid_by: None,
+            lines,
+        }
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    // -- prices ---------------------------------------------------------------
+
+    #[test]
+    fn a_price_is_written_in_euros_with_a_comma() {
+        assert_eq!(price_text(349), "3,49");
+        assert_eq!(price_text(5), "0,05");
+        assert_eq!(price_text(1200), "12,00");
+        assert_eq!(price_text(0), "0,00");
+    }
+
+    #[test]
+    fn a_price_reads_with_a_comma_or_a_point_and_empty_is_none() {
+        assert_eq!(parse_price("3,49"), Ok(Some(349)));
+        assert_eq!(parse_price(" 3.49 "), Ok(Some(349)));
+        assert_eq!(parse_price("2"), Ok(Some(200)));
+        assert_eq!(parse_price("0"), Ok(Some(0)));
+        assert_eq!(parse_price(""), Ok(None));
+        assert_eq!(parse_price("   "), Ok(None));
+    }
+
+    #[test]
+    fn a_negative_or_unreadable_price_is_refused_and_past_the_bound_too() {
+        assert_eq!(parse_price("-0,30"), Err(LineError::PriceInvalid));
+        assert_eq!(parse_price("trois"), Err(LineError::PriceInvalid));
+        assert_eq!(parse_price("NaN"), Err(LineError::PriceInvalid));
+        assert_eq!(parse_price("1e11"), Err(LineError::PriceTooLarge));
+    }
+
+    // -- the review of a ticket just read --------------------------------------
+
+    #[test]
+    fn a_ticket_read_gives_one_line_each_as_recognised() {
+        let a = analysis(vec![
+            read(
+                "Lait <demi>",
+                ReceiptConfidence::Exact,
+                Some(stock("Lait", 6.0, "L")),
+            ),
+            read("Beurre", ReceiptConfidence::Approximate, None),
+        ]);
+        let cat = Uuid::from_u128(3);
+        let me = Uuid::from_u128(9);
+        let r = from_analysis(
+            &a,
+            &BudgetChoices {
+                to_budget: true,
+                category: Some(cat),
+                paid_by: Some(me),
+            },
+        );
+        assert_eq!(r.store, "SUPER U");
+        assert_eq!(r.purchased_on, NaiveDate::from_ymd_opt(2026, 11, 28));
+        assert_eq!(r.total_cents, Some(1500));
+        assert_eq!(r.total_mismatch, Some(72));
+        assert!(r.to_budget);
+        assert_eq!(r.paid_by, Some(me));
+        assert_eq!(r.lines.len(), 2);
+        let first = &r.lines[0];
+        assert_eq!(first.label, "LAIT <DEMI>");
+        assert_eq!(first.name, "Lait <demi>");
+        // A place proposed, not Open Food Facts' category; that one kept
+        // as a hint, by its French name.
+        assert_eq!(first.category, "Frigo");
+        assert_eq!(first.recognised, "Laits");
+        assert_eq!(first.quantity, "6");
+        assert_eq!(first.unit, "L");
+        assert_eq!(first.expires_on, "");
+        assert_eq!(first.mode, Some(ReceptionMode::Merge));
+        assert_eq!(first.merge_label, "Ajouter au stock existant (6 L)");
+        assert_eq!(first.price, "7,14");
+        assert_eq!(first.budget_category, Some(cat));
+        assert!(first.included);
+        assert_eq!(r.lines[1].confidence, ReceiptConfidence::Approximate);
+        assert_eq!(r.lines[1].merge_label, "");
+        assert_eq!(r.lines[1].mode, Some(ReceptionMode::New));
+    }
+
+    #[test]
+    fn a_line_with_no_category_starts_empty() {
+        let mut l = read("BIO PTT DEJ", ReceiptConfidence::None, None);
+        l.category = None;
+        l.category_label = None;
+        let r = from_analysis(&analysis(vec![l]), &BudgetChoices::default());
+        assert_eq!(r.lines[0].category, "");
+        assert_eq!(r.lines[0].recognised, "");
+        assert_eq!(r.lines[0].budget_category, None);
+        assert!(!r.to_budget);
+    }
+
+    fn tagged(tag: Option<&str>) -> ReceiptLine {
+        let mut l = read("Article", ReceiptConfidence::Exact, None);
+        l.category = tag.map(str::to_string);
+        l.category_label = tag.map(|_| "Libellé Open Food Facts".to_string());
+        l
+    }
+
+    #[test]
+    fn the_place_proposed_is_the_one_of_the_stock_line_merged_into() {
+        let mut held = stock("Lait", 6.0, "L");
+        held.category = Some("Cellier".into());
+        let mut l = tagged(Some("en:semi-skimmed-milks"));
+        l.stock_item = Some(held.clone());
+        assert_eq!(default_place(&l), "Cellier");
+        // A stock line with no place leaves the proposal to the category.
+        held.category = Some("  ".into());
+        l.stock_item = Some(held);
+        assert_eq!(default_place(&l), "Frigo");
+    }
+
+    #[test]
+    fn a_frozen_food_goes_to_the_freezer() {
+        for tag in [
+            "en:frozen-chips",
+            "en:frozen-fish-fillets",
+            "en:frozen-pizzas",
+        ] {
+            assert_eq!(default_place(&tagged(Some(tag))), "Congélateur", "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_food_goes_to_the_fridge_by_its_last_word() {
+        for tag in [
+            "en:semi-skimmed-milks",
+            "en:plain-yogurts",
+            "en:fermented-creams",
+            "en:unsalted-butters",
+            "en:grated-emmentaler",
+            "en:comte",
+            "en:mozzarella",
+            "en:goat-cheeses",
+            "en:white-hams",
+            "en:smoked-lardons",
+            "en:ground-steaks",
+            "en:chicken-breasts",
+            "en:smoked-salmons",
+            "en:fishes",
+            "en:fatty-fishes",
+            "en:farmed-fishes",
+            "en:freshwater-fishes",
+            "en:free-range-chicken-eggs",
+        ] {
+            assert_eq!(default_place(&tagged(Some(tag))), "Frigo", "{tag}");
+        }
+    }
+
+    #[test]
+    fn anything_else_recognised_goes_to_the_cupboard() {
+        for tag in [
+            "en:peanut-butters",
+            "en:coconut-milks",
+            "en:milk-chocolates",
+            "en:basmati-rices",
+            "en:ground-coffees",
+            "en:orange-juices",
+            "en:wheat-flour-type-55-for-bread",
+        ] {
+            assert_eq!(default_place(&tagged(Some(tag))), "Placard", "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn an_article_not_recognised_has_no_place_proposed() {
+        assert_eq!(default_place(&tagged(None)), "");
+        assert_eq!(default_place(&tagged(Some(" "))), "");
+    }
+
+    // -- the numbered form ----------------------------------------------------
+
+    #[test]
+    fn the_numbered_fields_read_back_into_lines_in_order() {
+        let cat = Uuid::from_u128(3).to_string();
+        let me = Uuid::from_u128(9).to_string();
+        let r = parse_review(
+            &pairs(&[
+                ("store", "SUPER U"),
+                ("purchased_on", "2026-11-28"),
+                ("total_cents", "1500"),
+                ("total_mismatch", "72"),
+                ("to_budget", "1"),
+                ("paid_by", &me),
+                ("label.1", "BEURRE DS"),
+                ("confidence.1", "approximate"),
+                ("name.1", "Beurre"),
+                ("quantity.1", "1"),
+                ("unit.1", ""),
+                ("mode.1", "new"),
+                ("price.1", "2,35"),
+                ("budget_category.1", ""),
+                ("include.0", "1"),
+                ("label.0", "LAIT"),
+                ("confidence.0", "exact"),
+                ("name.0", "Lait"),
+                ("name.0", "doublon"),
+                ("category.0", "Frigo"),
+                ("recognised.0", "Laits"),
+                ("quantity.0", "6"),
+                ("unit.0", "L"),
+                ("expires_on.0", "2026-12-24"),
+                ("mode.0", "merge"),
+                ("merge_label.0", "Ajouter au stock existant (6 L)"),
+                ("price.0", "7,14"),
+                ("budget_category.0", &cat),
+            ]),
+            true,
+        );
+        assert_eq!(r.store, "SUPER U");
+        assert_eq!(r.purchased_on, NaiveDate::from_ymd_opt(2026, 11, 28));
+        assert_eq!(r.total_cents, Some(1500));
+        assert_eq!(r.total_mismatch, Some(72));
+        assert!(r.to_budget);
+        assert_eq!(r.paid_by, Some(Uuid::from_u128(9)));
+        assert_eq!(r.lines.len(), 2);
+        let l = &r.lines[0];
+        assert_eq!(l.name, "Lait", "the first occurrence is kept");
+        assert_eq!(l.label, "LAIT");
+        assert_eq!(l.confidence, ReceiptConfidence::Exact);
+        assert_eq!(l.category, "Frigo");
+        assert_eq!(l.recognised, "Laits");
+        assert_eq!(l.quantity, "6");
+        assert_eq!(l.expires_on, "2026-12-24");
+        assert_eq!(l.mode, Some(ReceptionMode::Merge));
+        assert_eq!(l.merge_label, "Ajouter au stock existant (6 L)");
+        assert_eq!(l.price, "7,14");
+        assert_eq!(l.budget_category, Some(Uuid::from_u128(3)));
+        assert!(l.included);
+        // No `include.1`: unticked, left out.
+        assert!(!r.lines[1].included);
+        assert_eq!(r.lines[1].confidence, ReceiptConfidence::Approximate);
+        assert_eq!(r.lines[1].budget_category, None);
+    }
+
+    #[test]
+    fn an_unknown_mode_or_confidence_is_read_safely() {
+        let r = parse_review(
+            &pairs(&[
+                ("name.0", "Lait"),
+                ("mode.0", "steal"),
+                ("confidence.0", "sure"),
+                ("paid_by", "not-a-uuid"),
+                ("purchased_on", "hier"),
+                ("total_cents", "beaucoup"),
+            ]),
+            true,
+        );
+        assert_eq!(r.lines[0].mode, None);
+        assert_eq!(r.lines[0].confidence, ReceiptConfidence::Exact);
+        assert_eq!(r.paid_by, None);
+        assert_eq!(r.purchased_on, None);
+        assert_eq!(r.total_cents, None);
+        assert!(!r.to_budget);
+    }
+
+    #[test]
+    fn the_line_added_by_hand_comes_last_when_it_has_a_name() {
+        let r = parse_review(
+            &pairs(&[
+                ("name.0", "Lait"),
+                ("include.0", "1"),
+                ("name.new", "  Pain  "),
+                ("quantity.new", "2"),
+                ("unit.new", "baguette"),
+                ("price.new", "1,90"),
+            ]),
+            true,
+        );
+        assert_eq!(r.lines.len(), 2);
+        let added = &r.lines[1];
+        assert_eq!(added.name, "  Pain  ");
+        assert_eq!(added.label, "");
+        assert_eq!(added.quantity, "2");
+        assert_eq!(added.unit, "baguette");
+        assert_eq!(added.price, "1,90");
+        assert_eq!(added.mode, Some(ReceptionMode::New));
+        assert_eq!(added.merge_label, "");
+        assert!(added.included);
+        // Without a name, nothing is added: its quantity defaults to 1.
+        let r = parse_review(
+            &pairs(&[("name.0", "Lait"), ("name.new", " "), ("quantity.new", "1")]),
+            true,
+        );
+        assert_eq!(r.lines.len(), 1);
+    }
+
+    #[test]
+    fn a_member_without_the_budget_imports_nothing_to_it() {
+        let me = Uuid::from_u128(9).to_string();
+        let r = parse_review(
+            &pairs(&[("to_budget", "1"), ("paid_by", &me), ("name.0", "Lait")]),
+            false,
+        );
+        assert!(!r.to_budget);
+        assert_eq!(r.paid_by, None);
+    }
+
+    // -- one line ---------------------------------------------------------------
+
+    #[test]
+    fn a_line_is_composed_trimmed_with_its_choices() {
+        let l = ReviewLine {
+            name: "  Lait  ".into(),
+            category: " Frigo ".into(),
+            quantity: "1,5".into(),
+            unit: " L ".into(),
+            expires_on: "2026-12-24".into(),
+            mode: Some(ReceptionMode::Merge),
+            budget_category: Some(Uuid::from_u128(3)),
+            ..line("Lait")
+        };
+        assert_eq!(
+            validate_line(&l, true),
+            Ok(ReceiptImportLine {
+                name: "Lait".into(),
+                category: Some("Frigo".into()),
+                quantity: 1.5,
+                unit: "L".into(),
+                mode: Some(ReceptionMode::Merge),
+                expires_on: NaiveDate::from_ymd_opt(2026, 12, 24),
+                price_cents: Some(250),
+                budget_category_id: Some(Uuid::from_u128(3)),
+                excluded: false,
+            })
+        );
+    }
+
+    #[test]
+    fn without_the_budget_neither_price_nor_category_is_read() {
+        let l = ReviewLine {
+            price: "pas un prix".into(),
+            budget_category: Some(Uuid::from_u128(3)),
+            category: "   ".into(),
+            ..line("Lait")
+        };
+        let sent = validate_line(&l, false).unwrap();
+        assert_eq!(sent.price_cents, None);
+        assert_eq!(sent.budget_category_id, None);
+        assert_eq!(sent.category, None);
+    }
+
+    #[test]
+    fn each_field_has_its_error_in_apps_api_order() {
+        let bad = |l: ReviewLine| validate_line(&l, true).unwrap_err();
+        assert_eq!(
+            bad(ReviewLine {
+                name: "  ".into(),
+                quantity: "0".into(),
+                ..line("x")
+            }),
+            LineError::NameRequired
+        );
+        for q in ["0", "-1", "", "deux"] {
+            assert_eq!(
+                bad(ReviewLine {
+                    quantity: q.into(),
+                    ..line("Lait")
+                }),
+                LineError::QuantityMustBePositive,
+                "{q}"
+            );
+        }
+        assert_eq!(
+            bad(ReviewLine {
+                quantity: "1000000001".into(),
+                ..line("Lait")
+            }),
+            LineError::QuantityTooLarge
+        );
+        assert!(validate_line(
+            &ReviewLine {
+                quantity: MAX_QUANTITY.to_string(),
+                ..line("Lait")
+            },
+            true
+        )
+        .is_ok());
+        assert_eq!(
+            bad(ReviewLine {
+                expires_on: "31/12/2026".into(),
+                ..line("Lait")
+            }),
+            LineError::InvalidDate
+        );
+        assert_eq!(
+            bad(ReviewLine {
+                price: "-1".into(),
+                ..line("Lait")
+            }),
+            LineError::PriceInvalid
+        );
+    }
+
+    #[test]
+    fn a_line_wrong_twice_gets_the_first_error_in_apps_api_order() {
+        let bad = |l: ReviewLine| validate_line(&l, true).unwrap_err();
+        // Name, quantity, date, price: each comes before the price.
+        assert_eq!(
+            bad(ReviewLine {
+                name: "  ".into(),
+                price: "-1".into(),
+                ..line("x")
+            }),
+            LineError::NameRequired
+        );
+        assert_eq!(
+            bad(ReviewLine {
+                quantity: "0".into(),
+                price: "-1".into(),
+                ..line("Lait")
+            }),
+            LineError::QuantityMustBePositive
+        );
+        assert_eq!(
+            bad(ReviewLine {
+                expires_on: "31/12/2026".into(),
+                price: "-1".into(),
+                ..line("Lait")
+            }),
+            LineError::InvalidDate
+        );
+        // The quantity before the date.
+        assert_eq!(
+            bad(ReviewLine {
+                quantity: "0".into(),
+                expires_on: "31/12/2026".into(),
+                ..line("Lait")
+            }),
+            LineError::QuantityMustBePositive
+        );
+    }
+
+    // -- the lot ----------------------------------------------------------------
+
+    #[test]
+    fn the_lot_takes_the_lines_ticked_only() {
+        let mut r = review(
+            vec![
+                line("Lait"),
+                ReviewLine {
+                    included: false,
+                    quantity: "0".into(),
+                    ..line("Sac")
+                },
+                line("Pain"),
+            ],
+            true,
+        );
+        r.paid_by = Some(Uuid::from_u128(9));
+        let lot = build_import(&r).unwrap();
+        assert!(lot.to_budget);
+        assert_eq!(lot.paid_by, Some(Uuid::from_u128(9)));
+        let names: Vec<&str> = lot.lines.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Lait", "Pain"]);
+    }
+
+    #[test]
+    fn without_the_budget_no_payer_is_sent() {
+        let mut r = review(vec![line("Lait")], false);
+        r.paid_by = Some(Uuid::from_u128(9));
+        let lot = build_import(&r).unwrap();
+        assert!(!lot.to_budget);
+        assert_eq!(lot.paid_by, None);
+    }
+
+    #[test]
+    fn the_lines_in_error_are_each_marked() {
+        let r = review(
+            vec![
+                line("Lait"),
+                ReviewLine {
+                    quantity: "0".into(),
+                    ..line("Oeufs")
+                },
+                ReviewLine {
+                    included: false,
+                    name: String::new(),
+                    ..line("Sac")
+                },
+                ReviewLine {
+                    name: " ".into(),
+                    ..line("x")
+                },
+            ],
+            false,
+        );
+        assert_eq!(
+            build_import(&r),
+            Err(LotError::Lines(vec![
+                None,
+                Some(LineError::QuantityMustBePositive),
+                None,
+                Some(LineError::NameRequired),
+            ]))
+        );
+    }
+
+    fn merging(name: &str, unit: &str) -> ReviewLine {
+        ReviewLine {
+            unit: unit.into(),
+            mode: Some(ReceptionMode::Merge),
+            ..line(name)
+        }
+    }
+
+    fn held<'a>(name: &'a str, unit: &'a str, expires_on: Option<NaiveDate>) -> StockCandidate<'a> {
+        StockCandidate {
+            id: Uuid::from_u128(77),
+            name,
+            unit,
+            expires_on,
+        }
+    }
+
+    #[test]
+    fn a_merge_that_finds_its_stock_line_is_no_error() {
+        let stock = [held("Lait", "L", None)];
+        // Compared trimmed and lowercased, as apps/api does.
+        let r = review(vec![merging(" lait ", "l"), line("Beurre")], false);
+        assert_eq!(unmergeable(&r, &stock, &[]), None);
+    }
+
+    #[test]
+    fn a_merge_whose_name_or_unit_changed_is_pointed_at_on_its_line() {
+        let stock = [held("Lait", "L", None)];
+        let r = review(
+            vec![
+                line("Beurre"),
+                merging("Lait d'avoine", "L"),
+                merging("Lait", "kg"),
+                ReviewLine {
+                    included: false,
+                    ..merging("Autre", "L")
+                },
+            ],
+            false,
+        );
+        assert_eq!(
+            unmergeable(&r, &stock, &[]),
+            Some(vec![
+                None,
+                Some(LineError::NoStockToMerge),
+                Some(LineError::NoStockToMerge),
+                None,
+            ])
+        );
+    }
+
+    #[test]
+    fn a_merge_dated_unlike_its_stock_line_finds_nothing() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 24);
+        let stock = [held("Lait", "L", day)];
+        let mut l = merging("Lait", "L");
+        l.expires_on = "2026-12-31".into();
+        let r = review(vec![l.clone()], false);
+        assert_eq!(
+            unmergeable(&r, &stock, &[]),
+            Some(vec![Some(LineError::NoStockToMerge)])
+        );
+        l.expires_on = "2026-12-24".into();
+        assert_eq!(unmergeable(&review(vec![l], false), &stock, &[]), None);
+    }
+
+    #[test]
+    fn a_merge_into_a_line_made_above_holds_only_while_that_one_is_ticked() {
+        let r = review(vec![line("Lait"), merging("Lait", "L")], false);
+        assert_eq!(unmergeable(&r, &[], &[]), None);
+        let mut r = r;
+        r.lines[0].included = false;
+        assert_eq!(
+            unmergeable(&r, &[], &[]),
+            Some(vec![None, Some(LineError::NoStockToMerge)])
+        );
+    }
+
+    #[test]
+    fn a_merge_is_weighed_in_the_unit_of_a_scanned_line_of_its_name() {
+        let scanned = [held("Farine", "kg", None)];
+        let r = review(vec![merging("Farine", "g")], false);
+        assert_eq!(unmergeable(&r, &scanned, &scanned), None);
+        // Not scanned: grams do not go into kilograms.
+        assert_eq!(
+            unmergeable(&r, &scanned, &[]),
+            Some(vec![Some(LineError::NoStockToMerge)])
+        );
+    }
+
+    #[test]
+    fn a_lot_with_every_line_left_out_is_nothing_to_import() {
+        let r = review(
+            vec![ReviewLine {
+                included: false,
+                ..line("Lait")
+            }],
+            true,
+        );
+        assert_eq!(build_import(&r), Err(LotError::NothingToImport));
+        assert_eq!(
+            build_import(&review(Vec::new(), true)),
+            Err(LotError::NothingToImport)
+        );
+    }
+
+    // -- the count ----------------------------------------------------------------
+
+    #[test]
+    fn the_count_reads_the_lines_ticked_their_mode_and_their_price() {
+        let r = review(
+            vec![
+                ReviewLine {
+                    mode: Some(ReceptionMode::Merge),
+                    ..line("Lait")
+                },
+                line("Pain"),
+                ReviewLine {
+                    price: "0".into(),
+                    ..line("Sac offert")
+                },
+                ReviewLine {
+                    price: String::new(),
+                    ..line("Sans prix")
+                },
+                ReviewLine {
+                    price: "abc".into(),
+                    ..line("Prix illisible")
+                },
+                ReviewLine {
+                    included: false,
+                    ..line("Exclu")
+                },
+            ],
+            true,
+        );
+        assert_eq!(
+            tally(&r),
+            Tally {
+                articles: 5,
+                merged: 1,
+                expenses: 2,
+                spent_cents: 500
+            }
+        );
+        let r = Review {
+            to_budget: false,
+            ..r
+        };
+        assert_eq!(
+            tally(&r),
+            Tally {
+                articles: 5,
+                merged: 1,
+                expenses: 0,
+                spent_cents: 0
+            }
+        );
+    }
+
+    #[test]
+    fn the_summary_says_what_goes_to_the_stock_then_the_budget() {
+        let t = Tally {
+            articles: 13,
+            merged: 10,
+            expenses: 13,
+            spent_cents: 5976,
+        };
+        assert_eq!(
+            summary_text(&t, true),
+            "13 articles au stock (10 ajoutés à une ligne existante, 3 nouvelles) · 13 dépenses, 59,76 €"
+        );
+        assert_eq!(
+            summary_text(&t, false),
+            "13 articles au stock (10 ajoutés à une ligne existante, 3 nouvelles)"
+        );
+        let one = Tally {
+            articles: 1,
+            merged: 0,
+            expenses: 1,
+            spent_cents: 189,
+        };
+        assert_eq!(
+            summary_text(&one, true),
+            "1 article au stock (0 ajouté à une ligne existante, 1 nouvelle) · 1 dépense, 1,89 €"
+        );
+        assert_eq!(summary_text(&Tally::default(), true), "Rien à importer.");
+    }
+
+    // -- the page -------------------------------------------------------------
+
+    fn fam() -> FamilyContext {
+        FamilyContext {
+            gid: Uuid::nil(),
+            name: "Foyer".to_string(),
+            role: "owner".to_string(),
+            edit_min_role: "admin".to_string(),
+            reaches_budget: true,
+            header: String::new(),
+        }
+    }
+
+    fn options() -> BudgetOptions {
+        use manage_our_home_shared::dto::budget::BudgetCategory;
+        let category: BudgetCategory = serde_json::from_value(serde_json::json!({
+            "id": Uuid::from_u128(3),
+            "group_id": Uuid::nil(),
+            "name": "Courses <bio>",
+            "color": "blue",
+            "monthly_cap": null,
+            "created_at": "2026-11-28T10:00:00Z",
+            "updated_at": "2026-11-28T10:00:00Z",
+        }))
+        .unwrap();
+        let member: GroupMember = serde_json::from_value(serde_json::json!({
+            "user_id": Uuid::from_u128(9),
+            "role": "owner",
+            "display_name": "Camille",
+            "email": "camille@example.test",
+        }))
+        .unwrap();
+        BudgetOptions {
+            categories: Some(vec![category]),
+            members: Some(vec![member]),
+        }
+    }
+
+    fn read_review() -> Review {
+        from_analysis(
+            &analysis(vec![
+                read(
+                    "Lait <demi>",
+                    ReceiptConfidence::Exact,
+                    Some(stock("Lait", 6.0, "L")),
+                ),
+                read("Beurre", ReceiptConfidence::Approximate, None),
+                read("BIO PTT DEJ", ReceiptConfidence::None, None),
+            ]),
+            &BudgetChoices {
+                to_budget: true,
+                category: Some(Uuid::from_u128(3)),
+                paid_by: Some(Uuid::from_u128(9)),
+            },
+        )
+    }
+
+    fn body(
+        review: &Review,
+        errors: &[Option<LineError>],
+        budget: Option<&BudgetOptions>,
+    ) -> String {
+        page_body(Uuid::from_u128(1044), review, errors, "", budget)
+    }
+
+    #[test]
+    fn the_review_is_one_form_a_line_each_closed_its_box_ticked() {
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(html.contains(&format!(
+            r#"<form method="post" action="/stocks/receipt/{}/import" data-receipt-review"#,
+            Uuid::from_u128(1044)
+        )));
+        assert!(html.contains("Ticket du 28/11/2026 · SUPER U"));
+        assert!(html.contains("3 lignes lues. Touchez une ligne pour la corriger"));
+        assert_eq!(html.matches(r#"<li class="list-row rl">"#).count(), 3);
+        assert_eq!(
+            html.matches("<details>").count(),
+            4,
+            "three lines and the one to add"
+        );
+        assert!(!html.contains("<details open>"));
+        assert!(html.contains(
+            r#"<input type="checkbox" name="include.0" value="1" checked/><span class="sr-only">Importer Lait &lt;demi&gt;</span>"#
+        ));
+        // Closed, the line says what it is; open, it is edited.
+        assert!(html.contains("<strong>Lait &lt;demi&gt;</strong>"));
+        assert!(html.contains(r#"<span class="muted">Frigo · 6 L</span>"#));
+        assert!(html.contains("Fusionne avec le stock existant"));
+        assert!(html.contains(r#"<span class="amt" data-budget-only>7,14 €</span>"#));
+        assert!(html.contains(
+            "Lu sur le ticket : <code>LAIT &lt;DEMI&gt;</code>, reconnu comme « Laits »</p>"
+        ));
+        assert!(html.contains(r#"<input type="hidden" name="recognised.0" value="Laits"/>"#));
+        assert!(html
+            .contains(r#"name="mode.0" value="merge" checked/> Ajouter au stock existant (6 L)"#));
+        assert!(html.contains(
+            r#"<input type="date" name="expires_on.1" value="" data-expiry-shortcuts/>"#
+        ));
+        assert!(html.contains(r#"name="price.0" value="7,14""#));
+        assert!(html.contains(&format!(
+            r#"<option value="{}" selected>Courses &lt;bio&gt;</option>"#,
+            Uuid::from_u128(3)
+        )));
+        assert!(html.contains(&format!(
+            r#"<option value="{}" selected>Camille</option>"#,
+            Uuid::from_u128(9)
+        )));
+        assert!(html.contains(r#"name="to_budget" value="1" data-review-budget checked"#));
+        assert!(html.contains(
+            "3 articles au stock (1 ajouté à une ligne existante, 2 nouvelles) · 3 dépenses, 21,42 €"
+        ));
+        assert!(html.contains(&Script::ReceiptImport.tag()));
+    }
+
+    #[test]
+    fn the_lists_are_written_once_and_every_id_once() {
+        let mut review = read_review();
+        let first = review.lines[0].clone();
+        review.lines = (0..50).map(|_| first.clone()).collect();
+        let html = body(&review, &[], Some(&options()));
+        assert_eq!(html.matches(r#"<datalist id="units">"#).count(), 1);
+        assert_eq!(html.matches(r#"<datalist id="places">"#).count(), 1);
+        let mut ids: Vec<&str> = html
+            .split(" id=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect();
+        let all = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all, "an id is written twice");
+        assert!(html.contains(r#"id="item-unit-49" name="unit.49""#));
+        assert!(html.contains(r#"aria-controls="places-list-49""#));
+    }
+
+    #[test]
+    fn a_doubtful_or_unknown_line_is_flagged_in_words() {
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(html.contains(r#"<span class="badge soon">"#));
+        assert!(html.contains("À vérifier</span>"));
+        assert!(html.contains("La catégorie est proposée avec un doute"));
+        assert!(html.contains(r#"<span class="badge late">"#));
+        assert!(html.contains("Non reconnu</span>"));
+        assert!(html.contains("Cet article n'a pas été reconnu"));
+        assert!(html.contains(r#"<input type="hidden" name="confidence.2" value="none"/>"#));
+    }
+
+    #[test]
+    fn a_line_in_error_comes_back_open_its_field_marked() {
+        let mut review = read_review();
+        review.lines[1].quantity = "0".into();
+        let html = page_body(
+            Uuid::nil(),
+            &review,
+            &[None, Some(LineError::QuantityMustBePositive), None],
+            &banner(422, "lines"),
+            Some(&options()),
+        );
+        assert_eq!(html.matches("<details open>").count(), 1);
+        assert!(html.contains(r#"<span class="badge late">À corriger</span>"#));
+        assert!(html.contains(
+            r#"name="quantity.1" value="0" aria-invalid="true" aria-describedby="error-1"/>"#
+        ));
+        assert!(html.contains(
+            r#"<p class="field-error" id="error-1">La quantité doit être supérieure à zéro.</p>"#
+        ));
+        assert!(html.contains("corrigez les lignes signalées"));
+    }
+
+    #[test]
+    fn a_merge_with_no_stock_line_marks_its_radios_and_points_at_its_message() {
+        let review = read_review();
+        let html = body(
+            &review,
+            &[Some(LineError::NoStockToMerge), None, None],
+            Some(&options()),
+        );
+        assert!(
+            html.contains(
+                r#"<div class="field" role="radiogroup" aria-label="Entrée en stock" aria-invalid="true" aria-describedby="error-0">"#
+            ),
+            "{html}"
+        );
+        assert!(html.contains(r#"<p class="field-error" id="error-0">Aucune ligne de stock"#));
+        // The other lines' radios stay unmarked.
+        assert_eq!(html.matches("aria-invalid").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn a_member_without_the_budget_sees_no_price_and_no_budget() {
+        let mut review = read_review();
+        review.to_budget = false;
+        let html = body(&review, &[], None);
+        assert!(!html.contains("to_budget"), "{html}");
+        assert!(!html.contains("Catégorie du budget"));
+        assert!(!html.contains("paid_by"));
+        assert!(!html.contains("price.new"));
+        assert!(!html.contains(r#"class="amt""#));
+        assert!(html.contains(r#"<input type="hidden" name="price.0" value="7,14"/>"#));
+        assert!(
+            html.contains("3 articles au stock (1 ajouté à une ligne existante, 2 nouvelles)</p>")
+        );
+    }
+
+    #[test]
+    fn a_total_that_differs_from_the_lines_is_told() {
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(html.contains(
+            "Le total lu sur le ticket (15,00 €) diffère de la somme des lignes (14,28 €)"
+        ));
+        let mut review = read_review();
+        review.total_mismatch = None;
+        assert!(!body(&review, &[], None).contains("Le total lu"));
+    }
+
+    #[test]
+    fn every_line_left_out_is_told_above_the_lines() {
+        const NONE: &str = r#"<p class="notice warning" role="status" data-review-none"#;
+        const TEXT: &str = "Toutes les lignes sont exclues : il n'y a rien à importer.</p>";
+        // Some line ticked: the notice waits, hidden, for the script.
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(html.contains(&format!("{NONE} hidden>{TEXT}")), "{html}");
+        // None: it shows, before the count of the lines read.
+        let mut review = read_review();
+        for l in &mut review.lines {
+            l.included = false;
+        }
+        let html = body(&review, &[], Some(&options()));
+        let notice = html.find(&format!("{NONE}>{TEXT}")).expect("shown");
+        assert!(notice < html.find("3 lignes lues").unwrap());
+        // « Importer » stays a button the form can send without a script.
+        assert!(html.contains(r#"<button type="submit" data-busy-label="Importer">"#));
+    }
+
+    #[test]
+    fn the_store_is_escaped_over_the_title_and_in_its_hidden_field() {
+        let mut review = read_review();
+        review.store = "SUPER <U> & \"fils\"".into();
+        let html = body(&review, &[], Some(&options()));
+        assert!(html.contains(
+            r#"<p class="eyebrow">Ticket du 28/11/2026 · SUPER &lt;U&gt; &amp; &quot;fils&quot;</p>"#
+        ));
+        assert!(html.contains(
+            r#"<input type="hidden" name="store" value="SUPER &lt;U&gt; &amp; &quot;fils&quot;"/>"#
+        ));
+        assert!(!html.contains("<U>"), "{html}");
+    }
+
+    #[test]
+    fn the_quantity_and_unit_are_escaped_in_the_line_summary() {
+        let mut review = read_review();
+        // A unit posted back, or read, with markup in it.
+        review.lines[0].quantity = "1".into();
+        review.lines[0].unit = "<b id=pwn>L</b>".into();
+        // A quantity that is no number, shown as typed.
+        review.lines[1].quantity = "<i id=q>x</i>".into();
+        review.lines[1].unit = "kg & co".into();
+        let html = body(&review, &[], Some(&options()));
+        assert!(!html.contains("<b id=pwn>"), "{html}");
+        assert!(!html.contains("<i id=q>"), "{html}");
+        assert!(
+            html.contains("1 &lt;b id=pwn&gt;L&lt;/b&gt;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("&lt;i id=q&gt;x&lt;/i&gt; kg &amp; co</span>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_page_round_trips_the_ticket_and_its_lines() {
+        let review = read_review();
+        let html = body(&review, &[], Some(&options()));
+        // Every field the page writes, read back as a browser posts it.
+        let mut pairs = Vec::new();
+        for input in html.split("<input ").skip(1) {
+            let input = input.split('>').next().unwrap();
+            let attr = |name: &str| {
+                input
+                    .split(&format!(" {name}=\""))
+                    .nth(1)
+                    .or_else(|| input.strip_prefix(&format!("{name}=\"")))
+                    .map(|v| v.split('"').next().unwrap().to_string())
+            };
+            let (Some(name), value) = (attr("name"), attr("value")) else {
+                continue;
+            };
+            let kind = attr("type").unwrap_or_default();
+            if (kind == "checkbox" || kind == "radio") && !input.contains(" checked") {
+                continue;
+            }
+            let value = value
+                .unwrap_or_default()
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&");
+            pairs.push((name, value));
+        }
+        for select in html.split("<select name=\"").skip(1) {
+            let name = select.split('"').next().unwrap().to_string();
+            let value = select
+                .split("\" selected>")
+                .next()
+                .and_then(|s| s.rsplit("value=\"").next())
+                .unwrap()
+                .to_string();
+            pairs.push((name, value));
+        }
+        let back = parse_review(&pairs, true);
+        assert_eq!(back, review);
+    }
+
+    #[test]
+    fn every_hook_the_script_reads_is_in_the_markup() {
+        let html = body(&read_review(), &[], Some(&options()));
+        let script = super::super::receipt::IMPORT_SCRIPT;
+        for hook in [
+            "data-receipt-review",
+            "data-review-summary",
+            "data-review-status",
+            "data-review-budget",
+            "data-review-none",
+            "data-importing",
+        ] {
+            assert!(html.contains(hook), "{hook} not in the page");
+            assert!(script.contains(hook), "{hook} not read by the script");
+        }
+        for field in [
+            r#"name="include.0""#,
+            r#"name="price.0""#,
+            r#"name="name.new""#,
+            r#"name="price.new""#,
+        ] {
+            assert!(html.contains(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn the_page_is_titled_and_framed_by_the_shell() {
+        let html = page(
+            &fam(),
+            Uuid::nil(),
+            &read_review(),
+            &[],
+            "",
+            Some(&options()),
+        );
+        assert!(html.contains("<title>Vérifier le ticket"), "{html}");
+        assert!(html.contains("<h1>Vérifier le ticket</h1>"));
+    }
+
+    // -- the route, against a simulated apps/api ---------------------------------
+
+    mod route {
+        use std::sync::{Arc, Mutex};
+
+        use axum::body::Body;
+        use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use manage_our_home_http_guard::{BodyReadLimits, UploadGate};
+        use tower::ServiceExt;
+        use uuid::Uuid;
+
+        use crate::state::AppState;
+
+        async fn me(headers: HeaderMap) -> axum::response::Response {
+            match headers.get(header::COOKIE) {
+                Some(_) => Json(serde_json::json!({
+                    "user_id": Uuid::from_u128(9),
+                    "email": "membre@example.test",
+                    "display_name": "Membre",
+                    "email_verified": true,
+                }))
+                .into_response(),
+                None => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        }
+
+        /// apps/api: the member owns one family; the import answers
+        /// `status` with `body`, and keeps what it was sent.
+        async fn web(
+            status: StatusCode,
+            body: serde_json::Value,
+        ) -> (Router, Arc<Mutex<Vec<serde_json::Value>>>) {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let kept = sent.clone();
+            let api = Router::new()
+                .route("/auth/me", get(me))
+                .route(
+                    "/groups",
+                    get(|| async {
+                        Json(serde_json::json!([{
+                            "group_id": Uuid::nil(),
+                            "name": "Foyer",
+                            "role": "owner",
+                        }]))
+                    }),
+                )
+                .route(
+                    "/groups/{gid}",
+                    get(|| async {
+                        Json(serde_json::json!({
+                            "id": Uuid::nil(),
+                            "name": "Foyer",
+                            "members": [{
+                                "user_id": Uuid::from_u128(9),
+                                "role": "owner",
+                                "display_name": "Membre",
+                                "email": "membre@example.test",
+                            }],
+                        }))
+                    }),
+                )
+                .route(
+                    "/groups/{gid}/budget-categories",
+                    get(|| async { Json(serde_json::json!({ "categories": [] })) }),
+                )
+                // One stock line, « Lait » in litres.
+                .route(
+                    "/groups/{gid}/stock-items",
+                    get(|| async {
+                        Json(serde_json::json!({ "items": [{
+                            "id": Uuid::from_u128(77), "group_id": Uuid::nil(),
+                            "created_by": Uuid::nil(), "name": "Lait", "category": "Frigo",
+                            "quantity": 6.0, "unit": "L", "reorder_threshold": null,
+                            "low_stock": false, "expires_on": null,
+                            "expiry_status": "unknown", "barcode": null,
+                        }] }))
+                    }),
+                )
+                .route(
+                    "/groups/{gid}/receipts/{rid}/import",
+                    post(move |Json(lot): Json<serde_json::Value>| async move {
+                        kept.lock().unwrap().push(lot);
+                        (status, Json(body))
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+            let router = crate::build_router(AppState {
+                http: reqwest::Client::new(),
+                api_internal_base_url: format!("http://{addr}"),
+                api_public_base_url: "/api".into(),
+                body_read_limits: BodyReadLimits::PRODUCTION,
+                upload_gate: UploadGate::new(8, 2),
+                shutdown: manage_our_home_http_guard::Shutdown::new(),
+            });
+            (router, sent)
+        }
+
+        fn request(form: &str) -> Request<Body> {
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/stocks/receipt/{}/import", Uuid::from_u128(1044)))
+                .header(header::COOKIE, "session=1")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form.to_string()))
+                .unwrap()
+        }
+
+        const FORM: &str = "store=SUPER+U&purchased_on=2026-11-28&to_budget=1\
+            &include.0=1&label.0=LAIT&confidence.0=exact&name.0=Lait&category.0=Frigo\
+            &quantity.0=6&unit.0=L&expires_on.0=&mode.0=new&merge_label.0=&price.0=7%2C14&budget_category.0=\
+            &label.1=SAC&confidence.1=exact&name.1=Sac&quantity.1=1&unit.1=&mode.1=new&price.1=0%2C10\
+            &name.new=Pain&quantity.new=1&unit.new=&price.new=1%2C90";
+
+        async fn answer(router: Router, form: &str) -> (StatusCode, Option<String>, String) {
+            let resp = router.oneshot(request(form)).await.unwrap();
+            let status = resp.status();
+            let location = resp
+                .headers()
+                .get(header::LOCATION)
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, location, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+
+        #[tokio::test]
+        async fn the_lines_ticked_are_sent_and_the_stocks_told_what_was_written() {
+            let line = |mode: &str, expense: bool| {
+                serde_json::json!({
+                    "index": 0,
+                    "mode": mode,
+                    "stock_item": {
+                        "id": Uuid::nil(), "group_id": Uuid::nil(), "created_by": Uuid::nil(),
+                        "name": "Lait", "category": null, "quantity": 6.0, "unit": "L",
+                        "reorder_threshold": null, "low_stock": false, "expires_on": null,
+                        "expiry_status": "unknown", "barcode": null,
+                    },
+                    "budget_entry": if expense { serde_json::json!({
+                        "id": Uuid::nil(), "group_id": Uuid::nil(), "created_by": Uuid::nil(),
+                        "name": "Lait", "amount": 7.14, "spent_at": "2026-11-28",
+                        "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:00:00Z",
+                    }) } else { serde_json::Value::Null },
+                })
+            };
+            let (router, sent) = web(
+                StatusCode::OK,
+                serde_json::json!({
+                    "receipt_id": Uuid::from_u128(1044),
+                    "kept": true,
+                    "lines": [line("merge", true), line("new", true)],
+                }),
+            )
+            .await;
+            let (status, location, _) = answer(router, FORM).await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+            assert_eq!(
+                location.as_deref(),
+                Some("/stocks?notice=receipt_imported&added=2&merged=1&expenses=2")
+            );
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            let lot = &sent[0];
+            assert_eq!(lot["to_budget"], true);
+            assert_eq!(lot["paid_by"], serde_json::Value::Null);
+            let names: Vec<&str> = lot["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["name"].as_str().unwrap())
+                .collect();
+            // The unticked « Sac » stays out; the line added by hand is in.
+            assert_eq!(names, ["Lait", "Pain"]);
+            assert_eq!(lot["lines"][0]["price_cents"], 714);
+            assert_eq!(lot["lines"][0]["category"], "Frigo");
+            assert_eq!(lot["lines"][1]["price_cents"], 190);
+        }
+
+        #[tokio::test]
+        async fn a_merge_left_without_its_stock_line_is_pointed_at_and_nothing_sent() {
+            let (router, sent) = web(StatusCode::OK, serde_json::json!({})).await;
+            // Renamed, the line no longer matches « Lait » in the stock.
+            let form = FORM
+                .replace("name.0=Lait", "name.0=Lait+d%27avoine")
+                .replace("mode.0=new", "mode.0=merge");
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains("corrigez les lignes signalées"), "{html}");
+            assert_eq!(html.matches("<details open>").count(), 1);
+            assert!(html.contains(
+                r#"<p class="field-error" id="error-0">Aucune ligne de stock de ce nom et de cette unité"#
+            ));
+            assert!(sent.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_merge_that_finds_its_stock_line_is_sent() {
+            let (router, sent) = web(
+                StatusCode::OK,
+                serde_json::json!({ "receipt_id": Uuid::from_u128(1044), "kept": true, "lines": [] }),
+            )
+            .await;
+            let form = FORM.replace("mode.0=new", "mode.0=merge");
+            let (status, _, _) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+            assert_eq!(sent.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn every_line_left_out_is_told_once_and_nothing_sent() {
+            let (router, sent) = web(StatusCode::OK, serde_json::json!({})).await;
+            let form = FORM
+                .replace("&include.0=1", "")
+                .replace("&name.new=Pain", "&name.new=");
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                html.matches("Toutes les lignes sont exclues").count(),
+                1,
+                "{html}"
+            );
+            assert!(html.contains(r#"data-review-none>Toutes les lignes sont exclues"#));
+            assert!(sent.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_line_in_error_is_shown_again_and_nothing_sent() {
+            let (router, sent) = web(StatusCode::OK, serde_json::json!({})).await;
+            let form = FORM.replace("quantity.0=6", "quantity.0=0");
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains("corrigez les lignes signalées"), "{html}");
+            assert!(html.contains("<details open>"));
+            assert!(html.contains(r#"name="quantity.0" value="0" aria-invalid="true""#));
+            // What was typed comes back: the line added by hand, a line now.
+            assert!(html.contains(r#"name="name.2" value="Pain""#), "{html}");
+            assert!(html.contains("Ticket du 28/11/2026 · SUPER U"));
+            assert!(sent.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_refusal_of_apps_api_keeps_the_corrections() {
+            let (router, _) = web(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": "forbidden" }),
+            )
+            .await;
+            let (status, _, html) = answer(router, FORM).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains("Vous n'avez pas accès au budget"), "{html}");
+            assert!(html.contains(r#"name="price.0" value="7,14""#));
+            assert!(html.contains(r#"name="to_budget" value="1" data-review-budget checked"#));
+        }
+    }
+
+    // -- after the import ----------------------------------------------------------
+
+    fn imported(mode: ReceptionMode, expense: bool) -> ImportedReceiptLine {
+        use manage_our_home_shared::dto::budget::BudgetEntryResponse;
+        ImportedReceiptLine {
+            index: 0,
+            mode,
+            stock_item: stock("Lait", 1.0, "L"),
+            budget_entry: expense.then(|| BudgetEntryResponse {
+                id: Uuid::nil(),
+                group_id: Uuid::nil(),
+                created_by: Uuid::nil(),
+                grocery_items: Vec::new(),
+                category_id: None,
+                paid_by: None,
+                name: "Lait".into(),
+                amount: 1.0,
+                spent_at: NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_stocks_are_told_what_the_import_wrote() {
+        let response = ReceiptImportResponse {
+            receipt_id: Uuid::nil(),
+            kept: true,
+            lines: vec![
+                imported(ReceptionMode::Merge, true),
+                imported(ReceptionMode::New, true),
+                imported(ReceptionMode::New, false),
+            ],
+        };
+        assert_eq!(
+            import_target(&response),
+            "/stocks?notice=receipt_imported&added=3&merged=1&expenses=2"
+        );
+        let response = ReceiptImportResponse {
+            kept: false,
+            ..response
+        };
+        assert_eq!(
+            import_target(&response),
+            "/stocks?notice=receipt_imported&added=3&merged=1"
+        );
+    }
+
+    #[test]
+    fn each_refusal_has_its_banner() {
+        assert!(banner(403, "forbidden").contains("Vous n'avez pas accès au budget"));
+        assert!(banner(409, "receipt_already_imported").contains("Ce ticket a déjà été importé."));
+        assert!(banner(409, "receipt_already_imported").contains(r#"<a href="/stocks">"#));
+        assert!(banner(409, "no_stock_to_merge").contains("Nouvelle ligne de stock"));
+        assert!(banner(400, "paid_by_not_a_member").contains("payeur"));
+        assert!(banner(400, "too_many_lines").contains("trop de lignes"));
+        assert!(banner(422, "lines").contains("corrigez les lignes signalées"));
+        assert!(banner(422, "lines_required").contains("il n'y a rien à importer"));
+        assert!(banner(400, "lines_required").contains("il n'y a rien à importer"));
+        assert!(banner(503, "unavailable").contains("Vos corrections sont conservées"));
+        assert!(banner(500, "").contains("Vos corrections sont conservées"));
+        for (status, code) in [(403, "forbidden"), (404, "not_found"), (503, "unavailable")] {
+            let b = banner(status, code);
+            assert!(
+                b.starts_with(r#"<p class="notice error" role="alert">"#),
+                "{b}"
+            );
+        }
+    }
+}

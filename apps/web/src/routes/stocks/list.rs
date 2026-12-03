@@ -47,6 +47,13 @@ pub struct ListQuery {
     lieu: Option<String>,
     q: Option<String>,
     notice: Option<String>,
+    /// After a ticket's import (`notice=receipt_imported`, #1044): the
+    /// articles written, those added to a stock line, the expenses made.
+    /// Read as text: a count that does not read is left out, the page
+    /// still shows.
+    added: Option<String>,
+    merged: Option<String>,
+    expenses: Option<String>,
 }
 
 /// What the list shows: the two backend parameters, and the place and the
@@ -214,6 +221,37 @@ fn notice_text(code: &str) -> Option<&'static str> {
     }
 }
 
+/// The notice after a ticket's import (#1044): what entered the stock and,
+/// when the ticket went to the budget, the expenses it made. Without the
+/// counts, it says the ticket was imported.
+pub(crate) fn receipt_notice(
+    added: Option<usize>,
+    merged: Option<usize>,
+    expenses: Option<usize>,
+) -> String {
+    let (Some(added), Some(merged)) = (added, merged) else {
+        return "Ticket importé.".to_string();
+    };
+    if merged > added {
+        return "Ticket importé.".to_string();
+    }
+    let s = |n: usize| if n > 1 { "s" } else { "" };
+    let fresh = added - merged;
+    let stock = format!(
+        "{added} article{p} ajouté{p} au stock ({merged} à une ligne existante, {fresh} nouvelle{f})",
+        p = s(added),
+        f = s(fresh),
+    );
+    match expenses {
+        Some(0) => format!("Ticket importé : {stock} et aucune dépense créée au budget."),
+        Some(n) => format!(
+            "Ticket importé : {stock} et {n} dépense{p} créée{p} au budget.",
+            p = s(n)
+        ),
+        None => format!("Ticket importé : {stock}."),
+    }
+}
+
 /// One article's card.
 fn card(item: &StockItemResponse, today: NaiveDate, back: &str) -> String {
     let place = item
@@ -299,7 +337,15 @@ pub async fn get(
         Err(_) => return service_unavailable_page().into_response(),
     };
 
-    let notice = query.notice.as_deref().and_then(notice_text);
+    let count = |v: &Option<String>| v.as_deref().and_then(|v| v.trim().parse::<usize>().ok());
+    let notice = match query.notice.as_deref() {
+        Some("receipt_imported") => Some(receipt_notice(
+            count(&query.added),
+            count(&query.merged),
+            count(&query.expenses),
+        )),
+        other => other.and_then(notice_text).map(str::to_string),
+    };
     // A stepper or a deletion changed the stock (#560): the planned recipes
     // it left incomplete are told, with the way to « Prévues ».
     let incomplete = if after_stock_change(query.notice.as_deref()) {
@@ -314,7 +360,7 @@ pub async fn get(
         &format!(
             "{}{}",
             kitchen_segment("/stocks"),
-            body(&view, &items, today_paris(), notice, &incomplete)
+            body(&view, &items, today_paris(), notice.as_deref(), &incomplete)
         ),
     ))
     .into_response()
@@ -442,6 +488,32 @@ fn body(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_import_of_a_ticket_says_what_it_wrote() {
+        assert_eq!(
+            super::receipt_notice(Some(13), Some(10), Some(13)),
+            "Ticket importé : 13 articles ajoutés au stock (10 à une ligne existante, 3 nouvelles) et 13 dépenses créées au budget."
+        );
+        assert_eq!(
+            super::receipt_notice(Some(13), Some(10), None),
+            "Ticket importé : 13 articles ajoutés au stock (10 à une ligne existante, 3 nouvelles)."
+        );
+        assert_eq!(
+            super::receipt_notice(Some(1), Some(0), Some(1)),
+            "Ticket importé : 1 article ajouté au stock (0 à une ligne existante, 1 nouvelle) et 1 dépense créée au budget."
+        );
+        assert_eq!(
+            super::receipt_notice(Some(2), Some(2), Some(0)),
+            "Ticket importé : 2 articles ajoutés au stock (2 à une ligne existante, 0 nouvelle) et aucune dépense créée au budget."
+        );
+        // Counts that do not hold together, or none: the bare fact.
+        assert_eq!(super::receipt_notice(None, None, None), "Ticket importé.");
+        assert_eq!(
+            super::receipt_notice(Some(1), Some(3), None),
+            "Ticket importé."
+        );
+    }
+
     use super::*;
     use manage_our_home_shared::validation::stocks::ExpiryStatus;
     use uuid::Uuid;

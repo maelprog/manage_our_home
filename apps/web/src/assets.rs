@@ -202,7 +202,9 @@ async fn serve_stylesheet() -> Response {
 /// - `AvatarCrop`: the photo section of `/account`, right after it (#860);
 ///   the photo is framed on the device before it is sent.
 /// - `ReceiptImport`: the till receipt form of `/stocks/receipt`, right
-///   after it (#1043): the file checked and previewed on the device.
+///   after it (#1043): the file checked and previewed on the device; and
+///   after the review of the lines read (#1044), which it counts again as
+///   they change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
     Enhance,
