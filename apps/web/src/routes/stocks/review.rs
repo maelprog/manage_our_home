@@ -304,7 +304,8 @@ pub(crate) fn validate_line(
     if name.is_empty() {
         return Err(LineError::NameRequired);
     }
-    // Not a number is refused as too large, as apps/api does.
+    // A text that does not read as a number is not above zero; `NaN` and
+    // infinity read, and are refused as too large, as apps/api does.
     let quantity = match line.quantity.trim().replace(',', ".").parse::<f64>() {
         Ok(q) if q > 0.0 && q.is_finite() && q <= MAX_QUANTITY => q,
         Ok(q) if q > 0.0 || q.is_nan() => return Err(LineError::QuantityTooLarge),
