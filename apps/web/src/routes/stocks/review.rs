@@ -1572,6 +1572,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_line_wrong_twice_gets_the_first_error_in_apps_api_order() {
+        let bad = |l: ReviewLine| validate_line(&l, true).unwrap_err();
+        // Name, quantity, date, price: each comes before the price.
+        assert_eq!(
+            bad(ReviewLine {
+                name: "  ".into(),
+                price: "-1".into(),
+                ..line("x")
+            }),
+            LineError::NameRequired
+        );
+        assert_eq!(
+            bad(ReviewLine {
+                quantity: "0".into(),
+                price: "-1".into(),
+                ..line("Lait")
+            }),
+            LineError::QuantityMustBePositive
+        );
+        assert_eq!(
+            bad(ReviewLine {
+                expires_on: "31/12/2026".into(),
+                price: "-1".into(),
+                ..line("Lait")
+            }),
+            LineError::InvalidDate
+        );
+        // The quantity before the date.
+        assert_eq!(
+            bad(ReviewLine {
+                quantity: "0".into(),
+                expires_on: "31/12/2026".into(),
+                ..line("Lait")
+            }),
+            LineError::QuantityMustBePositive
+        );
+    }
+
     // -- the lot ----------------------------------------------------------------
 
     #[test]
