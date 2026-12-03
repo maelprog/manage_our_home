@@ -601,6 +601,16 @@ jobs:
           # only has the superuser role, which qualifies — the point of the
           # variable here is that the value is stated, not inferred.
           MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # The readers of a till receipt (#1039), as in the `test` job: the
+      # scenarios of e2e/tests/stocks-receipt.spec.ts send a ticket through
+      # apps/api, which answers `ocr_unavailable` without them (#1043).
+      - name: Install Tesseract and poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra poppler-utils
+          tesseract --version
+          pdftoppm -v
       - name: Start apps/api (checks the schema on boot)
         run: ./target/debug/manage_our_home &
         env:

@@ -201,6 +201,8 @@ async fn serve_stylesheet() -> Response {
 ///   it loads the vendored reader (`Vendored`) itself, when it needs it.
 /// - `AvatarCrop`: the photo section of `/account`, right after it (#860);
 ///   the photo is framed on the device before it is sent.
+/// - `ReceiptImport`: the till receipt form of `/stocks/receipt`, right
+///   after it (#1043): the file checked and previewed on the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
     Enhance,
@@ -212,10 +214,11 @@ pub enum Script {
     LiveScan,
     AvatarCrop,
     CookWatch,
+    ReceiptImport,
 }
 
 impl Script {
-    pub const ALL: [Script; 9] = [
+    pub const ALL: [Script; 10] = [
         Script::Enhance,
         Script::ResetPassword,
         Script::MessagerieLive,
@@ -225,6 +228,7 @@ impl Script {
         Script::LiveScan,
         Script::AvatarCrop,
         Script::CookWatch,
+        Script::ReceiptImport,
     ];
 
     fn stem(self) -> &'static str {
@@ -238,6 +242,7 @@ impl Script {
             Script::LiveScan => "live-scan",
             Script::AvatarCrop => "avatar-crop",
             Script::CookWatch => "cook-watch",
+            Script::ReceiptImport => "receipt-import",
         }
     }
 
@@ -253,6 +258,7 @@ impl Script {
             Script::LiveScan => crate::routes::stocks::new::LIVE_SCAN_SCRIPT,
             Script::AvatarCrop => crate::routes::account::avatar::CROP_SCRIPT,
             Script::CookWatch => crate::routes::recipes::cook::WATCH_SCRIPT,
+            Script::ReceiptImport => crate::routes::stocks::receipt::IMPORT_SCRIPT,
         }
     }
 

@@ -547,12 +547,14 @@ dialog:modal { margin: auto; }
    a phone, four on a PC. A picture shows its thumbnail, cropped to the
    square; anything else its icon in --accent, its kind and its name, on
    --hover. Each tile is a link to the file, which enhance.js turns into
-   the opening of its viewer. */
+   the opening of its viewer. The receipt import (#1043) previews the
+   picture chosen in the same tile, drawn in a canvas: the CSP takes no
+   blob: nor data: image. */
 .gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2x); padding: 0; margin: var(--s4) 0; list-style: none; }
 @media (min-width: 861px) { .gallery { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .thumb { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s1); aspect-ratio: 1; padding: var(--s2x); overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--hover); color: var(--fg); font-size: var(--t-xs); text-align: center; text-decoration: none; }
-.thumb:has(img) { padding: 0; }
-.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb:has(img, canvas) { padding: 0; }
+.thumb img, .thumb canvas { width: 100%; height: 100%; object-fit: cover; }
 .thumb .icon { width: var(--s8); height: var(--s8); color: var(--accent); }
 .thumb .kind { color: var(--muted); font-weight: 600; }
 .thumb span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

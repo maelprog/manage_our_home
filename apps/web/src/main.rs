@@ -369,6 +369,16 @@ fn build_router(state: AppState) -> Router {
                 routes::stocks::photo::MAX_PHOTO_BODY_BYTES,
             )),
         )
+        .route(
+            "/stocks/receipt",
+            // A till receipt is read whole before it is sent on, up to the
+            // attachments' cap (#1043): the upload page's limit.
+            get(routes::stocks::receipt::get)
+                .post(routes::stocks::receipt::post)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    manage_our_home_http_guard::MAX_UPLOAD_BODY_BYTES,
+                )),
+        )
         .route("/stocks/{id}", get(routes::stocks::detail::get))
         .route(
             "/stocks/{id}/edit",

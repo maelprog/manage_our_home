@@ -1,0 +1,185 @@
+// « Importer un ticket » (#1043, `assets::Script::ReceiptImport`), chargé
+// juste après le formulaire de /stocks/receipt (`stocks::receipt::form_page`).
+// Sans JavaScript, le formulaire multipart part tel quel et le serveur dit
+// ce qui ne va pas. Ici, en plus :
+//
+// - le fichier est vérifié sur l'appareil avant l'envoi (type, taille), avec
+//   les messages que le formulaire porte (`data-message-type`,
+//   `data-message-size`) : un fichier refusé ne part pas ;
+// - un seul fichier part : en choisir un vide l'autre champ ;
+// - une image est montrée en vignette, dessinée dans un `<canvas>` (la CSP
+//   n'admet ni `blob:` ni `data:` en image) ; un PDF garde l'icône ;
+// - la catégorie et le payeur par défaut n'apparaissent qu'une fois
+//   « Importer aussi dans le budget » cochée ;
+// - à l'envoi, la ligne d'état dit que la lecture est en cours et les champs
+//   attendent (enhance.js met le bouton en attente).
+(function () {
+  "use strict";
+
+  var form = document.querySelector("form[data-receipt]");
+  if (!form) return;
+
+  var TYPES = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+  var EXTENSIONS = /\.(pdf|png|jpe?g|webp)$/i;
+  var MAX = Number(form.getAttribute("data-max-bytes"));
+  var inputs = form.querySelectorAll('input[type="file"]');
+  var error = document.querySelector("[data-receipt-error]");
+  // La vignette, la ligne du fichier et « Retirer le fichier » : enfants
+  // directs de `.scan`, montrés et cachés ensemble.
+  var preview = form.querySelectorAll("[data-receipt-preview]");
+  var thumb = form.querySelector("[data-receipt-preview] .thumb");
+  var kind = thumb.querySelector(".kind");
+  var icon = thumb.querySelector(".icon");
+  var line = form.querySelector("[data-receipt-file]");
+  var status = form.querySelector("[data-receipt-status]");
+  var box = form.querySelector("[data-receipt-budget]");
+  var options = form.querySelector("[data-receipt-budget-options]");
+
+  function say(message) {
+    error.textContent = message;
+    error.hidden = !message;
+  }
+
+  // 1,4 Mo ; 320 Ko.
+  function size(bytes) {
+    if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + " Ko";
+    return (bytes / (1024 * 1024)).toFixed(1).replace(".", ",") + " Mo";
+  }
+
+  function label(file) {
+    var type = file.type || "";
+    if (type === "application/pdf" || /\.pdf$/i.test(file.name)) return "PDF";
+    if (type === "image/png" || /\.png$/i.test(file.name)) return "PNG";
+    if (type === "image/webp" || /\.webp$/i.test(file.name)) return "WebP";
+    return "JPEG";
+  }
+
+  function reveal(on) {
+    Array.prototype.forEach.call(preview, function (el) {
+      el.hidden = !on;
+    });
+  }
+
+  function clearPreview() {
+    shown += 1;
+    reveal(false);
+    clearCanvas();
+    icon.style.display = "";
+    kind.hidden = false;
+    kind.textContent = "";
+    line.textContent = "";
+  }
+
+  // Le fichier montré : une image encore en décodage quand un autre est
+  // choisi, ou l'aperçu retiré, n'est pas dessinée.
+  var shown = 0;
+
+  function draw(file) {
+    if (typeof window.createImageBitmap !== "function") return;
+    var mine = shown;
+    window
+      .createImageBitmap(file)
+      .then(function (bitmap) {
+        if (mine !== shown || line.hidden) return;
+        var side = 240;
+        var k = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * k));
+        canvas.height = Math.max(1, Math.round(bitmap.height * k));
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        canvas.setAttribute("role", "img");
+        canvas.setAttribute("aria-label", "Aperçu du ticket");
+        if (bitmap.close) bitmap.close();
+        clearCanvas();
+        icon.style.display = "none";
+        kind.hidden = true;
+        thumb.insertBefore(canvas, thumb.firstChild);
+      })
+      .catch(function () {});
+  }
+
+  function clearCanvas() {
+    var canvas = thumb.querySelector("canvas");
+    if (canvas) thumb.removeChild(canvas);
+  }
+
+  function show(file) {
+    clearPreview();
+    var what = label(file);
+    kind.textContent = what;
+    // Un seul enfant : `.status` est un flex à espacement, le nom et sa
+    // suite y seraient écartés.
+    var text = document.createElement("span");
+    var name = document.createElement("strong");
+    name.textContent = file.name || "ticket";
+    text.appendChild(name);
+    text.appendChild(document.createTextNode(" · " + what + " · " + size(file.size)));
+    line.appendChild(text);
+    reveal(true);
+    if (what !== "PDF") draw(file);
+  }
+
+  Array.prototype.forEach.call(inputs, function (input) {
+    input.addEventListener("change", function () {
+      var file = input.files && input.files[0];
+      if (!file) {
+        clearPreview();
+        return;
+      }
+      var known = TYPES.indexOf(file.type) >= 0 || (!file.type && EXTENSIONS.test(file.name));
+      var message = "";
+      if (!known) message = form.getAttribute("data-message-type");
+      else if (MAX && file.size > MAX)
+        message = form
+          .getAttribute("data-message-size")
+          .replace("{size}", String(Math.ceil(file.size / (1024 * 1024))));
+      if (message) {
+        input.value = "";
+        clearPreview();
+        say(message);
+        return;
+      }
+      say("");
+      Array.prototype.forEach.call(inputs, function (other) {
+        if (other !== input) other.value = "";
+      });
+      show(file);
+    });
+  });
+
+  form.querySelector("[data-receipt-clear]").addEventListener("click", function () {
+    Array.prototype.forEach.call(inputs, function (input) {
+      input.value = "";
+    });
+    clearPreview();
+    inputs[0].focus();
+  });
+
+  function budget() {
+    if (box && options) options.hidden = !box.checked;
+  }
+  if (box) box.addEventListener("change", budget);
+  budget();
+
+  // À l'envoi : la ligne d'état parle, les champs attendent un tour plus
+  // tard (désactivés tout de suite, ils ne partiraient pas).
+  form.addEventListener("submit", function () {
+    if (form.hasAttribute("data-busy")) return;
+    status.classList.remove("sr-only");
+    status.textContent = form.getAttribute("data-reading");
+    setTimeout(function () {
+      Array.prototype.forEach.call(form.querySelectorAll("input"), function (input) {
+        input.disabled = true;
+      });
+    }, 0);
+  });
+
+  // Revenue par le bouton précédent, la page se remet en état.
+  window.addEventListener("pageshow", function () {
+    status.textContent = "";
+    status.classList.add("sr-only");
+    Array.prototype.forEach.call(form.querySelectorAll("input"), function (input) {
+      input.disabled = false;
+    });
+  });
+})();
