@@ -243,6 +243,8 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
     // Closed, the line says what it is; a click opens it in place.
     const lait = reviewLine(page, "Lait demi ecreme");
     await expect(lait.locator("summary")).toContainText("1,15 €");
+    // A place proposed, not Open Food Facts' category, kept as a hint.
+    await expect(lait.locator("summary")).toContainText("Frigo · 1 L");
     const name = lait.getByRole("textbox", { name: "Nom" });
     await expect(name).toBeHidden();
     await lait.locator("summary").click();
@@ -256,6 +258,19 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
     await page.getByRole("checkbox", { name: "Importer Pain de mie complet" }).focus();
     await page.keyboard.press("Tab");
     await expect(reviewLine(page, "Pain de mie complet").locator("summary")).toBeFocused();
+
+    // Every line left out: told, and « Importer » waits.
+    const boxes = page.locator('input[name^="include."]');
+    const none = page.getByText("Toutes les lignes sont exclues : il n'y a rien à importer.");
+    const importer = page.getByRole("button", { name: "Importer" });
+    await expect(none).toBeHidden();
+    for (const box of await boxes.all()) await box.uncheck();
+    await expect(none).toBeVisible();
+    await expect(importer).toBeDisabled();
+    await expect(summary).toHaveText("Rien à importer.");
+    for (const box of await boxes.all()) await box.check();
+    await expect(none).toBeHidden();
+    await expect(importer).toBeEnabled();
 
     // Left out: struck through, counted out.
     await page.getByRole("checkbox", { name: "Importer Cafe moulu" }).uncheck();
