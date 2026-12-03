@@ -27,6 +27,7 @@ pub mod edit;
 pub mod list;
 pub mod new;
 pub mod photo;
+pub mod receipt;
 
 use axum::http::HeaderMap;
 use axum::response::Html;
@@ -35,6 +36,7 @@ use leptos::prelude::*;
 use manage_our_home_shared::dto::auth::MeResponse;
 use manage_our_home_shared::dto::groups::GroupSummary;
 use manage_our_home_shared::dto::stocks::PlannedUsage;
+use manage_our_home_shared::validation::budget::can_access_budget;
 use manage_our_home_shared::validation::groups::{role_meets, Feature};
 use manage_our_home_shared::validation::stocks::{format_quantity, ExpiryStatus};
 use uuid::Uuid;
@@ -56,6 +58,9 @@ pub(crate) struct FamilyContext {
     /// The family's `stocks_edit` threshold (#866): from which role a member
     /// edits or deletes what another member added (`can_modify`).
     pub edit_min_role: String,
+    /// Whether the member reaches the family's budget (#865): the receipt
+    /// import offers « Importer aussi dans le budget » only then (#1043).
+    pub reaches_budget: bool,
     pub header: String,
 }
 
@@ -73,6 +78,7 @@ pub(crate) async fn family_context(
         name: g.name.clone(),
         role: g.role.clone(),
         edit_min_role: g.min_role(Feature::StocksEdit).to_string(),
+        reaches_budget: can_access_budget(&g.role, g.min_role(Feature::Budget)),
         header,
     })
 }

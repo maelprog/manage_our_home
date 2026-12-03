@@ -423,11 +423,12 @@ fn body(
     };
 
     format!(
-        r#"<div class="page-header"><h1>Stocks</h1><span class="actions"><a class="btn secondary pc" href="/stocks/new">{scan}Scanner un code-barres</a><a class="btn" href="/stocks/new">{plus}Ajouter un produit</a></span></div>
+        r#"<div class="page-header"><h1>Stocks</h1><span class="actions"><a class="btn secondary pc" href="/stocks/new">{scan}Scanner un code-barres</a><a class="btn secondary" href="/stocks/receipt">{receipt}Importer un ticket</a><a class="btn" href="/stocks/new">{plus}Ajouter un produit</a></span></div>
 {notice}{incomplete}<form method="get" action="/stocks" role="search" class="search"><label><span class="sr-only">Chercher un produit</span>{search_icon}<input type="search" name="q" value="{q}" placeholder="Chercher un produit…"/></label>{kept}</form>
 <nav class="filters" aria-label="Filtres">{filters}</nav>
 {empty}<ul class="stock">{cards}</ul>"#,
         scan = icon(Icon::Scan),
+        receipt = icon(Icon::Document),
         plus = icon(Icon::Plus),
         search_icon = icon(Icon::Search),
         notice = notice

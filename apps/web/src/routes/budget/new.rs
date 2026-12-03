@@ -201,12 +201,23 @@ pub(crate) async fn fetch_choices(
 /// « Catégorie » in pills: « Sans catégorie », then each category with its
 /// swatch. `selected` is `None` for « Sans catégorie ».
 fn category_picks(categories: Option<&[BudgetCategory]>, selected: Option<Uuid>) -> String {
+    titled_category_picks(categories, selected, "Catégorie")
+}
+
+/// `category_picks` under another `legend`: the receipt import's default
+/// category (#1043).
+pub(crate) fn titled_category_picks(
+    categories: Option<&[BudgetCategory]>,
+    selected: Option<Uuid>,
+    legend: &str,
+) -> String {
     let Some(categories) = categories else {
-        return r#"<fieldset class="card">
-<legend>Catégorie</legend>
+        return format!(
+            r#"<fieldset class="card">
+<legend>{legend}</legend>
 <p class="muted">Les catégories n'ont pas pu être chargées.</p>
 </fieldset>"#
-            .to_string();
+        );
     };
     let checked = |on: bool| if on { " checked" } else { "" };
     let mut picks = format!(
@@ -229,7 +240,7 @@ fn category_picks(categories: Option<&[BudgetCategory]>, selected: Option<Uuid>)
     };
     format!(
         r#"<fieldset class="card picks">
-<legend>Catégorie</legend>
+<legend>{legend}</legend>
 <input type="hidden" name="{CATEGORIES_PRESENT_FIELD}" value="1"/>
 {picks}{hint}
 </fieldset>"#
@@ -239,7 +250,7 @@ fn category_picks(categories: Option<&[BudgetCategory]>, selected: Option<Uuid>)
 /// « Payé par » in pills (#638): « Personne », then each member with their
 /// initial, as the agenda's « Assigné à » draws them. `selected` is `None`
 /// for « Personne ».
-fn payer_picks(members: Option<&[GroupMember]>, selected: Option<Uuid>) -> String {
+pub(crate) fn payer_picks(members: Option<&[GroupMember]>, selected: Option<Uuid>) -> String {
     let Some(members) = members else {
         return r#"<fieldset class="card">
 <legend>Payé par</legend>
