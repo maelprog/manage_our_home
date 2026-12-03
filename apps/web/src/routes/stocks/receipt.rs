@@ -341,11 +341,9 @@ fn form_page(
 <p class="or" aria-hidden="true">ou</p>
 <label>Photographier le ticket <input type="file" name="photo" accept="image/*" capture="environment" aria-describedby="receipt-hint"/></label>
 <p class="muted" id="receipt-hint">PDF, PNG, JPEG ou WebP, {cap} Mo au plus. Le ticket est lu sur le serveur, sans service extérieur.</p>
-<div data-receipt-preview hidden>
-<ul class="gallery" aria-label="Fichier choisi"><li><span class="thumb">{document}<span class="kind"></span></span></li></ul>
-<p class="status" role="status" data-receipt-file></p>
-<button type="button" class="secondary sm" data-receipt-clear>Retirer le fichier</button>
-</div>
+<ul class="gallery" aria-label="Fichier choisi" data-receipt-preview hidden><li><span class="thumb">{document}<span class="kind"></span></span></li></ul>
+<p class="status" role="status" data-receipt-file data-receipt-preview hidden></p>
+<button type="button" class="secondary sm" data-receipt-clear data-receipt-preview hidden>Retirer le fichier</button>
 </div>
 {budget}
 <p class="status sr-only" role="status" aria-live="polite" data-busy-status data-receipt-status></p>
@@ -937,6 +935,19 @@ mod tests {
             r#"<p class="notice error" role="alert" data-receipt-error>Le ticket n'a pas pu être lu"#
         ));
         assert!(html.contains(r#"<a href="/stocks/new">Ajouter les produits à la main</a>"#));
+    }
+
+    #[test]
+    fn the_chosen_file_is_shown_in_the_scan_itself_its_button_full_width() {
+        // Children of `.scan`, a flex column: « Retirer le fichier » takes
+        // its whole width, as in the mock-up. Wrapped, it would shrink.
+        let html = form_page(&fam(false), &BudgetChoices::default(), None, None);
+        assert!(!html.contains("<div data-receipt-preview"), "{html}");
+        assert!(html.contains(
+            r#"<button type="button" class="secondary sm" data-receipt-clear data-receipt-preview hidden>Retirer le fichier</button>
+</div>"#
+        ));
+        assert_eq!(html.matches("data-receipt-preview hidden").count(), 3);
     }
 
     #[test]

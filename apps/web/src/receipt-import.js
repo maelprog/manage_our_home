@@ -24,11 +24,13 @@
   var MAX = Number(form.getAttribute("data-max-bytes"));
   var inputs = form.querySelectorAll('input[type="file"]');
   var error = document.querySelector("[data-receipt-error]");
-  var preview = form.querySelector("[data-receipt-preview]");
-  var thumb = preview.querySelector(".thumb");
+  // La vignette, la ligne du fichier et « Retirer le fichier » : enfants
+  // directs de `.scan`, montrés et cachés ensemble.
+  var preview = form.querySelectorAll("[data-receipt-preview]");
+  var thumb = form.querySelector("[data-receipt-preview] .thumb");
   var kind = thumb.querySelector(".kind");
   var icon = thumb.querySelector(".icon");
-  var line = preview.querySelector("[data-receipt-file]");
+  var line = form.querySelector("[data-receipt-file]");
   var status = form.querySelector("[data-receipt-status]");
   var box = form.querySelector("[data-receipt-budget]");
   var options = form.querySelector("[data-receipt-budget-options]");
@@ -52,9 +54,15 @@
     return "JPEG";
   }
 
+  function reveal(on) {
+    Array.prototype.forEach.call(preview, function (el) {
+      el.hidden = !on;
+    });
+  }
+
   function clearPreview() {
     shown += 1;
-    preview.hidden = true;
+    reveal(false);
     clearCanvas();
     icon.style.display = "";
     kind.hidden = false;
@@ -72,7 +80,7 @@
     window
       .createImageBitmap(file)
       .then(function (bitmap) {
-        if (mine !== shown || preview.hidden) return;
+        if (mine !== shown || line.hidden) return;
         var side = 240;
         var k = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
         var canvas = document.createElement("canvas");
@@ -103,7 +111,7 @@
     name.textContent = file.name || "ticket";
     line.appendChild(name);
     line.appendChild(document.createTextNode(" · " + what + " · " + size(file.size)));
-    preview.hidden = false;
+    reveal(true);
     if (what !== "PDF") draw(file);
   }
 
@@ -135,7 +143,7 @@
     });
   });
 
-  preview.querySelector("[data-receipt-clear]").addEventListener("click", function () {
+  form.querySelector("[data-receipt-clear]").addEventListener("click", function () {
     Array.prototype.forEach.call(inputs, function (input) {
       input.value = "";
     });

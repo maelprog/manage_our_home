@@ -84,9 +84,18 @@ test.describe("Stocks — importer un ticket (#1043)", () => {
     await expect(page.locator("[data-receipt-file]")).toContainText("ticket.png · PNG");
     await expect(page.locator(".thumb canvas")).toHaveCount(1);
 
+    // « Retirer le fichier » spans the scan's frame, as in the mock-up.
+    const clear = page.getByRole("button", { name: "Retirer le fichier" });
+    const [clearBox, lineBox] = await Promise.all([
+      clear.boundingBox(),
+      page.locator("[data-receipt-file]").boundingBox(),
+    ]);
+    expect(Math.round(clearBox!.width)).toBe(Math.round(lineBox!.width));
+
     // « Retirer le fichier » empties the field.
-    await page.getByRole("button", { name: "Retirer le fichier" }).click();
+    await clear.click();
     await expect(page.getByRole("list", { name: "Fichier choisi" })).toBeHidden();
+    await expect(clear).toBeHidden();
     await expect(page.getByLabel("Choisir un fichier")).toHaveValue("");
 
     await page.getByLabel("Photographier le ticket").setInputFiles({
