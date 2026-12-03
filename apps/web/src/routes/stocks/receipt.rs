@@ -691,6 +691,9 @@ mod tests {
         assert_eq!(sniff(b"GIF89a\x01\0\x01\0"), None);
         assert_eq!(sniff(b"\0\0\0\x18ftypheic"), None);
         assert_eq!(sniff(b"RIFF\x24\0\0\0WAVEfmt "), None);
+        // The `WEBP` mark without the `RIFF` container before it.
+        assert_eq!(sniff(b"RIFX\x24\0\0\0WEBPVP8 "), None);
+        assert_eq!(sniff(b"\0\0\0\0\x24\0\0\0WEBPVP8 "), None);
         assert_eq!(sniff(b"\x89PNG\r\n"), None);
         assert_eq!(sniff(b"%PD"), None);
     }
