@@ -1,6 +1,9 @@
 # Registre des traitements — Manage Our Home
 
 Registre tenu au titre de l'article 30 du RGPD. Dernière mise à jour :
+2026-12-03 (ticket de caisse montré comme justificatif de ses dépenses
+aux membres qui voient le budget, et supprimé, fichier compris, avec la
+dernière dépense qui le désigne, ligne 6a, #1045) ;
 2026-11-24 (notifications de l'application Android poussées par Firebase
 Cloud Messaging : Google destinataire du jeton d'enregistrement de
 l'appareil, du type du message et des identifiants opaques des entrées du

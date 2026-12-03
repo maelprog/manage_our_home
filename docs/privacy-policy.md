@@ -1,6 +1,6 @@
 # Politique de confidentialité — Manage Our Home
 
-Dernière mise à jour : 2026-11-24.
+Dernière mise à jour : 2026-12-03.
 
 ## Qui est responsable de vos données ?
 

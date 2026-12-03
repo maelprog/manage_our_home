@@ -177,8 +177,9 @@ impl ReceiptForRetention {
     /// A receipt never validated goes once strictly older than
     /// `cutoffs.pending_receipt`; one imported goes once its import is
     /// strictly older than `cutoffs.unspent_receipt` and no expense names
-    /// it any more — imported without a priced line, or its expenses
-    /// deleted since. One an expense still names is its proof, and stays.
+    /// it — imported without a priced line. One an expense names is its
+    /// proof, and stays; deleting its last expense deletes it on the spot
+    /// (`budget::entries::delete_budget_entry`, #1045).
     pub fn is_purgeable(&self, cutoffs: &RetentionCutoffs) -> bool {
         match self.imported_at {
             None => self.created_at < cutoffs.pending_receipt,
