@@ -6,8 +6,8 @@ import { fetchVerificationToken } from "../lib/db";
 // chosen as a file or taken as a photo, read by apps/api (#1040) with the
 // readers its image carries (Tesseract, poppler: the CI job installs them
 // on the runner). The tickets are apps/api's own fixtures, a made-up store
-// and five articles. The review of the lines read and their import are
-// #1044's: here, reaching the lines read is the end of the road.
+// and five articles. Issue #1044 — the lines read, reviewed one by one,
+// then imported into the stock and, on request, the budget.
 
 function uniqueEmail(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.test`;
@@ -53,10 +53,30 @@ async function createGroup(page: Page, name: string): Promise<void> {
 async function expectLinesRead(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Vérifier le ticket" })).toBeVisible(READ);
   await expect(page.getByText("Ticket du 28/11/2026 · SUPERMARCHE DU CENTRE")).toBeVisible();
-  await expect(page.getByText("5 lignes lues.")).toBeVisible();
+  await expect(page.getByText("5 lignes lues.", { exact: false })).toBeVisible();
   await expect(page.locator("ul.list > li")).toHaveCount(5);
   await expect(page.locator("ul.list > li").first()).toContainText("Lait demi ecreme");
 }
+
+/** Reads `fixture` from /stocks/receipt, the budget's box ticked or not,
+ *  up to the review. */
+async function readTicket(page: Page, file: string, toBudget: boolean): Promise<void> {
+  await page.goto("/stocks/receipt");
+  const box = page.getByLabel("Importer aussi dans le budget");
+  if (toBudget) await box.check();
+  const mimeType = file.endsWith(".pdf") ? "application/pdf" : "image/png";
+  await page.getByLabel("Choisir un fichier").setInputFiles({
+    name: file,
+    mimeType,
+    buffer: fixture(file),
+  });
+  await page.getByRole("button", { name: "Lire le ticket" }).click();
+  await expectLinesRead(page);
+}
+
+/** The line of the review named `name`. */
+const reviewLine = (page: Page, name: string) =>
+  page.locator("li.rl").filter({ has: page.locator("summary", { hasText: name }) });
 
 test.describe("Stocks — importer un ticket (#1043)", () => {
   test("from the stocks list, a picture chosen, previewed and read", async ({ page }) => {
@@ -113,7 +133,6 @@ test.describe("Stocks — importer un ticket (#1043)", () => {
     await expect(page.locator("[data-receipt-status]")).toHaveAttribute("aria-live", "polite");
     await page.getByRole("button", { name: "Lire le ticket" }).click();
     await expectLinesRead(page);
-    await expect(page.getByText("rien n'a été ajouté au stock ni au budget.")).toBeVisible();
   });
 
   test("a file of another type is refused on the page, before and after sending", async ({
@@ -204,7 +223,103 @@ test.describe("Stocks — importer un ticket (#1043)", () => {
     });
     await noJs.getByRole("button", { name: "Lire le ticket" }).click();
     await expectLinesRead(noJs);
-    await expect(noJs.getByText("rien n'a été ajouté au stock.")).toBeVisible();
+    await context.close();
+  });
+});
+
+test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
+  test("a line corrected by a click, another left out, imported with the budget", async ({
+    page,
+  }) => {
+    await registerAndLogin(page, "e2e-review-budget");
+    await createGroup(page, "Foyer Revue");
+    await readTicket(page, "receipt.png", true);
+
+    const summary = page.locator("[data-review-summary]");
+    await expect(summary).toHaveText(
+      "5 articles au stock (0 ajouté à une ligne existante, 5 nouvelles) · 5 dépenses, 10,86 €",
+    );
+
+    // Closed, the line says what it is; a click opens it in place.
+    const lait = reviewLine(page, "Lait demi ecreme");
+    await expect(lait.locator("summary")).toContainText("1,15 €");
+    const name = lait.getByRole("textbox", { name: "Nom" });
+    await expect(name).toBeHidden();
+    await lait.locator("summary").click();
+    await expect(name).toBeVisible();
+    await expect(lait.getByText("Lu sur le ticket : LAIT DEMI ECREME 1L")).toBeVisible();
+    await name.fill("Lait demi-écrémé");
+    await lait.getByRole("spinbutton", { name: "Quantité" }).fill("2");
+    await lait.getByRole("textbox", { name: "Prix (€)" }).fill("2,30");
+
+    // From one line to the next by the keyboard: its box, then its summary.
+    await page.getByRole("checkbox", { name: "Importer Pain de mie complet" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(reviewLine(page, "Pain de mie complet").locator("summary")).toBeFocused();
+
+    // Left out: struck through, counted out.
+    await page.getByRole("checkbox", { name: "Importer Cafe moulu" }).uncheck();
+    await expect(summary).toHaveText(
+      "4 articles au stock (0 ajouté à une ligne existante, 4 nouvelles) · 4 dépenses, 8,52 €",
+    );
+
+    await page.getByRole("button", { name: "Importer" }).click();
+    await expect(page).toHaveURL(
+      /\/stocks\?notice=receipt_imported&added=4&merged=0&expenses=4$/,
+    );
+    await expect(page.locator(".notice.success")).toHaveText(
+      "Ticket importé : 4 articles ajoutés au stock (0 à une ligne existante, 4 nouvelles) et 4 dépenses créées au budget.",
+    );
+    const stock = page.locator("ul.stock");
+    await expect(stock.locator("li", { hasText: "Lait demi-écrémé" })).toContainText("2 L");
+    await expect(stock).toContainText("Pain de mie complet");
+    await expect(stock).not.toContainText("Cafe moulu");
+
+    // One expense per line imported, dated the ticket's day.
+    await page.goto("/budget?month=2026-11");
+    const expenses = page.locator("main");
+    await expect(expenses).toContainText("Lait demi-écrémé");
+    await expect(expenses).toContainText("2,30 €");
+    await expect(expenses).toContainText("Pain de mie complet");
+    await expect(expenses).toContainText("Pommes golden");
+    await expect(expenses).not.toContainText("Cafe moulu");
+  });
+
+  test("without JavaScript, a line in error comes back open, then the stock alone is imported", async ({
+    page,
+    browser,
+  }) => {
+    await registerAndLogin(page, "e2e-review-stock");
+    await createGroup(page, "Foyer Revue Stock");
+    const context = await browser.newContext({
+      javaScriptEnabled: false,
+      storageState: await page.context().storageState(),
+    });
+    const noJs = await context.newPage();
+    await readTicket(noJs, "receipt-text.pdf", false);
+
+    // Opened by its summary, without a script: a <details>.
+    const pommes = reviewLine(noJs, "Pommes golden");
+    await pommes.locator("summary").click();
+    await pommes.getByRole("spinbutton", { name: "Quantité" }).fill("0");
+    await noJs.getByRole("button", { name: "Importer" }).click();
+
+    await expect(noJs.getByRole("alert")).toContainText("corrigez les lignes signalées");
+    const again = reviewLine(noJs, "Pommes golden");
+    await expect(again.locator("summary")).toContainText("À corriger");
+    await expect(again.getByText("La quantité doit être supérieure à zéro.")).toBeVisible();
+    await again.getByRole("spinbutton", { name: "Quantité" }).fill("1");
+    await noJs.getByRole("button", { name: "Importer" }).click();
+
+    await expect(noJs).toHaveURL(/\/stocks\?notice=receipt_imported&added=5&merged=0$/);
+    await expect(noJs.locator(".notice.success")).toHaveText(
+      "Ticket importé : 5 articles ajoutés au stock (0 à une ligne existante, 5 nouvelles).",
+    );
+    await expect(noJs.locator("ul.stock li", { hasText: "Pommes golden" })).toContainText("1 kg");
+
+    // Nothing went to the budget.
+    await noJs.goto("/budget?month=2026-11");
+    await expect(noJs.getByText("Pain de mie complet")).toHaveCount(0);
     await context.close();
   });
 });
