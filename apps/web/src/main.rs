@@ -379,6 +379,11 @@ fn build_router(state: AppState) -> Router {
                     manage_our_home_http_guard::MAX_UPLOAD_BODY_BYTES,
                 )),
         )
+        // The review of a ticket read, imported (#1044).
+        .route(
+            "/stocks/receipt/{receipt_id}/import",
+            post(routes::stocks::review::import),
+        )
         .route("/stocks/{id}", get(routes::stocks::detail::get))
         .route(
             "/stocks/{id}/edit",

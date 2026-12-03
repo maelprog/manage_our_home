@@ -3,8 +3,7 @@
 //! (`capture="environment"`), sent on to apps/api, which reads it
 //! (`POST /groups/:id/receipts`, #1040) and proposes its articles as stock
 //! lines. Nothing is written to the stock or the budget here: the lines
-//! read are shown for review (`read_page`), the import is the next screen's
-//! (#1044).
+//! read are shown for review (`review::page`, #1044), which imports them.
 //!
 //! A plain multipart form: it works without JavaScript. Where
 //! `Script::ReceiptImport` runs, the file is checked on the device before
@@ -28,8 +27,6 @@ use manage_our_home_shared::dto::budget::{BudgetCategory, BudgetCategoryList};
 use manage_our_home_shared::dto::groups::GroupMember;
 use manage_our_home_shared::dto::receipts::ReceiptAnalysis;
 use manage_our_home_shared::validation::agenda::MAX_ATTACHMENT_SIZE_BYTES;
-use manage_our_home_shared::validation::budget::format_euros;
-use manage_our_home_shared::validation::stocks::format_quantity;
 use uuid::Uuid;
 
 use crate::app::{html_escape, shell_with_header, Width};
@@ -40,7 +37,8 @@ use crate::routes::budget::new::{payer_picks, titled_category_picks};
 use crate::routes::groups::members::fetch_group_detail;
 use crate::state::{api_request_auth, AppState};
 
-use super::{family_context, fmt_date, stocks_cookie, FamilyContext};
+use super::review::{from_analysis, page};
+use super::{family_context, stocks_cookie, FamilyContext};
 
 /// What a receipt file is, by its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,7 +211,7 @@ pub(crate) fn offers_manual_entry(error: ReadError) -> bool {
 }
 
 /// « Importer aussi dans le budget » and its defaults, carried to the
-/// review of the lines (#1044).
+/// review of the lines (`review::from_analysis`, #1044).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct BudgetChoices {
     pub to_budget: bool,
@@ -243,13 +241,18 @@ pub(crate) fn budget_choices(
     }
 }
 
-/// What the budget's pills offer, each `None` when it could not be loaded.
-struct BudgetOptions {
-    categories: Option<Vec<BudgetCategory>>,
-    members: Option<Vec<GroupMember>>,
+/// What the budget's pills offer, each `None` when it could not be loaded;
+/// the review's lists too (#1044).
+pub(crate) struct BudgetOptions {
+    pub categories: Option<Vec<BudgetCategory>>,
+    pub members: Option<Vec<GroupMember>>,
 }
 
-async fn budget_options(state: &AppState, gid: Uuid, cookie: Option<&str>) -> BudgetOptions {
+pub(crate) async fn budget_options(
+    state: &AppState,
+    gid: Uuid,
+    cookie: Option<&str>,
+) -> BudgetOptions {
     let categories = match api_request_auth(
         state,
         reqwest::Method::GET,
@@ -363,55 +366,6 @@ fn form_page(
     shell_with_header(Width::Form, "Importer un ticket", &fam.header, &body)
 }
 
-/// The lines read, for review. The correction of each line and the import
-/// are the next screen's (#1044): until then the lines are listed as read,
-/// and nothing is written.
-fn read_page(fam: &FamilyContext, analysis: &ReceiptAnalysis, choices: &BudgetChoices) -> String {
-    let mut eyebrow = Vec::new();
-    if let Some(date) = analysis.purchased_on {
-        eyebrow.push(format!("Ticket du {}", fmt_date(date)));
-    }
-    if let Some(store) = analysis.store.as_deref().filter(|s| !s.trim().is_empty()) {
-        eyebrow.push(html_escape(store.trim()));
-    }
-    let eyebrow = if eyebrow.is_empty() {
-        "Ticket lu".to_string()
-    } else {
-        eyebrow.join(" · ")
-    };
-    let count = analysis.lines.len();
-    let lines: String = analysis
-        .lines
-        .iter()
-        .map(|l| {
-            format!(
-                r#"<li class="list-row"><span class="what"><strong>{name}</strong><span class="muted">{quantity}</span></span><span>{price}</span></li>"#,
-                name = html_escape(&l.name),
-                quantity = html_escape(&format_quantity(l.quantity, &l.unit)),
-                price = format_euros(l.price_cents as f64 / 100.0),
-            )
-        })
-        .collect();
-    let body = format!(
-        r#"<section class="card sheet">
-<div class="page-header"><hgroup><p class="eyebrow">{eyebrow}</p><h1>Vérifier le ticket</h1></hgroup>{close}</div>
-<p class="muted">{count} {noun} lue{s}.</p>
-<ul class="list">{lines}</ul>
-<p class="notice">La correction de ces lignes et leur import ne sont pas encore disponibles : rien n'a été ajouté au stock{budget}.</p>
-<p><a class="btn secondary" href="/stocks">Retour aux stocks</a></p>
-</section>"#,
-        close = icon_link("btn secondary", "/stocks", "Fermer", Icon::Close),
-        noun = if count > 1 { "lignes" } else { "ligne" },
-        s = if count > 1 { "s" } else { "" },
-        budget = if choices.to_budget {
-            " ni au budget"
-        } else {
-            ""
-        },
-    );
-    shell_with_header(Width::Form, "Vérifier le ticket", &fam.header, &body)
-}
-
 /// `GET /stocks/receipt`: the empty screen. The default payer is the
 /// member, as for a new expense.
 pub async fn get(
@@ -517,8 +471,8 @@ async fn read_form(multipart: &mut Multipart) -> Result<Posted, ()> {
 }
 
 /// `POST /stocks/receipt`: the file checked, then sent on to apps/api,
-/// which reads it. Read, its lines are shown (`read_page`); refused, the
-/// screen comes back with why, the budget's choices kept.
+/// which reads it. Read, its lines are shown for review (`review::page`);
+/// refused, the screen comes back with why, the budget's choices kept.
 pub async fn post(
     CurrentUser(me): CurrentUser,
     State(state): State<AppState>,
@@ -596,7 +550,23 @@ pub async fn post(
     drop(upload_permit);
     match outcome {
         Ok(analysis) if analysis.lines.is_empty() => refused(choices, ReadError::NoArticle).await,
-        Ok(analysis) => Html(read_page(&fam, &analysis, &choices)).into_response(),
+        Ok(analysis) => {
+            let options = if fam.reaches_budget {
+                Some(budget_options(&state, fam.gid, cookie.as_deref()).await)
+            } else {
+                None
+            };
+            let review = from_analysis(&analysis, &choices);
+            Html(page(
+                &fam,
+                analysis.receipt_id,
+                &review,
+                &[],
+                "",
+                options.as_ref(),
+            ))
+            .into_response()
+        }
         Err(error) => refused(choices, error).await,
     }
 }
@@ -957,59 +927,6 @@ mod tests {
             html.contains(r#"<p class="notice error" role="alert" data-receipt-error hidden></p>"#)
         );
         assert!(!html.contains("Ajouter les produits à la main"));
-    }
-
-    fn analysis(store: Option<&str>, lines: usize) -> ReceiptAnalysis {
-        use manage_our_home_shared::dto::receipts::{ReceiptConfidence, ReceiptLine};
-        use manage_our_home_shared::validation::stocks::ReceptionMode;
-        ReceiptAnalysis {
-            receipt_id: Uuid::nil(),
-            store: store.map(str::to_string),
-            purchased_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 28),
-            total_cents: None,
-            total_mismatch: None,
-            unreadable_lines: 0,
-            lines: (0..lines)
-                .map(|_| ReceiptLine {
-                    label: "CAFE <MOULU> 250G".to_string(),
-                    name: "Cafe <moulu>".to_string(),
-                    category: None,
-                    category_label: None,
-                    confidence: ReceiptConfidence::None,
-                    quantity: 250.0,
-                    unit: "g".to_string(),
-                    price_cents: 349,
-                    mode: ReceptionMode::New,
-                    stock_item: None,
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn the_lines_read_are_listed_escaped_and_nothing_is_said_written() {
-        let html = read_page(
-            &fam(true),
-            &analysis(Some("SUPER <U>"), 2),
-            &BudgetChoices::default(),
-        );
-        assert!(html.contains("Ticket du 28/11/2026 · SUPER &lt;U&gt;"));
-        assert!(html.contains("2 lignes lues."));
-        assert!(html.contains("<strong>Cafe &lt;moulu&gt;</strong>"));
-        assert!(html.contains("250 g"));
-        assert!(html.contains("3,49 €"));
-        assert!(html.contains("rien n'a été ajouté au stock."));
-        let html = read_page(
-            &fam(true),
-            &analysis(None, 1),
-            &BudgetChoices {
-                to_budget: true,
-                ..BudgetChoices::default()
-            },
-        );
-        assert!(html.contains(r#"<p class="eyebrow">Ticket du 28/11/2026</p>"#));
-        assert!(html.contains("1 ligne lue."));
-        assert!(html.contains("rien n'a été ajouté au stock ni au budget."));
     }
 
     // -- the route, a file over the cap without JavaScript ------------------

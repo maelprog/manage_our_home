@@ -243,11 +243,11 @@ pub(crate) fn datalist(id: &str, values: &[&str]) -> String {
 /// and the ▾ button that opens them all as a list. The button and the
 /// (empty) list are `hidden`: `enhance.js` shows the one and fills the
 /// other from the datalist, so without JavaScript the field is what it was.
-struct Combo {
+pub(crate) struct Combo {
     name: &'static str,
     label: &'static str,
     placeholder: &'static str,
-    list: &'static str,
+    pub(crate) list: &'static str,
     values: &'static [&'static str],
     button: &'static str,
     listbox: &'static str,
@@ -255,7 +255,7 @@ struct Combo {
     two: bool,
 }
 
-const UNIT_COMBO: Combo = Combo {
+pub(crate) const UNIT_COMBO: Combo = Combo {
     name: "unit",
     label: "Unité",
     placeholder: "unité si vide (ex. kg, L)",
@@ -266,7 +266,7 @@ const UNIT_COMBO: Combo = Combo {
     two: true,
 };
 
-const PLACE_COMBO: Combo = Combo {
+pub(crate) const PLACE_COMBO: Combo = Combo {
     name: "category",
     label: "Catégorie",
     placeholder: "Optionnel (ex. Frigo, Placard)",
@@ -278,6 +278,21 @@ const PLACE_COMBO: Combo = Combo {
 };
 
 fn combo_field(c: &Combo, value: &str) -> String {
+    let control = combo_control(c, value, None);
+    // The field and its datalist in one `.field`: the one combo of its kind
+    // on the page.
+    format!(
+        "{}\n{}</div>",
+        control.strip_suffix("</div>").unwrap_or(&control),
+        datalist(c.list, c.values)
+    )
+}
+
+/// The field and its ▾, without the datalist it suggests from. `index`
+/// numbers the field of one line among several (`unit.3`, its ids
+/// `item-unit-3` and `units-list-3`), where the page then writes the
+/// datalist once (`datalist`) for all its lines (#1044).
+pub(crate) fn combo_control(c: &Combo, value: &str, index: Option<usize>) -> String {
     let Combo {
         name,
         label,
@@ -287,14 +302,16 @@ fn combo_field(c: &Combo, value: &str) -> String {
         listbox,
         ..
     } = c;
+    let (field, suffix) = match index {
+        Some(i) => (format!("{name}.{i}"), format!("-{i}")),
+        None => (name.to_string(), String::new()),
+    };
     format!(
-        r#"<div class="field"><label for="item-{name}">{label}</label>
-<div class="combo"><input type="text" id="item-{name}" name="{name}" value="{value}" placeholder="{placeholder}" list="{list}"/><button type="button" class="secondary" aria-label="{button}" aria-expanded="false" aria-controls="{list}-list" data-combo hidden>{chevron}</button><ul class="combo-list{two}" id="{list}-list" role="listbox" aria-label="{listbox}" hidden></ul></div>
-{datalist}</div>"#,
+        r#"<div class="field"><label for="item-{name}{suffix}">{label}</label>
+<div class="combo"><input type="text" id="item-{name}{suffix}" name="{field}" value="{value}" placeholder="{placeholder}" list="{list}"/><button type="button" class="secondary" aria-label="{button}" aria-expanded="false" aria-controls="{list}-list{suffix}" data-combo hidden>{chevron}</button><ul class="combo-list{two}" id="{list}-list{suffix}" role="listbox" aria-label="{listbox}" hidden></ul></div></div>"#,
         value = html_escape(value),
         chevron = icon(Icon::Expand),
         two = if c.two { " two" } else { "" },
-        datalist = datalist(list, c.values),
     )
 }
 
