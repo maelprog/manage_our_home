@@ -1194,7 +1194,11 @@ mod tests {
 
     #[test]
     fn a_frozen_food_goes_to_the_freezer() {
-        for tag in ["en:frozen-chips", "en:frozen-fish-fillets", "en:frozen-pizzas"] {
+        for tag in [
+            "en:frozen-chips",
+            "en:frozen-fish-fillets",
+            "en:frozen-pizzas",
+        ] {
             assert_eq!(default_place(&tagged(Some(tag))), "Congélateur", "{tag}");
         }
     }
