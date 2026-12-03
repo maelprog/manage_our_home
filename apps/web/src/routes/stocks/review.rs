@@ -168,12 +168,12 @@ pub(crate) fn parse_price(s: &str) -> Result<Option<i64>, LineError> {
 /// the one of the stock line it adds to, when it has one; else, from the
 /// Open Food Facts category recognised (`en:semi-skimmed-milks`), the
 /// freezer for a frozen food, the fridge for a fresh one by its last word
-/// (milks, yogurts, butters, cheeses, hams…) unless a word before makes it
+/// (milks, yogurts, butters, cheeses, hams, fishes…) unless a word before makes it
 /// a cupboard one (peanut butters, coconut milks), the cupboard otherwise;
 /// nothing for an article not recognised. The Open Food Facts label itself
 /// is no place: each would become a filter of /stocks.
 pub(crate) fn default_place(line: &ReceiptLine) -> String {
-    // Last words of a fresh food's category, plural `s` dropped.
+    // Last words of a fresh food's category, plural `s` or `es` dropped.
     const FRESH: [&str; 16] = [
         "milk",
         "yogurt",
@@ -213,8 +213,12 @@ pub(crate) fn default_place(line: &ReceiptLine) -> String {
         "Congélateur"
     } else {
         let (last, before) = words.split_last().unwrap_or((&"", &[]));
-        let last = last.strip_suffix('s').unwrap_or(last);
-        if FRESH.contains(&last) && !before.iter().any(|w| SHELF.contains(w)) {
+        // `cheeses` drops its `s`, `fishes` its `es`.
+        let fresh = [Some(*last), last.strip_suffix('s'), last.strip_suffix("es")]
+            .into_iter()
+            .flatten()
+            .any(|w| FRESH.contains(&w));
+        if fresh && !before.iter().any(|w| SHELF.contains(w)) {
             "Frigo"
         } else {
             "Placard"
@@ -1313,6 +1317,10 @@ mod tests {
             "en:ground-steaks",
             "en:chicken-breasts",
             "en:smoked-salmons",
+            "en:fishes",
+            "en:fatty-fishes",
+            "en:farmed-fishes",
+            "en:freshwater-fishes",
             "en:free-range-chicken-eggs",
         ] {
             assert_eq!(default_place(&tagged(Some(tag))), "Frigo", "{tag}");
