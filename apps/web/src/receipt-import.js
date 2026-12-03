@@ -191,7 +191,8 @@
 // - elle se recompte quand une case, un mode, un prix ou la case du budget
 //   change, avec les mots du serveur (`review::summary_text`), la ligne
 //   ajoutée à la main comprise dès qu'elle a un nom ;
-// - « Importer » attend tant qu'aucune ligne n'est cochée ;
+// - tant qu'aucune ligne n'est cochée, « Importer » attend et la notice
+//   « Toutes les lignes sont exclues » (`data-review-none`) se montre ;
 // - à l'envoi, la ligne d'état dit que l'import est en cours.
 (function () {
   "use strict";
@@ -202,6 +203,7 @@
   var status = form.querySelector("[data-review-status]");
   var submit = form.querySelector('button[type="submit"]');
   var box = form.querySelector("[data-review-budget]");
+  var none = document.querySelector("[data-review-none]");
 
   function plural(n) {
     return n > 1 ? "s" : "";
@@ -258,6 +260,7 @@
     }
     summary.textContent = text;
     submit.disabled = !n;
+    none.hidden = n > 0;
   }
 
   form.addEventListener("change", count);

@@ -1045,6 +1045,9 @@ input.picked { border-color: var(--accent); background: var(--accent-soft); }
 /* The prices and budget categories show while « Importer aussi dans le
    budget » is ticked, without a script. */
 form:has([data-review-budget]:not(:checked)) [data-budget-only] { display: none; }
+/* « Importer » while every line is left out (receipt-import.js): greyed,
+   as the crop's buttons; not while an import is on its way. */
+[data-receipt-review] > button:disabled:not([aria-busy="true"]) { border-color: var(--line); background: var(--hover); color: var(--muted); cursor: not-allowed; }
 /* "Assigné à" as a row of pills (#525): the checkbox, the member's
    initial, the name. A ticked one takes the accent's tint. */
 .picks { display: flex; flex-wrap: wrap; gap: var(--s2x); }

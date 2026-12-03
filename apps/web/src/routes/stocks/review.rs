@@ -509,7 +509,7 @@ pub(crate) fn import_target(response: &ReceiptImportResponse) -> String {
 }
 
 /// The banner of an error of the whole lot, by apps/api's status and code,
-/// or one found here (`lines`, `lines_required`, `unavailable`). HTML: two
+/// or one found here (`lines`, `unavailable`). HTML: two
 /// of them link back to the stocks.
 pub(crate) fn banner(status: u16, code: &str) -> String {
     const BACK: &str = r#" <a href="/stocks">Retour aux stocks</a>"#;
@@ -831,10 +831,18 @@ pub(crate) fn page_body(
         None => String::new(),
     };
     let opt = |v: Option<String>| v.unwrap_or_default();
+    let tally = tally(review);
+    // Every line left out: said here, shown or hidden by the script as the
+    // boxes change.
+    let none = format!(
+        r#"<p class="notice warning" role="status" data-review-none{}>Toutes les lignes sont exclues : il n'y a rien à importer.</p>
+"#,
+        if tally.articles == 0 { "" } else { " hidden" }
+    );
     format!(
         r#"<section class="card sheet">
 <div class="page-header"><hgroup><p class="eyebrow">{eyebrow}</p><h1>Vérifier le ticket</h1></hgroup>{close}</div>
-{banner}{mismatch}<p class="muted">{count} {noun} lue{s}. Touchez une ligne pour la corriger ; décochez celles à laisser de côté.</p>
+{banner}{mismatch}{none}<p class="muted">{count} {noun} lue{s}. Touchez une ligne pour la corriger ; décochez celles à laisser de côté.</p>
 <form method="post" action="/stocks/receipt/{receipt_id}/import" data-receipt-review data-importing="Import en cours : stock puis budget…">
 <input type="hidden" name="store" value="{store}"/>
 <input type="hidden" name="purchased_on" value="{purchased_on}"/>
@@ -861,7 +869,7 @@ pub(crate) fn page_body(
         total_cents = opt(review.total_cents.map(|v| v.to_string())),
         total_mismatch = opt(review.total_mismatch.map(|v| v.to_string())),
         plus = icon(Icon::Plus),
-        summary = html_escape(&summary_text(&tally(review), review.to_budget)),
+        summary = html_escape(&summary_text(&tally, review.to_budget)),
         units = datalist(UNIT_COMBO.list, &UNITS),
         places = datalist(PLACE_COMBO.list, &PLACES),
         script = Script::ReceiptImport.tag(),
@@ -934,12 +942,9 @@ pub async fn import(
                 banner(422, "lines"),
             )
         }
+        // Told by the page's own notice (`page_body`), not twice.
         Err(LotError::NothingToImport) => {
-            return again(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &[],
-                banner(422, "lines_required"),
-            )
+            return again(StatusCode::UNPROCESSABLE_ENTITY, &[], String::new())
         }
     };
     let result = api_request_auth(
@@ -1822,6 +1827,25 @@ mod tests {
     }
 
     #[test]
+    fn every_line_left_out_is_told_above_the_lines() {
+        const NONE: &str = r#"<p class="notice warning" role="status" data-review-none"#;
+        const TEXT: &str = "Toutes les lignes sont exclues : il n'y a rien à importer.</p>";
+        // Some line ticked: the notice waits, hidden, for the script.
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(html.contains(&format!("{NONE} hidden>{TEXT}")), "{html}");
+        // None: it shows, before the count of the lines read.
+        let mut review = read_review();
+        for l in &mut review.lines {
+            l.included = false;
+        }
+        let html = body(&review, &[], Some(&options()));
+        let notice = html.find(&format!("{NONE}>{TEXT}")).expect("shown");
+        assert!(notice < html.find("3 lignes lues").unwrap());
+        // « Importer » stays a button the form can send without a script.
+        assert!(html.contains(r#"<button type="submit" data-busy-label="Importer">"#));
+    }
+
+    #[test]
     fn the_store_is_escaped_over_the_title_and_in_its_hidden_field() {
         let mut review = read_review();
         review.store = "SUPER <U> & \"fils\"".into();
@@ -1888,6 +1912,7 @@ mod tests {
             "data-review-summary",
             "data-review-status",
             "data-review-budget",
+            "data-review-none",
             "data-importing",
         ] {
             assert!(html.contains(hook), "{hook} not in the page");
@@ -2085,6 +2110,23 @@ mod tests {
             assert_eq!(lot["lines"][0]["price_cents"], 714);
             assert_eq!(lot["lines"][0]["category"], "Frigo");
             assert_eq!(lot["lines"][1]["price_cents"], 190);
+        }
+
+        #[tokio::test]
+        async fn every_line_left_out_is_told_once_and_nothing_sent() {
+            let (router, sent) = web(StatusCode::OK, serde_json::json!({})).await;
+            let form = FORM
+                .replace("&include.0=1", "")
+                .replace("&name.new=Pain", "&name.new=");
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                html.matches("Toutes les lignes sont exclues").count(),
+                1,
+                "{html}"
+            );
+            assert!(html.contains(r#"data-review-none>Toutes les lignes sont exclues"#));
+            assert!(sent.lock().unwrap().is_empty());
         }
 
         #[tokio::test]
