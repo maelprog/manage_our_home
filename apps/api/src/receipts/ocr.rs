@@ -12,7 +12,8 @@
 //!   `pdfinfo`'s report (`MAX_PAGES`, encrypted ones refused);
 //! - at most `OCR_PERMITS` readings at once in the process (`OCRS`), each
 //!   within `TIME_BUDGET` from the call, permit wait included — the import
-//!   takes the permit without waiting (`Reading`);
+//!   takes the permit without waiting (`Reading`); a reduction keeps it to
+//!   its end, even past a cancelled request (`blocking_under`);
 //! - each subprocess (`run_confined`): no shell, a fixed program by its
 //!   absolute path, arguments that are `'static` — none is ever built from
 //!   the file, which only ever reaches a program through its standard
@@ -232,7 +233,7 @@ enum Kind {
 /// The process's reading permit, held: the import takes it before it
 /// stores anything, and reads under it (`Reading::extract_text`).
 pub struct Reading {
-    _permit: tokio::sync::SemaphorePermit<'static>,
+    permit: Permit,
 }
 
 impl Reading {
@@ -241,7 +242,7 @@ impl Reading {
     /// up to `TIME_BUDGET` (arbitrage of 2026-11-28).
     pub fn try_start() -> Result<Reading, ExtractError> {
         OCRS.try_acquire()
-            .map(|permit| Reading { _permit: permit })
+            .map(|permit| Reading { permit })
             .map_err(|_| ExtractError::Busy)
     }
 
@@ -250,7 +251,7 @@ impl Reading {
     pub async fn extract_text(self, bytes: Bytes, mime: &str) -> Result<String, ExtractError> {
         let deadline = Instant::now() + TIME_BUDGET;
         let kind = admit(&bytes, mime)?;
-        read(bytes, kind, deadline).await
+        read(bytes, kind, deadline, self.permit).await
     }
 }
 
@@ -285,11 +286,11 @@ async fn extract_text_within(
 ) -> Result<String, ExtractError> {
     let deadline = Instant::now() + budget;
     let kind = admit(&bytes, mime)?;
-    let _permit = tokio::time::timeout_at(deadline, OCRS.acquire())
+    let permit = tokio::time::timeout_at(deadline, OCRS.acquire())
         .await
         .map_err(|_| ExtractError::TimedOut)?
         .map_err(|_| ExtractError::EngineUnavailable)?;
-    read(bytes, kind, deadline).await
+    read(bytes, kind, deadline, permit).await
 }
 
 /// What is checked before a reading: the size, then the type.
@@ -300,31 +301,62 @@ fn admit(bytes: &[u8], mime: &str) -> Result<Kind, ExtractError> {
     sniff(bytes, mime)
 }
 
-/// A file of `kind` read, under the permit, by `deadline`.
-async fn read(bytes: Bytes, kind: Kind, deadline: Instant) -> Result<String, ExtractError> {
+/// A file of `kind` read, under `permit`, by `deadline`.
+async fn read(
+    bytes: Bytes,
+    kind: Kind,
+    deadline: Instant,
+    permit: Permit,
+) -> Result<String, ExtractError> {
     match kind {
-        Kind::Pdf => read_pdf(bytes, deadline).await,
-        Kind::Png | Kind::Jpeg | Kind::Webp => read_picture(bytes, kind, deadline).await,
+        Kind::Pdf => {
+            // Its subprocesses are killed with the future (`run_confined`).
+            let _permit = permit;
+            read_pdf(bytes, deadline).await
+        }
+        Kind::Png | Kind::Jpeg | Kind::Webp => read_picture(bytes, kind, deadline, permit).await,
     }
 }
 
 /// A picture: as it is up to `MAX_PIXELS`, reduced past it.
-async fn read_picture(bytes: Bytes, kind: Kind, deadline: Instant) -> Result<String, ExtractError> {
+async fn read_picture(
+    bytes: Bytes,
+    kind: Kind,
+    deadline: Instant,
+    permit: Permit,
+) -> Result<String, ExtractError> {
     let (width, height) = picture_dimensions(&bytes, kind)?;
-    let picture = if u64::from(width) * u64::from(height) <= MAX_PIXELS {
-        bytes
+    let (picture, _permit) = if u64::from(width) * u64::from(height) <= MAX_PIXELS {
+        (bytes, permit)
     } else {
         // Under the reading's own permit, one in the process (`OCRS`), not
         // the avatar's `DECODES` (arbitrage of 2026-11-28): a reduction may
         // run up to `TIME_BUDGET`, and the photos and thumbnails waiting on
-        // `DECODES` would wait that long.
+        // `DECODES` would wait that long. The permit goes with the
+        // reduction, to its end even when the request is cancelled
+        // (`blocking_under`).
         let until = deadline.into_std();
-        let reduced = tokio::task::spawn_blocking(move || reduce(&bytes, kind, until))
-            .await
-            .map_err(|_| ExtractError::Unreadable)??;
-        Bytes::from(reduced)
+        let (reduced, permit) = blocking_under(permit, move || reduce(&bytes, kind, until)).await?;
+        (Bytes::from(reduced?), permit)
     };
     tesseract(picture, deadline).await
+}
+
+/// A reading permit of `OCRS`, held.
+type Permit = tokio::sync::SemaphorePermit<'static>;
+
+/// `work` run off the async workers under `permit`, handed back with its
+/// outcome. The permit goes into the blocking task: a request cancelled
+/// while it runs drops the future awaiting it, not the task, which
+/// `spawn_blocking` cannot stop — the permit is given back when the work
+/// ends, never before (#1064).
+async fn blocking_under<T: Send + 'static>(
+    permit: Permit,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<(T, Permit), ExtractError> {
+    tokio::task::spawn_blocking(move || (work(), permit))
+        .await
+        .map_err(|_| ExtractError::Unreadable)
 }
 
 /// A picture's dimensions, from its header alone.
@@ -1004,6 +1036,51 @@ mod tests {
         drop(first);
         assert!(!is_busy());
         assert!(Reading::try_start().is_ok());
+    }
+
+    /// A reduction is not stopped when the request that asked it is
+    /// cancelled (`spawn_blocking` cannot be): its permit goes with it to
+    /// its end, so the readings asked after are refused meanwhile — at
+    /// most `OCR_PERMITS` reductions run at once, cancelled ones included
+    /// (#1064).
+    #[tokio::test]
+    async fn a_cancelled_reduction_holds_its_permit_until_it_ends() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static PERMITS: Semaphore = Semaphore::const_new(OCR_PERMITS);
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+
+        let mut releases = Vec::new();
+        let mut refused = 0;
+        for _ in 0..3 {
+            let Ok(permit) = PERMITS.try_acquire() else {
+                refused += 1;
+                continue;
+            };
+            let (started, has_started) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            releases.push(release);
+            let request = tokio::spawn(blocking_under(permit, move || {
+                let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+                MOST.fetch_max(now, Ordering::SeqCst);
+                started.send(()).unwrap();
+                let _ = released.recv();
+                RUNNING.fetch_sub(1, Ordering::SeqCst);
+            }));
+            has_started.await.unwrap();
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        }
+        assert_eq!(MOST.load(Ordering::SeqCst), OCR_PERMITS);
+        assert_eq!(refused, 3 - OCR_PERMITS);
+        assert_eq!(PERMITS.available_permits(), 0);
+
+        // The reduction ends: its permit comes back.
+        drop(releases);
+        let back = tokio::time::timeout(Duration::from_secs(10), PERMITS.acquire()).await;
+        assert!(matches!(back, Ok(Ok(_))));
+        assert_eq!(RUNNING.load(Ordering::SeqCst), 0);
     }
 
     #[test]
