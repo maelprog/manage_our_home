@@ -25,6 +25,7 @@ use crate::agenda::attachments::{content_disposition, private_file_headers};
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::budget::require_budget_access;
 use crate::error::{AppError, AppResult};
+use crate::storage::is_missing_object;
 use crate::AppState;
 
 /// The receipt of an expense of the family, as stored. The day it is named
@@ -139,6 +140,7 @@ pub async fn get_entry_receipt(
     responses(
         (status = 200, description = "The receipt's file, of its stored type", body = Vec<u8>, content_type = "application/octet-stream"),
         (status = 404, description = "`not_found`: no such expense, an expense without a receipt, or a role without access to the budget", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 410, description = "`gone`: the receipt's file is no longer in the storage", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
     security(("session_cookie" = [])),
@@ -153,11 +155,21 @@ pub async fn entry_receipt_content(
     let receipt = entry_receipt(&mut tx, group_id, entry_id).await?;
     tx.commit().await?;
 
+    // An object gone from the storage is told from a storage that does not
+    // answer (#1069): apps/web says « Fichier indisponible » either way, but
+    // only the second is worth trying again.
     let stream = state
         .storage
         .get_object_stream(&receipt.storage_key, None)
         .await
-        .map_err(AppError::Internal)?;
+        .map_err(|e| {
+            if is_missing_object(&e) {
+                tracing::warn!(receipt = %receipt.id, "receipt object missing from storage");
+                AppError::Gone
+            } else {
+                AppError::Internal(e)
+            }
+        })?;
     let mut builder = private_file_headers(Response::builder())
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, &receipt.mime_type)

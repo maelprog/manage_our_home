@@ -227,6 +227,17 @@ impl Storage {
     }
 }
 
+/// Whether `err`, from [`Storage::get_object_stream`] or
+/// [`Storage::get_object`], says no object is stored at the key — S3's
+/// `NoSuchKey` — rather than a storage that failed to answer (#1069).
+pub fn is_missing_object(err: &anyhow::Error) -> bool {
+    use aws_sdk_s3::error::SdkError;
+    use aws_sdk_s3::operation::get_object::GetObjectError;
+    err.downcast_ref::<SdkError<GetObjectError>>()
+        .and_then(SdkError::as_service_error)
+        .is_some_and(GetObjectError::is_no_such_key)
+}
+
 /// One entry of a bucket listing (see [`Storage::list_objects`]).
 ///
 /// `last_modified` is optional because the field is optional on the wire.
@@ -321,6 +332,43 @@ pub fn sniff_and_validate_mime(bytes: &[u8]) -> Option<&'static str> {
 mod tests {
     use super::*;
     use aws_sdk_s3::types::Error as S3Error;
+
+    fn get_object_error(
+        err: aws_sdk_s3::operation::get_object::GetObjectError,
+        status: u16,
+    ) -> anyhow::Error {
+        let raw = aws_sdk_s3::config::http::HttpResponse::new(
+            status.try_into().unwrap(),
+            aws_sdk_s3::primitives::SdkBody::empty(),
+        );
+        aws_sdk_s3::error::SdkError::service_error(err, raw).into()
+    }
+
+    #[test]
+    fn no_such_key_is_a_missing_object() {
+        use aws_sdk_s3::operation::get_object::GetObjectError;
+        use aws_sdk_s3::types::error::NoSuchKey;
+        let err = get_object_error(GetObjectError::NoSuchKey(NoSuchKey::builder().build()), 404);
+        assert!(is_missing_object(&err));
+    }
+
+    #[test]
+    fn a_storage_failing_is_no_missing_object() {
+        use aws_sdk_s3::operation::get_object::GetObjectError;
+        use aws_sdk_s3::types::error::InvalidObjectState;
+        let refused = get_object_error(
+            GetObjectError::InvalidObjectState(InvalidObjectState::builder().build()),
+            403,
+        );
+        assert!(!is_missing_object(&refused));
+        let timeout: anyhow::Error = aws_sdk_s3::error::SdkError::<
+            GetObjectError,
+            aws_sdk_s3::config::http::HttpResponse,
+        >::timeout_error("operation timed out")
+        .into();
+        assert!(!is_missing_object(&timeout));
+        assert!(!is_missing_object(&anyhow::anyhow!("NoSuchKey")));
+    }
 
     #[test]
     fn a_response_with_no_errors_reports_nothing() {
