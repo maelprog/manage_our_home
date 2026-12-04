@@ -2004,3 +2004,118 @@ async fn connections_follow_the_family_s_threshold(db: PgPool) {
         }
     }
 }
+
+/// #1065 (pentest #918) : le flux était lu en entier (`Response::text`)
+/// avant que sa taille soit comparée à `MAX_FEED_BYTES` (5 MiB) — un pair
+/// qui envoie un corps sans fin, sans `Content-Length`, le voyait tenu en
+/// mémoire tout entier. La lecture s'arrête désormais au plafond, comme
+/// `recipes::import::fetch_page`.
+#[sqlx::test]
+async fn pentest_918_a_feed_past_the_cap_is_not_read_to_its_end(db: PgPool) {
+    const SENT_MIB: usize = 64;
+    let router = test_router(db.clone());
+    let cookie = register_verify_login(
+        &router,
+        &db,
+        "pentest-918-big@example.test",
+        "owner-password1",
+    )
+    .await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let written = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = written.clone();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nConnection: close\r\n\r\n";
+            if socket.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            let chunk = vec![b'A'; 1024 * 1024];
+            for _ in 0..SENT_MIB {
+                if socket.write_all(&chunk).await.is_err() {
+                    return;
+                }
+                count.fetch_add(chunk.len(), std::sync::atomic::Ordering::SeqCst);
+            }
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let create = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/calendar-imports"),
+        Some(&cookie),
+        Some(serde_json::json!({"label": "gros", "feed_url": format!("http://{addr}/big.ics")})),
+    )
+    .await;
+    assert_status(&create, StatusCode::CREATED);
+    let import_id = json_body(create).await["id"].as_str().unwrap().to_string();
+    let run = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/calendar-imports/{import_id}/import"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&run, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json_body(run).await["error"], "feed_too_large");
+    let read = written.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        read < 16 * 1024 * 1024,
+        "{} MiB of a feed capped at 5 MiB were read",
+        read / (1024 * 1024)
+    );
+}
+
+/// #1065 (pentest #918) : un flux de 100 000 `BEGIN:VEVENT` imbriqués
+/// (1,4 Mo) faisait déborder la pile du parseur et arrêtait le processus.
+/// Il est refusé avant le parseur, comme tout flux que le parseur ne
+/// prendrait pas.
+#[sqlx::test]
+async fn a_feed_nested_past_the_bound_is_refused_as_invalid_ics(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie = register_verify_login(
+        &router,
+        &db,
+        "nested-feed@example.test",
+        "owner-password1",
+    )
+    .await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let feed: &'static str = Box::leak(
+        format!(
+            "BEGIN:VCALENDAR\r\n{}",
+            "BEGIN:VEVENT\r\n".repeat(100_000)
+        )
+        .into_boxed_str(),
+    );
+    let feed_url = spawn_ics_server(feed, 1).await;
+
+    let create = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/calendar-imports"),
+        Some(&cookie),
+        Some(serde_json::json!({"label": "imbriqué", "feed_url": feed_url})),
+    )
+    .await;
+    assert_status(&create, StatusCode::CREATED);
+    let import_id = json_body(create).await["id"].as_str().unwrap().to_string();
+    let run = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/calendar-imports/{import_id}/import"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&run, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json_body(run).await["error"], "invalid_ics");
+}

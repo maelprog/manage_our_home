@@ -18,6 +18,24 @@ use crate::AppState;
 
 const MAX_FEED_BYTES: usize = 5 * 1024 * 1024;
 
+/// The feed went past `MAX_FEED_BYTES` (`feed_too_large`).
+#[derive(Debug, PartialEq)]
+struct FeedTooLarge;
+
+/// Adds `chunk` to the feed read so far, unless that takes it past `cap`
+/// (#1065): the feed is read chunk by chunk and dropped the moment it
+/// crosses the cap, instead of being read whole and measured after — a
+/// peer serving an endless body without `Content-Length` had the whole of
+/// it held in memory. `recipes::import::fetch_page` reads a page the same
+/// way.
+fn append_capped(feed: &mut Vec<u8>, chunk: &[u8], cap: usize) -> Result<(), FeedTooLarge> {
+    if feed.len() + chunk.len() > cap {
+        return Err(FeedTooLarge);
+    }
+    feed.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// `require_role`, then `can_configure` against the family's
 /// `google_calendar` threshold (#865): 403 for a non-member and for a
 /// member under the threshold, as before the threshold existed. `tx` is
@@ -343,7 +361,7 @@ pub async fn trigger_calendar_import(
     .ok_or(AppError::NotFound)?;
     tx.commit().await?;
 
-    let response = crate::outbound_http::client()
+    let mut response = crate::outbound_http::client()
         .get(&import.feed_url)
         .send()
         .await
@@ -354,13 +372,24 @@ pub async fn trigger_calendar_import(
             response.status()
         )));
     }
-    let body = response
-        .text()
-        .await
-        .map_err(|e| AppError::Unprocessable(format!("feed_fetch_failed: {e}")))?;
-    if body.len() > MAX_FEED_BYTES {
-        return Err(AppError::Unprocessable("feed_too_large".into()));
+    let too_large = || AppError::Unprocessable("feed_too_large".into());
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_FEED_BYTES as u64)
+    {
+        return Err(too_large());
     }
+    let mut feed = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::Unprocessable(format!("feed_fetch_failed: {e}")))?
+    {
+        append_capped(&mut feed, &chunk, MAX_FEED_BYTES).map_err(|_| too_large())?;
+    }
+    // RFC 5545 feeds are UTF-8; an invalid sequence is replaced rather than
+    // failing the import, as `Response::text` did.
+    let body = String::from_utf8_lossy(&feed);
 
     let parsed = parse_ics(&body).map_err(|_| AppError::Unprocessable("invalid_ics".into()))?;
 
@@ -763,10 +792,35 @@ fn drops_rule_on_reimport(all_day: bool, rrule: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        drops_rule_on_reimport, import_bounds, plan_row_repair, recurrence, validate_feed_url,
+        append_capped, drops_rule_on_reimport, import_bounds, plan_row_repair, recurrence,
+        validate_feed_url, FeedTooLarge,
     };
     use chrono::{DateTime, Utc};
     use manage_our_home_shared::validation::agenda::normalize_all_day;
+
+    // -- append_capped (#1065) ----------------------------------------------
+
+    #[test]
+    fn chunks_are_kept_up_to_the_cap() {
+        let mut feed = Vec::new();
+        assert_eq!(append_capped(&mut feed, b"BEGIN:", 10), Ok(()));
+        assert_eq!(append_capped(&mut feed, b"VCAL", 10), Ok(()));
+        assert_eq!(feed, b"BEGIN:VCAL");
+    }
+
+    #[test]
+    fn the_chunk_that_crosses_the_cap_is_refused_and_not_kept() {
+        let mut feed = b"BEGIN:VCAL".to_vec();
+        assert_eq!(append_capped(&mut feed, b"E", 10), Err(FeedTooLarge));
+        assert_eq!(feed, b"BEGIN:VCAL");
+    }
+
+    #[test]
+    fn a_single_chunk_past_the_cap_is_refused() {
+        let mut feed = Vec::new();
+        assert_eq!(append_capped(&mut feed, &[b'A'; 11], 10), Err(FeedTooLarge));
+        assert!(feed.is_empty());
+    }
 
     #[test]
     fn accepts_https_url() {
