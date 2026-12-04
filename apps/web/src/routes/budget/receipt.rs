@@ -640,6 +640,21 @@ mod tests {
     }
 
     #[test]
+    fn the_total_rounds_each_amount_to_its_cent() {
+        // 0,29 € and 1,15 € are 28,999… and 114,999… cents as f64: cut
+        // rather than rounded, they would sum to 1,42 €.
+        let r = receipt(
+            "image/png",
+            vec![expense(1, "Lait", 0.29), expense(2, "Pain", 1.15)],
+        );
+        let html = unavailable_body(id(1), Some(day()), &r, true);
+        assert!(
+            html.contains("<p>2 dépenses · <strong>1,44 €</strong> au total</p>"),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn one_expense_is_counted_alone_and_no_day_says_none() {
         let mut r = receipt("image/png", vec![expense(1, "Lait", 7.14)]);
         r.store_name = None;
