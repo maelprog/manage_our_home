@@ -2074,6 +2074,43 @@ async fn pentest_918_a_feed_past_the_cap_is_not_read_to_its_end(db: PgPool) {
     );
 }
 
+/// #1065 : un flux valide de 5 MiB tout juste — le plafond, atteint et non
+/// franchi — reste importé.
+#[sqlx::test]
+async fn a_valid_feed_of_exactly_the_cap_is_still_imported(db: PgPool) {
+    const CAP: usize = 5 * 1024 * 1024;
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "cap-feed@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let head = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cap@example.test\r\nDTSTART:20260115T140000Z\r\nSUMMARY:Plafond\r\nX-PAD:";
+    let tail = "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let feed = format!("{head}{}{tail}", "a".repeat(CAP - head.len() - tail.len()));
+    assert_eq!(feed.len(), CAP);
+    let feed_url = spawn_ics_server(Box::leak(feed.into_boxed_str()), 1).await;
+
+    let create = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/calendar-imports"),
+        Some(&cookie),
+        Some(serde_json::json!({"label": "plafond", "feed_url": feed_url})),
+    )
+    .await;
+    assert_status(&create, StatusCode::CREATED);
+    let import_id = json_body(create).await["id"].as_str().unwrap().to_string();
+    let run = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/calendar-imports/{import_id}/import"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&run, StatusCode::OK);
+    assert_eq!(json_body(run).await["imported"], 1);
+}
+
 /// #1065 (pentest #918) : un flux de 100 000 `BEGIN:VEVENT` imbriqués
 /// (1,4 Mo) faisait déborder la pile du parseur et arrêtait le processus.
 /// Il est refusé avant le parseur, comme tout flux que le parseur ne
@@ -2081,20 +2118,11 @@ async fn pentest_918_a_feed_past_the_cap_is_not_read_to_its_end(db: PgPool) {
 #[sqlx::test]
 async fn a_feed_nested_past_the_bound_is_refused_as_invalid_ics(db: PgPool) {
     let router = test_router(db.clone());
-    let cookie = register_verify_login(
-        &router,
-        &db,
-        "nested-feed@example.test",
-        "owner-password1",
-    )
-    .await;
+    let cookie =
+        register_verify_login(&router, &db, "nested-feed@example.test", "owner-password1").await;
     let group_id = create_group(&router, &cookie, "Foyer").await;
     let feed: &'static str = Box::leak(
-        format!(
-            "BEGIN:VCALENDAR\r\n{}",
-            "BEGIN:VEVENT\r\n".repeat(100_000)
-        )
-        .into_boxed_str(),
+        format!("BEGIN:VCALENDAR\r\n{}", "BEGIN:VEVENT\r\n".repeat(100_000)).into_boxed_str(),
     );
     let feed_url = spawn_ics_server(feed, 1).await;
 
