@@ -589,6 +589,53 @@ END:VCALENDAR
         assert_eq!(canonical_feed(&feed), Err(ParseError::InvalidIcs));
     }
 
+    /// The same, with a `:` after the open quote on its line: a line that
+    /// merely holds a `:` is not closed yet — the `:` sits inside the
+    /// quoted value, which the parser runs on to the `"` two lines down.
+    #[test]
+    fn a_colon_inside_an_open_quoted_parameter_does_not_close_it() {
+        let level = "BEGIN:VEVENT\r\nX-A;P=\"a:b\r\nEND:VEVENT\r\nY\";Q=x:v\r\n";
+        let feed = format!("BEGIN:VCALENDAR\r\n{}", level.repeat(3));
+        assert_eq!(canonical_feed(&feed), Err(ParseError::InvalidIcs));
+    }
+
+    /// The parser matches `BEGIN:` and `END:` case-blind: a lowercase
+    /// `begin:` opens a level as surely as an uppercase one.
+    #[test]
+    fn a_lowercase_begin_counts_as_a_level() {
+        let feed = format!(
+            "BEGIN:VCALENDAR\r\n{}",
+            "begin:VEVENT\r\n".repeat(MAX_NESTING)
+        );
+        assert_eq!(canonical_feed(&feed), Err(ParseError::InvalidIcs));
+    }
+
+    #[test]
+    fn a_lowercase_end_closes_its_component() {
+        let feed = "BEGIN:VCALENDAR\r\nbegin:VEVENT\r\nend:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(canonical_feed(feed), Ok(feed.to_string()));
+    }
+
+    /// A folded property is kept, unfolded, its value whole again.
+    #[test]
+    fn a_folded_property_is_kept_and_its_value_rejoined() {
+        let ics = "\
+BEGIN:VCALENDAR\r
+BEGIN:VEVENT\r
+UID:folded@google.com\r
+DTSTART:20260115T140000Z\r
+SUMMARY:Rendez-vous chez\r
+  le dentiste\r
+END:VEVENT\r
+END:VCALENDAR\r
+";
+        assert_eq!(canonical_feed(ics), Ok(ics.replace("\r\n  le", " le")));
+        assert_eq!(
+            parse_ics(ics).unwrap()[0].title,
+            "Rendez-vous chez le dentiste"
+        );
+    }
+
     /// Same trick with an unquoted value: it runs to the next `;` or `:`.
     #[test]
     fn a_parameter_left_open_at_the_end_of_its_line_is_refused() {
