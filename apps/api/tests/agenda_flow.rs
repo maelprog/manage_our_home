@@ -6475,28 +6475,29 @@ async fn the_list_window_is_capped_at_a_leap_year(db: PgPool) {
     }
 }
 
-/// #1066, the pentest's scenario under the new bounds: an hourly series
-/// with a title, a location and a description at their bounds unrolls into
-/// the 1 000 occurrences `recurrence::MAX_OCCURRENCES` allows, in a window
-/// of a year. No occurrence carries the description, which stays readable on
-/// the event; the answer is measured and held under 1 MiB.
+/// #1066, the pentest's scenario under the new bounds, at its worst in
+/// bytes: an hourly series unrolls into the 1 000 occurrences
+/// `recurrence::MAX_OCCURRENCES` allows in a window of a year, its title and
+/// location at their 200 characters, each one U+0001 — written `\u0001` in
+/// JSON, six bytes a character. No occurrence carries the description,
+/// which stays readable on the event; one series answers in under 3 MiB.
 #[sqlx::test]
-async fn a_list_of_a_thousand_occurrences_at_the_bounds_stays_under_a_mebibyte(db: PgPool) {
+async fn a_list_of_a_thousand_occurrences_at_the_bounds_stays_under_three_mebibytes(db: PgPool) {
     use http_body_util::BodyExt;
 
     let router = test_router(db.clone());
     let cookie =
         register_verify_login(&router, &db, "size-1066@example.test", "owner-password1").await;
     let group_id = create_group(&router, &cookie, "Foyer").await;
-    let description = "d".repeat(4000);
+    let description = "\u{1}".repeat(4000);
     let created = call(
         &router,
         Method::POST,
         &format!("/groups/{group_id}/events"),
         Some(&cookie),
         Some(serde_json::json!({
-            "title": "t".repeat(200),
-            "location": "l".repeat(200),
+            "title": "\u{1}".repeat(200),
+            "location": "\u{1}".repeat(200),
             "description": description,
             "starts_at": "2026-01-01T09:00:00Z",
             "ends_at": "2026-01-01T10:00:00Z",
@@ -6527,7 +6528,10 @@ async fn a_list_of_a_thousand_occurrences_at_the_bounds_stays_under_a_mebibyte(d
         occurrences.len(),
         bytes.len()
     );
-    assert!(bytes.len() < 1024 * 1024, "{} bytes", bytes.len());
+    // Each occurrence carries 2 × 200 × 6 = 2 400 bytes of escaped text:
+    // the worst case is the one measured, not the ASCII one.
+    assert!(bytes.len() > 1000 * 2400, "{} bytes", bytes.len());
+    assert!(bytes.len() < 3 * 1024 * 1024, "{} bytes", bytes.len());
 
     let event = call(
         &router,
