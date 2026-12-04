@@ -104,7 +104,7 @@ async fn proof_of(
 }
 
 /// Fetches an entry, returning it or an early boxed `Response` (404/unavailable).
-async fn fetch_entry(
+pub(super) async fn fetch_entry(
     state: &AppState,
     gid: Uuid,
     entry_id: Uuid,

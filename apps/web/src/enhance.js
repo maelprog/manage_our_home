@@ -412,6 +412,25 @@
     });
   }
 
+  // `data-receipt-preview` (`budget::receipt::receipt_card`, #1069): the
+  // ticket's picture failing to load folds its gallery away and shows the
+  // line `data-receipt-fold` next to it, instead of an empty frame.
+  // « Ouvrir le ticket » stays: the click says why the file is missing.
+  // An `error` does not bubble, hence the capture; this script runs from the
+  // <head>, before any picture of the body can fail.
+  document.addEventListener(
+    "error",
+    function (event) {
+      var gallery = closest(event.target, "[data-receipt-preview]");
+      if (!gallery || event.target.tagName !== "IMG") return;
+      var fold = gallery.parentNode.querySelector("[data-receipt-fold]");
+      if (!fold) return;
+      gallery.hidden = true;
+      fold.hidden = false;
+    },
+    true
+  );
+
   // `data-confirm="…"` on a form: asks before it is submitted, and stops
   // the submission on a refusal. A form already on its way is not sent
   // twice, and its button waits (`busy`).
