@@ -1356,6 +1356,82 @@ async fn the_ticket_of_an_expense_is_served_to_the_budget_only(db: PgPool) {
     }
 }
 
+/// An expense of `name`'s family imported from a ticket whose object was
+/// never written (`stored_receipt`): its id and the URI of the ticket's
+/// file.
+async fn expense_of_a_ticket_without_its_object(
+    router: &axum::Router,
+    db: &PgPool,
+    cookie: &str,
+    group: &str,
+    name: &str,
+) -> (Uuid, String) {
+    let (receipt, _) = stored_receipt(db, group, name, None).await;
+    let res = import(
+        router,
+        cookie,
+        group,
+        receipt,
+        json!({"to_budget": true,
+               "lines": [{"name": "Pain", "quantity": 1.0, "price_cents": 189}]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let entry: Uuid = json_body(res).await["lines"][0]["budget_entry"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        entry,
+        format!("/groups/{group}/budget-entries/{entry}/receipt/content"),
+    )
+}
+
+/// A ticket whose object is gone from the storage (#1069): its file
+/// answers 410 `gone`, not the 500 of a storage that failed, so apps/web
+/// can say which; the ticket itself is still served.
+#[sqlx::test]
+#[serial]
+async fn the_file_of_a_ticket_gone_from_the_storage_is_gone(db: PgPool) {
+    let test = "the_file_of_a_ticket_gone_from_the_storage_is_gone";
+    let Some((router, _, _)) = router_on_minio(&db, test) else {
+        return;
+    };
+    let (cookie, group) = family(&router, &db, "gone").await;
+    let (entry, content) =
+        expense_of_a_ticket_without_its_object(&router, &db, &cookie, &group, "gone").await;
+
+    let res = call(&router, Method::GET, &content, Some(&cookie), None).await;
+    assert_status(&res, StatusCode::GONE);
+    assert_eq!(json_body(res).await, json!({"error": "gone"}));
+
+    let res = call(
+        &router,
+        Method::GET,
+        &format!("/groups/{group}/budget-entries/{entry}/receipt"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+}
+
+/// A storage that does not answer is no missing file: the ticket's file
+/// stays a 500 (#1069).
+#[sqlx::test]
+#[serial]
+async fn a_storage_not_answering_the_file_of_a_ticket_is_no_gone_file(db: PgPool) {
+    // The tests' default storage answers nothing (`common::test_state`).
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "file-down").await;
+    let (_, content) =
+        expense_of_a_ticket_without_its_object(&router, &db, &cookie, &group, "file-down").await;
+
+    let res = call(&router, Method::GET, &content, Some(&cookie), None).await;
+    assert_status(&res, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 /// The ticket goes with the last of its expenses (#1045), row and file;
 /// before it, an expense deleted leaves it as it is. The stock written
 /// from it stays.
