@@ -101,9 +101,11 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_LOCATION_CHARS: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 4000;
 
-/// The widest `[from, to]` window `list_events` serves, in days: a whole
-/// leap year, the cap `GET /groups/:id/national-days` already applies
-/// (`MAX_NATIONAL_DAYS_SPAN_DAYS`). The widest windows `apps/web` asks for
+/// The widest `[from, to]` window `list_events` serves: 366 days, up to
+/// `to - from` of exactly 366 × 24 h included, so a leap year from midnight
+/// to midnight passes. The figure is the one of `GET /groups/:id/national-days`
+/// (`MAX_NATIONAL_DAYS_SPAN_DAYS`), not its rule: that one counts civil
+/// dates, both ends included, and refuses from 366 of them. The widest windows `apps/web` asks for
 /// are the 61 days of the dashboard and of a recurring task's upcoming
 /// occurrences (`home.rs`, `agenda/detail.rs`) (#1066).
 const MAX_RANGE_DAYS: i64 = 366;
