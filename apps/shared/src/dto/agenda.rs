@@ -164,15 +164,41 @@ pub struct EventResponse {
     pub is_private: bool,
 }
 
+/// The event an occurrence of the list belongs to: `EventResponse` without
+/// its `description` (#1066). A series unrolls into up to 1 000 occurrences,
+/// and each one used to carry the whole description again — 525 MB of JSON
+/// for one daily event with a 512 KiB description. The description is read
+/// on the event itself (`GET /groups/:id/events/:event_id`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct OccurrenceEvent {
+    pub id: Uuid,
+    pub group_id: Uuid,
+    pub created_by: Uuid,
+    pub title: String,
+    pub location: Option<String>,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub all_day: bool,
+    pub is_task: bool,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub rrule: Option<String>,
+    /// Possibly empty: see `EventResponse::assignee_ids`.
+    pub assignee_ids: Vec<Uuid>,
+    /// Visible to its participants alone (#620): whoever reads it is one.
+    #[serde(default)]
+    pub is_private: bool,
+}
+
 /// One expanded occurrence in a `GET /groups/:id/events?from&to` window.
-/// The backend flattens `EventResponse` into this shape and, for a
+/// The backend flattens `OccurrenceEvent` into this shape and, for a
 /// recurring task, overrides `completed_at` with *that occurrence's*
 /// completion (from `event_occurrence_completions`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct OccurrenceResponse {
     #[serde(flatten)]
-    pub event: EventResponse,
+    pub event: OccurrenceEvent,
     pub occurrence_starts_at: DateTime<Utc>,
     pub occurrence_ends_at: DateTime<Utc>,
 }

@@ -2498,18 +2498,33 @@ async fn an_import_counts_for_each_member_the_events_they_see(db: PgPool) {
     );
 }
 
-/// A 500-character title broken by new lines is stored, and its
-/// notifications stay one line within the column's 300 characters.
+/// A title broken by new lines keeps its notifications on one line within
+/// the column's 300 characters: one at the 200 characters the API accepts
+/// (#1066), and one of 500 stored before that bound, which the change and
+/// the deletion read from the row.
 #[sqlx::test]
 async fn a_long_title_still_fits_the_notification(db: PgPool) {
     let f = family(&db).await;
     let title = format!(
         "{}\n{}\r\n{}",
+        "t".repeat(99),
+        "u".repeat(50),
+        "v".repeat(48)
+    );
+    assert_eq!(title.chars().count(), 200);
+    let event = create_event(&f, &f.owner, json!({ "title": title })).await;
+    let stored = format!(
+        "{}\n{}\r\n{}",
         "t".repeat(200),
         "u".repeat(200),
         "v".repeat(98)
     );
-    let event = create_event(&f, &f.owner, json!({ "title": title })).await;
+    sqlx::query("UPDATE events SET title = $1 WHERE id = $2::uuid")
+        .bind(&stored)
+        .bind(&event)
+        .execute(&db)
+        .await
+        .unwrap();
     patch_event(&f, &f.owner, &event, json!({"location": "Parc"})).await;
     delete_event(&f, &f.owner, &event, "").await;
     let bodies: Vec<String> =

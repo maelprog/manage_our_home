@@ -1270,12 +1270,11 @@ mod tests {
     fn timed(title: &str, starts: &str, ends: &str) -> OccurrenceResponse {
         let utc = |at: &str| paris_local_to_utc(at).unwrap();
         OccurrenceResponse {
-            event: manage_our_home_shared::dto::agenda::EventResponse {
+            event: manage_our_home_shared::dto::agenda::OccurrenceEvent {
                 id: Uuid::from_u128(1),
                 group_id: Uuid::nil(),
                 created_by: Uuid::from_u128(7),
                 title: title.to_string(),
-                description: None,
                 location: None,
                 starts_at: utc(starts),
                 ends_at: utc(ends),

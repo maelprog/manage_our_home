@@ -32,7 +32,9 @@
 //! holiday are text, not links, and name no member.
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
-use manage_our_home_shared::dto::agenda::{EventResponse, NationalDayResponse, OccurrenceResponse};
+use manage_our_home_shared::dto::agenda::{
+    NationalDayResponse, OccurrenceEvent, OccurrenceResponse,
+};
 use manage_our_home_shared::dto::groups::GroupMember;
 use manage_our_home_shared::validation::agenda::normalize_all_day;
 use uuid::Uuid;
@@ -162,7 +164,7 @@ pub(crate) fn hidden(slots: &[Option<Slot>], col: usize, cap: usize) -> usize {
 /// Whether an event concerns the visitor: they are among its assignees, or
 /// it has none and they created it — the people `calendar::people` names,
 /// read off the ids rather than the roster, which may not be readable.
-pub(crate) fn concerns(event: &EventResponse, me: Uuid) -> bool {
+pub(crate) fn concerns(event: &OccurrenceEvent, me: Uuid) -> bool {
     if event.assignee_ids.is_empty() {
         event.created_by == me
     } else {
@@ -425,12 +427,11 @@ mod tests {
         assignees: &[u128],
     ) -> OccurrenceResponse {
         OccurrenceResponse {
-            event: EventResponse {
+            event: OccurrenceEvent {
                 id: Uuid::from_u128(id),
                 group_id: Uuid::nil(),
                 created_by: Uuid::from_u128(99),
                 title: title.to_string(),
-                description: None,
                 location: None,
                 starts_at: starts,
                 ends_at: ends,

@@ -1100,17 +1100,16 @@ mod tests {
 
     // -- the page's parts ----------------------------------------------------
 
-    use manage_our_home_shared::dto::agenda::EventResponse;
+    use manage_our_home_shared::dto::agenda::OccurrenceEvent;
     use uuid::Uuid;
 
     fn occ(title: &str, all_day: bool, s: DateTime<Utc>, e: DateTime<Utc>) -> OccurrenceResponse {
         OccurrenceResponse {
-            event: EventResponse {
+            event: OccurrenceEvent {
                 id: Uuid::from_u128(1),
                 group_id: Uuid::nil(),
                 created_by: Uuid::from_u128(7),
                 title: title.to_string(),
-                description: None,
                 location: None,
                 starts_at: s,
                 ends_at: e,

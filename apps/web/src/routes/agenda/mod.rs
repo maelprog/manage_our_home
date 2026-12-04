@@ -723,7 +723,6 @@ mod tests {
             "group_id": id,
             "created_by": id,
             "title": title,
-            "description": null,
             "location": null,
             "starts_at": "2026-10-20T08:00:00Z",
             "ends_at": "2026-10-20T09:00:00Z",
