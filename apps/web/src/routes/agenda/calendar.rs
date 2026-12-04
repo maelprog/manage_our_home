@@ -1381,7 +1381,7 @@ fn day_panel(
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use manage_our_home_shared::dto::agenda::EventResponse;
+    use manage_our_home_shared::dto::agenda::OccurrenceEvent;
     use uuid::Uuid;
 
     // -- notices_html (#455) -------------------------------------------
@@ -1467,12 +1467,11 @@ mod tests {
     fn occurrence(hour: u32, title: &str) -> OccurrenceResponse {
         let starts = Utc.with_ymd_and_hms(2026, 7, 15, hour, 0, 0).unwrap();
         OccurrenceResponse {
-            event: EventResponse {
+            event: OccurrenceEvent {
                 id: Uuid::from_u128(u128::from(hour)),
                 group_id: Uuid::nil(),
                 created_by: Uuid::nil(),
                 title: title.to_string(),
-                description: None,
                 location: None,
                 starts_at: starts,
                 ends_at: starts,
@@ -1920,7 +1919,6 @@ mod tests {
                             "group_id": gid,
                             "created_by": gid,
                             "title": title,
-                            "description": null,
                             "location": null,
                             "starts_at": "2026-10-20T08:00:00Z",
                             "ends_at": "2026-10-20T09:00:00Z",

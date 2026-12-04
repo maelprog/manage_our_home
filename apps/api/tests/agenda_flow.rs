@@ -6277,3 +6277,320 @@ async fn a_series_cut_into_the_other_kind_keeps_its_exclusions_and_completions(d
         assert_eq!(listed, expected, "all_day {was_all_day}: listed");
     }
 }
+
+/// #918, constat 4 (test rouge de la branche `test/918-red-entrees`, repris
+/// tel quel) : ni le titre, ni la description, ni le lieu d'un événement
+/// n'avaient de borne de longueur ; seul le corps de 2 MiB
+/// (`DefaultBodyLimit`) les arrêtait. Une description de 512 KiB sur une
+/// règle quotidienne faisait répondre à `GET /groups/{id}/events` 1 004
+/// occurrences qui la recopiaient chacune (525 Mo de JSON sur le banc).
+/// Attendu : un texte d'un million de caractères est refusé (400), comme un
+/// message au-delà de 4 000.
+#[sqlx::test]
+async fn pentest_918_an_event_text_of_a_million_characters_is_refused(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie = register_verify_login(
+        &router,
+        &db,
+        "pentest-918-amp@example.test",
+        "owner-password1",
+    )
+    .await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let long = "d".repeat(1_000_000);
+    for field in ["title", "description", "location"] {
+        let mut body = serde_json::json!({
+            "title": "Amplification",
+            "starts_at": "2026-01-01T09:00:00Z",
+            "ends_at": "2026-01-01T10:00:00Z",
+            "rrule": "FREQ=DAILY",
+        });
+        body[field] = serde_json::Value::String(long.clone());
+        let res = call(
+            &router,
+            Method::POST,
+            &format!("/groups/{group_id}/events"),
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "{field} of 1 000 000 characters"
+        );
+    }
+}
+
+/// The bounds of #1066, on both routes that write an event: 200 characters
+/// for the title and the location, 4 000 for the description. At the bound
+/// is stored, one character past it is a 400 naming the field — on `POST`
+/// and on `PATCH`, the latter also scoped to one occurrence of a series,
+/// which writes a new event (`split_series`).
+#[sqlx::test]
+async fn an_event_text_past_its_bound_is_refused_on_create_and_on_update(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "bounds-1066@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let bounds = [
+        ("title", 200, "title_too_long"),
+        ("description", 4000, "description_too_long"),
+        ("location", 200, "location_too_long"),
+    ];
+    let base = || {
+        serde_json::json!({
+            "title": "Piscine",
+            "starts_at": "2026-01-05T09:00:00Z",
+            "ends_at": "2026-01-05T10:00:00Z",
+            "rrule": "FREQ=WEEKLY",
+        })
+    };
+
+    for (field, bound, code) in bounds {
+        // Two-byte characters: the bound counts characters, not bytes.
+        let at_bound = "é".repeat(bound);
+        let past = "é".repeat(bound + 1);
+
+        let mut body = base();
+        body[field] = serde_json::Value::String(past.clone());
+        let refused = call(
+            &router,
+            Method::POST,
+            &format!("/groups/{group_id}/events"),
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_status(&refused, StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(refused).await["error"], code, "POST {field}");
+
+        let mut body = base();
+        body[field] = serde_json::Value::String(at_bound.clone());
+        let created = call(
+            &router,
+            Method::POST,
+            &format!("/groups/{group_id}/events"),
+            Some(&cookie),
+            Some(body),
+        )
+        .await;
+        assert_status(&created, StatusCode::CREATED);
+        let created = json_body(created).await;
+        assert_eq!(
+            created[field],
+            at_bound.as_str(),
+            "POST {field} at the bound"
+        );
+        let event_id = created["id"].as_str().unwrap().to_string();
+
+        for scope in ["all", "this"] {
+            let mut patch = serde_json::json!({ "scope": scope });
+            if scope == "this" {
+                patch["occurrence_at"] = serde_json::json!("2026-01-12T09:00:00Z");
+            }
+            patch[field] = serde_json::Value::String(past.clone());
+            let refused = call(
+                &router,
+                Method::PATCH,
+                &format!("/groups/{group_id}/events/{event_id}"),
+                Some(&cookie),
+                Some(patch),
+            )
+            .await;
+            assert_status(&refused, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                json_body(refused).await["error"],
+                code,
+                "PATCH {field} scope {scope}"
+            );
+        }
+
+        let mut patch = serde_json::json!({});
+        patch[field] = serde_json::Value::String(at_bound.clone());
+        let updated = call(
+            &router,
+            Method::PATCH,
+            &format!("/groups/{group_id}/events/{event_id}"),
+            Some(&cookie),
+            Some(patch),
+        )
+        .await;
+        assert_status(&updated, StatusCode::OK);
+    }
+}
+
+async fn list_window(
+    router: &axum::Router,
+    cookie: &str,
+    group_id: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> axum::response::Response {
+    call(
+        router,
+        Method::GET,
+        &format!(
+            "/groups/{group_id}/events?from={}&to={}",
+            urlenc(&from.to_rfc3339()),
+            urlenc(&to.to_rfc3339())
+        ),
+        Some(cookie),
+        None,
+    )
+    .await
+}
+
+/// #1066: the window is capped at 366 days. A leap year is served, a second
+/// more is `range_too_wide`, and so is the nine-year window of the pentest.
+#[sqlx::test]
+async fn the_list_window_is_capped_at_a_leap_year(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "window-1066@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let from = Utc.with_ymd_and_hms(2028, 1, 1, 0, 0, 0).unwrap();
+
+    let served = list_window(
+        &router,
+        &cookie,
+        &group_id,
+        from,
+        from + Duration::days(366),
+    )
+    .await;
+    assert_status(&served, StatusCode::OK);
+
+    for to in [
+        from + Duration::days(366) + Duration::seconds(1),
+        Utc.with_ymd_and_hms(2037, 1, 1, 0, 0, 0).unwrap(),
+    ] {
+        let refused = list_window(&router, &cookie, &group_id, from, to).await;
+        assert_status(&refused, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(refused).await["error"],
+            "range_too_wide",
+            "to {to}"
+        );
+    }
+}
+
+/// #1066, the pentest's scenario under the new bounds: an hourly series
+/// with a title, a location and a description at their bounds unrolls into
+/// the 1 000 occurrences `recurrence::MAX_OCCURRENCES` allows, in a window
+/// of a year. No occurrence carries the description, which stays readable on
+/// the event; the answer is measured and held under 1 MiB.
+#[sqlx::test]
+async fn a_list_of_a_thousand_occurrences_at_the_bounds_stays_under_a_mebibyte(db: PgPool) {
+    use http_body_util::BodyExt;
+
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "size-1066@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let description = "d".repeat(4000);
+    let created = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/events"),
+        Some(&cookie),
+        Some(serde_json::json!({
+            "title": "t".repeat(200),
+            "location": "l".repeat(200),
+            "description": description,
+            "starts_at": "2026-01-01T09:00:00Z",
+            "ends_at": "2026-01-01T10:00:00Z",
+            "rrule": "FREQ=HOURLY",
+        })),
+    )
+    .await;
+    assert_status(&created, StatusCode::CREATED);
+    let event_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let from = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let list = list_window(
+        &router,
+        &cookie,
+        &group_id,
+        from,
+        from + Duration::days(366),
+    )
+    .await;
+    assert_status(&list, StatusCode::OK);
+    let bytes = list.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let occurrences = body["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 1000);
+    assert!(occurrences.iter().all(|o| o.get("description").is_none()));
+    println!(
+        "#1066: {} occurrences, {} bytes",
+        occurrences.len(),
+        bytes.len()
+    );
+    assert!(bytes.len() < 1024 * 1024, "{} bytes", bytes.len());
+
+    let event = call(
+        &router,
+        Method::GET,
+        &format!("/groups/{group_id}/events/{event_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&event, StatusCode::OK);
+    assert_eq!(json_body(event).await["description"], description.as_str());
+}
+
+/// #1066: an event stored before the bounds, its description far past
+/// 4 000 characters, no longer weighs on the list — the description is not
+/// copied into its occurrences.
+#[sqlx::test]
+async fn a_description_stored_before_the_bound_is_not_copied_into_the_list(db: PgPool) {
+    use http_body_util::BodyExt;
+
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "legacy-1066@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    let created = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/events"),
+        Some(&cookie),
+        Some(serde_json::json!({
+            "title": "Ancien",
+            "starts_at": "2026-01-01T09:00:00Z",
+            "ends_at": "2026-01-01T10:00:00Z",
+            "rrule": "FREQ=DAILY",
+        })),
+    )
+    .await;
+    assert_status(&created, StatusCode::CREATED);
+    let event_id: Uuid = json_body(created).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query("UPDATE events SET description = $1 WHERE id = $2")
+        .bind("d".repeat(512 * 1024))
+        .bind(event_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let from = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+    let list = list_window(
+        &router,
+        &cookie,
+        &group_id,
+        from,
+        from + Duration::days(366),
+    )
+    .await;
+    assert_status(&list, StatusCode::OK);
+    let bytes = list.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["occurrences"].as_array().unwrap().len(), 366);
+    println!("#1066 legacy: {} bytes", bytes.len());
+    assert!(bytes.len() < 512 * 1024, "{} bytes", bytes.len());
+}

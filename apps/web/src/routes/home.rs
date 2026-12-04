@@ -1206,7 +1206,7 @@ pub use crate::layout::CurrentUserOpt;
 mod pure_logic_tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use manage_our_home_shared::dto::agenda::EventResponse;
+    use manage_our_home_shared::dto::agenda::OccurrenceEvent;
 
     /// An occurrence spanning `starts` → `ends`, flagged `all_day` or not.
     /// The two are separate parameters on purpose: a fixture that always
@@ -1221,12 +1221,11 @@ mod pure_logic_tests {
         title: &str,
     ) -> OccurrenceResponse {
         OccurrenceResponse {
-            event: EventResponse {
+            event: OccurrenceEvent {
                 id: Uuid::from_u128(starts.timestamp() as u128),
                 group_id: Uuid::nil(),
                 created_by: Uuid::nil(),
                 title: title.to_string(),
-                description: None,
                 location: None,
                 starts_at: starts,
                 ends_at: ends,

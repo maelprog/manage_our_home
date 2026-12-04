@@ -93,13 +93,32 @@ pub struct EventResponse {
     pub is_private: bool,
 }
 
+/// Bounds on an event's texts, in characters (#1066, pentest #918). Only the
+/// 2 MiB request body stopped them before, and `list_events` copied the
+/// whole event into each of up to 1 000 occurrences. The description gets
+/// the bound of a message (`messagerie::messages::MAX_CONTENT_CHARS`).
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_LOCATION_CHARS: usize = 200;
+const MAX_DESCRIPTION_CHARS: usize = 4000;
+
+/// The widest `[from, to]` window `list_events` serves, in days: a whole
+/// leap year, the cap `GET /groups/:id/national-days` already applies
+/// (`MAX_NATIONAL_DAYS_SPAN_DAYS`). The widest windows `apps/web` asks for
+/// are the 61 days of the dashboard and of a recurring task's upcoming
+/// occurrences (`home.rs`, `agenda/detail.rs`) (#1066).
+const MAX_RANGE_DAYS: i64 = 366;
+
 /// `title` is `None` when the request does not carry one at all — a PATCH
 /// leaving the stored title alone (`COALESCE($3, title)` below). `all_day` is
 /// the flag the row will be stored with: an all-day series is unrolled on
 /// another anchor, and its rule has to be checked on that one
-/// (`recurrence::validate`, #161).
+/// (`recurrence::validate`, #161). `description` and `location` are `None`
+/// when the request does not carry them; each text is checked against its
+/// bound in characters, as stored (#1066).
 fn validate_request(
     title: Option<&str>,
+    description: Option<&str>,
+    location: Option<&str>,
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     all_day: bool,
@@ -112,6 +131,17 @@ fn validate_request(
     // same strings.
     if title.is_some_and(|t| t.trim().is_empty()) {
         return Err(AppError::BadRequest("title_required".into()));
+    }
+    let too_long =
+        |text: Option<&str>, bound: usize| text.is_some_and(|t| t.chars().count() > bound);
+    if too_long(title, MAX_TITLE_CHARS) {
+        return Err(AppError::BadRequest("title_too_long".into()));
+    }
+    if too_long(description, MAX_DESCRIPTION_CHARS) {
+        return Err(AppError::BadRequest("description_too_long".into()));
+    }
+    if too_long(location, MAX_LOCATION_CHARS) {
+        return Err(AppError::BadRequest("location_too_long".into()));
     }
     if ends_at < starts_at {
         return Err(AppError::BadRequest("ends_at_before_starts_at".into()));
@@ -168,7 +198,7 @@ fn normalized_bounds(
     request_body = CreateEventRequest,
     responses(
         (status = 201, description = "Event created", body = EventResponse),
-        (status = 400, description = "`title_required`, `ends_at_before_starts_at` or `invalid_rrule`", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 400, description = "`title_required`, `title_too_long`, `description_too_long`, `location_too_long`, `ends_at_before_starts_at` or `invalid_rrule`", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
     security(("session_cookie" = [])),
@@ -184,6 +214,8 @@ pub async fn create_event(
     // repaired into a valid day.
     validate_request(
         Some(&body.title),
+        body.description.as_deref(),
+        body.location.as_deref(),
         body.starts_at,
         body.ends_at,
         body.all_day,
@@ -499,10 +531,32 @@ pub struct RangeQuery {
     pub to: DateTime<Utc>,
 }
 
+/// The event an occurrence of the list belongs to: `EventResponse` without
+/// its `description` (#1066). A series unrolls into up to 1 000 occurrences,
+/// and each one carried the whole description again: one daily event with a
+/// 512 KiB description made a 525 MB answer (pentest #918). The description
+/// is read on the event itself (`get_event`).
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct OccurrenceEvent {
+    pub id: Uuid,
+    pub group_id: Uuid,
+    pub created_by: Uuid,
+    pub title: String,
+    pub location: Option<String>,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub all_day: bool,
+    pub is_task: bool,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub rrule: Option<String>,
+    pub assignee_ids: Vec<Uuid>,
+    pub is_private: bool,
+}
+
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct OccurrenceResponse {
     #[serde(flatten)]
-    pub event: EventResponse,
+    pub event: OccurrenceEvent,
     pub occurrence_starts_at: DateTime<Utc>,
     pub occurrence_ends_at: DateTime<Utc>,
 }
@@ -553,6 +607,47 @@ fn row_spans(
     }
 }
 
+/// The checks `list_events` applies to its window: `to` before `from` is
+/// `to_before_from`, wider than [`MAX_RANGE_DAYS`] is `range_too_wide`
+/// (#1066). Unbounded, one GET over nine years unrolled every daily series
+/// into its 1 000 occurrences.
+fn validate_range(from: DateTime<Utc>, to: DateTime<Utc>) -> AppResult<()> {
+    if to < from {
+        return Err(AppError::BadRequest("to_before_from".into()));
+    }
+    if to - from > chrono::Duration::days(MAX_RANGE_DAYS) {
+        return Err(AppError::BadRequest("range_too_wide".into()));
+    }
+    Ok(())
+}
+
+fn occurrence_response(
+    base: &EventResponse,
+    occurrence_starts_at: DateTime<Utc>,
+    occurrence_ends_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
+) -> OccurrenceResponse {
+    OccurrenceResponse {
+        event: OccurrenceEvent {
+            id: base.id,
+            group_id: base.group_id,
+            created_by: base.created_by,
+            title: base.title.clone(),
+            location: base.location.clone(),
+            starts_at: base.starts_at,
+            ends_at: base.ends_at,
+            all_day: base.all_day,
+            is_task: base.is_task,
+            completed_at,
+            rrule: base.rrule.clone(),
+            assignee_ids: base.assignee_ids.clone(),
+            is_private: base.is_private,
+        },
+        occurrence_starts_at,
+        occurrence_ends_at,
+    }
+}
+
 /// AC: lists events (and tasks, since tasks are events) visible in
 /// `[from, to]`, expanding any recurring event's occurrences on the fly
 /// rather than materializing them in the DB.
@@ -566,7 +661,7 @@ fn row_spans(
     ),
     responses(
         (status = 200, description = "The occurrences between `from` and `to`, recurrences expanded", body = crate::api_docs::schemas::OccurrenceList),
-        (status = 400, description = "`to_before_from`", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 400, description = "`to_before_from`, or `range_too_wide` past 366 days", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
     security(("session_cookie" = [])),
@@ -577,9 +672,7 @@ pub async fn list_events(
     Path(group_id): Path<Uuid>,
     Query(range): Query<RangeQuery>,
 ) -> AppResult<impl IntoResponse> {
-    if range.to < range.from {
-        return Err(AppError::BadRequest("to_before_from".into()));
-    }
+    validate_range(range.from, range.to)?;
 
     let mut tx = scoped_tx(&state.db, group_id, auth.user_id).await?;
     require_role(&mut tx, group_id, auth.user_id).await?;
@@ -671,26 +764,12 @@ pub async fn list_events(
             } else {
                 None
             };
-            occurrences.push(OccurrenceResponse {
-                event: EventResponse {
-                    id: base.id,
-                    group_id: base.group_id,
-                    created_by: base.created_by,
-                    title: base.title.clone(),
-                    description: base.description.clone(),
-                    location: base.location.clone(),
-                    starts_at: base.starts_at,
-                    ends_at: base.ends_at,
-                    all_day: base.all_day,
-                    is_task: base.is_task,
-                    completed_at,
-                    rrule: base.rrule.clone(),
-                    assignee_ids: base.assignee_ids.clone(),
-                    is_private: base.is_private,
-                },
+            occurrences.push(occurrence_response(
+                &base,
                 occurrence_starts_at,
                 occurrence_ends_at,
-            });
+                completed_at,
+            ));
         }
     }
 
@@ -708,7 +787,7 @@ pub async fn list_events(
     request_body = UpdateEventRequest,
     responses(
         (status = 200, description = "Event updated — or, under scope `this` or `this_and_following`, the event created in place of the occurrences changed", body = EventResponse),
-        (status = 400, description = "`title_required`, `ends_at_before_starts_at` or `invalid_rrule`, `completed_only_valid_for_tasks` or `occurrence_at_required_for_recurring_task`; under a scope other than `all`: `scope_requires_occurrence`, `scope_requires_recurring_event`, `scope_not_allowed_for_imported_event` or `occurrence_not_in_series`", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 400, description = "`title_required`, `title_too_long`, `description_too_long`, `location_too_long`, `ends_at_before_starts_at` or `invalid_rrule`, `completed_only_valid_for_tasks` or `occurrence_at_required_for_recurring_task`; under a scope other than `all`: `scope_requires_occurrence`, `scope_requires_recurring_event`, `scope_not_allowed_for_imported_event` or `occurrence_not_in_series`", body = manage_our_home_shared::dto::auth::ErrorResponse),
         (status = 404, description = "`not_found`", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
@@ -873,6 +952,8 @@ pub async fn update_event(
     let all_day = body.all_day.unwrap_or(existing.all_day);
     validate_request(
         body.title.as_deref(),
+        body.description.as_deref(),
+        body.location.as_deref(),
         starts_at,
         ends_at,
         all_day,
@@ -1217,6 +1298,8 @@ async fn split_series(
     };
     validate_request(
         body.title.as_deref(),
+        body.description.as_deref(),
+        body.location.as_deref(),
         starts_at,
         ends_at,
         all_day,
@@ -1779,7 +1862,7 @@ mod tests {
     fn an_empty_title_is_refused() {
         let (s, e) = an_hour();
         assert_eq!(
-            refused_code(validate_request(Some(""), s, e, false, None)),
+            refused_code(validate_request(Some(""), None, None, s, e, false, None)),
             "title_required"
         );
     }
@@ -1788,7 +1871,7 @@ mod tests {
     fn a_title_of_spaces_is_refused() {
         let (s, e) = an_hour();
         assert_eq!(
-            refused_code(validate_request(Some("   "), s, e, false, None)),
+            refused_code(validate_request(Some("   "), None, None, s, e, false, None)),
             "title_required"
         );
     }
@@ -1802,6 +1885,8 @@ mod tests {
         assert_eq!(
             refused_code(validate_request(
                 Some("\u{00a0}\u{00a0}"),
+                None,
+                None,
                 s,
                 e,
                 false,
@@ -1814,7 +1899,7 @@ mod tests {
     #[test]
     fn a_title_padded_with_spaces_is_accepted() {
         let (s, e) = an_hour();
-        assert!(validate_request(Some("  Anniversaire  "), s, e, false, None).is_ok());
+        assert!(validate_request(Some("  Anniversaire  "), None, None, s, e, false, None).is_ok());
     }
 
     /// A PATCH that carries no `title` leaves the stored one alone, so there
@@ -1822,7 +1907,7 @@ mod tests {
     #[test]
     fn an_absent_title_is_not_checked() {
         let (s, e) = an_hour();
-        assert!(validate_request(None, s, e, false, None).is_ok());
+        assert!(validate_request(None, None, None, s, e, false, None).is_ok());
     }
 
     /// Both guards broken: the title is the one reported, so the client fixes
@@ -1831,7 +1916,7 @@ mod tests {
     fn a_blank_title_outranks_a_backwards_range() {
         let (s, e) = an_hour();
         assert_eq!(
-            refused_code(validate_request(Some(" "), e, s, false, None)),
+            refused_code(validate_request(Some(" "), None, None, e, s, false, None)),
             "title_required"
         );
     }
@@ -1840,9 +1925,183 @@ mod tests {
     fn a_backwards_range_under_a_valid_title_is_still_refused() {
         let (s, e) = an_hour();
         assert_eq!(
-            refused_code(validate_request(Some("Anniversaire"), e, s, false, None)),
+            refused_code(validate_request(
+                Some("Anniversaire"),
+                None,
+                None,
+                e,
+                s,
+                false,
+                None
+            )),
             "ends_at_before_starts_at"
         );
+    }
+
+    // -- validate_request: lengths (#1066) --------------------------------
+
+    /// Counted in characters, not bytes: 200 « é » are two hundred
+    /// characters and four hundred bytes.
+    #[test]
+    fn a_title_at_the_bound_is_accepted_in_characters() {
+        let (s, e) = an_hour();
+        let title = "é".repeat(MAX_TITLE_CHARS);
+        assert!(validate_request(Some(&title), None, None, s, e, false, None).is_ok());
+    }
+
+    #[test]
+    fn a_title_past_the_bound_is_refused() {
+        let (s, e) = an_hour();
+        let title = "a".repeat(MAX_TITLE_CHARS + 1);
+        assert_eq!(
+            refused_code(validate_request(
+                Some(&title),
+                None,
+                None,
+                s,
+                e,
+                false,
+                None
+            )),
+            "title_too_long"
+        );
+    }
+
+    #[test]
+    fn a_description_at_the_bound_is_accepted() {
+        let (s, e) = an_hour();
+        let text = "é".repeat(MAX_DESCRIPTION_CHARS);
+        assert!(validate_request(Some("Dîner"), Some(&text), None, s, e, false, None).is_ok());
+    }
+
+    #[test]
+    fn a_description_past_the_bound_is_refused() {
+        let (s, e) = an_hour();
+        let text = "a".repeat(MAX_DESCRIPTION_CHARS + 1);
+        assert_eq!(
+            refused_code(validate_request(
+                Some("Dîner"),
+                Some(&text),
+                None,
+                s,
+                e,
+                false,
+                None
+            )),
+            "description_too_long"
+        );
+    }
+
+    #[test]
+    fn a_location_at_the_bound_is_accepted() {
+        let (s, e) = an_hour();
+        let text = "é".repeat(MAX_LOCATION_CHARS);
+        assert!(validate_request(Some("Dîner"), None, Some(&text), s, e, false, None).is_ok());
+    }
+
+    #[test]
+    fn a_location_past_the_bound_is_refused() {
+        let (s, e) = an_hour();
+        let text = "a".repeat(MAX_LOCATION_CHARS + 1);
+        assert_eq!(
+            refused_code(validate_request(
+                Some("Dîner"),
+                None,
+                Some(&text),
+                s,
+                e,
+                false,
+                None
+            )),
+            "location_too_long"
+        );
+    }
+
+    /// A PATCH that changes only the description is checked on it alone:
+    /// the stored title is not in the request.
+    #[test]
+    fn a_description_past_the_bound_is_refused_without_a_title() {
+        let (s, e) = an_hour();
+        let text = "a".repeat(MAX_DESCRIPTION_CHARS + 1);
+        assert_eq!(
+            refused_code(validate_request(None, Some(&text), None, s, e, false, None)),
+            "description_too_long"
+        );
+    }
+
+    #[test]
+    fn the_bounds_are_the_ones_arbitrated() {
+        assert_eq!(
+            (MAX_TITLE_CHARS, MAX_LOCATION_CHARS, MAX_DESCRIPTION_CHARS),
+            (200, 200, 4000)
+        );
+    }
+
+    // -- validate_range (#1066) -------------------------------------------
+
+    #[test]
+    fn a_window_of_a_leap_year_is_accepted() {
+        let from = utc(2028, 1, 1, 0, 0);
+        assert!(validate_range(from, from + chrono::Duration::days(MAX_RANGE_DAYS)).is_ok());
+    }
+
+    #[test]
+    fn a_window_a_second_past_the_cap_is_refused() {
+        let from = utc(2028, 1, 1, 0, 0);
+        let to = from + chrono::Duration::days(MAX_RANGE_DAYS) + chrono::Duration::seconds(1);
+        assert_eq!(refused_code(validate_range(from, to)), "range_too_wide");
+    }
+
+    #[test]
+    fn the_pentest_window_of_nine_years_is_refused() {
+        assert_eq!(
+            refused_code(validate_range(utc(2026, 1, 1, 0, 0), utc(2035, 1, 1, 0, 0))),
+            "range_too_wide"
+        );
+    }
+
+    #[test]
+    fn a_backwards_window_is_still_to_before_from() {
+        let from = utc(2026, 1, 2, 0, 0);
+        assert_eq!(
+            refused_code(validate_range(from, utc(2026, 1, 1, 0, 0))),
+            "to_before_from"
+        );
+    }
+
+    #[test]
+    fn the_range_cap_is_a_leap_year() {
+        assert_eq!(MAX_RANGE_DAYS, 366);
+    }
+
+    // -- OccurrenceResponse (#1066) ---------------------------------------
+
+    /// The description is read on the event (`GET …/events/:id`), never
+    /// copied into each of its occurrences.
+    #[test]
+    fn an_occurrence_does_not_carry_the_description() {
+        let at = utc(2026, 9, 10, 8, 0);
+        let row = EventRow {
+            id: uid(1),
+            group_id: uid(2),
+            created_by: uid(3),
+            title: "Piscine".into(),
+            description: Some("Prendre le bonnet".into()),
+            location: Some("Bassin".into()),
+            starts_at: at,
+            ends_at: at,
+            all_day: false,
+            is_task: false,
+            completed_at: None,
+            rrule: None,
+            is_private: false,
+            exdates: Vec::new(),
+        };
+        let occurrence = occurrence_response(&event_response(row, vec![uid(3)]), at, at, None);
+        let json = serde_json::to_value(&occurrence).unwrap();
+        assert!(json.get("description").is_none(), "{json}");
+        assert_eq!(json["title"], "Piscine");
+        assert_eq!(json["location"], "Bassin");
     }
 
     // -- row_spans (#161) -------------------------------------------------
