@@ -358,10 +358,20 @@ async fn read_picture(
     let (picture, _permit) = if factor > 1 && enlargeable(&bytes, kind) {
         // Under the reading's permit too, for the same reason; the
         // picture is small enough to be read whole (`UPSCALED_MAX_PIXELS`).
+        // Past the bounds of the readers made here (a JPEG side past
+        // `avatar::MAX_JPEG_SIDE`, its progressive coefficients past
+        // theirs, a PNG side past `MAX_REDUCED_PNG_SIDE`), it goes to
+        // Tesseract as it is, as it did before #1083: under `MAX_PIXELS`.
         let until = deadline.into_std();
-        let (enlarged, permit) =
-            blocking_under(permit, move || enlarge(&bytes, kind, factor, until)).await?;
-        (Bytes::from(enlarged?), permit)
+        let ((enlarged, bytes), permit) = blocking_under(permit, move || {
+            (enlarge(&bytes, kind, factor, until), bytes)
+        })
+        .await?;
+        match enlarged {
+            Ok(enlarged) => (Bytes::from(enlarged), permit),
+            Err(ExtractError::ImageTooLarge) => (bytes, permit),
+            Err(e) => return Err(e),
+        }
     } else if u64::from(width) * u64::from(height) <= MAX_PIXELS {
         (bytes, permit)
     } else {

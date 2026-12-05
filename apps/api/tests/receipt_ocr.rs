@@ -193,6 +193,79 @@ async fn a_low_resolution_ticket_is_enlarged_and_read_better() {
     assert_printed(&after);
 }
 
+/// A white JPEG `jpeg-encoder` draws row by row, in grey or CMYK.
+struct White {
+    width: u16,
+    height: u16,
+    colour: JpegColorType,
+}
+
+impl ImageBuffer for White {
+    fn get_jpeg_color_type(&self) -> JpegColorType {
+        self.colour
+    }
+
+    fn width(&self) -> u16 {
+        self.width
+    }
+
+    fn height(&self) -> u16 {
+        self.height
+    }
+
+    fn fill_buffers(&self, _y: u16, buffers: &mut [Vec<u8>; 4]) {
+        let white: &[u8] = match self.colour {
+            JpegColorType::Luma => &[255],
+            _ => &[0, 0, 0, 0],
+        };
+        for _ in 0..self.width {
+            for (buffer, &value) in buffers.iter_mut().zip(white) {
+                buffer.push(value);
+            }
+        }
+    }
+}
+
+/// A narrow picture past the bounds of the readers made here — a side
+/// past `avatar::MAX_JPEG_SIDE`, progressive coefficients past
+/// `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES` — is not enlarged but
+/// read as it is, as it was before #1083: not refused.
+#[tokio::test]
+#[serial]
+async fn a_narrow_picture_past_the_enlargement_bounds_is_read_as_it_is() {
+    if !readers_present("a_narrow_picture_past_the_enlargement_bounds_is_read_as_it_is") {
+        return;
+    }
+    for (label, picture, progressive) in [
+        (
+            "grey JPEG 100x20000",
+            White {
+                width: 100,
+                height: 20_000,
+                colour: JpegColorType::Luma,
+            },
+            false,
+        ),
+        (
+            "CMYK progressive JPEG 245x12200",
+            White {
+                width: 245,
+                height: 12_200,
+                colour: JpegColorType::Cmyk,
+            },
+            true,
+        ),
+    ] {
+        let mut jpeg = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 85);
+        encoder.set_sampling_factor(SamplingFactor::F_1_1);
+        encoder.set_progressive(progressive);
+        encoder.encode_image(picture).unwrap();
+        let outcome = extract_text(Bytes::from(jpeg), "image/jpeg").await;
+        assert!(outcome.is_ok(), "{label}: {outcome:?}");
+    }
+}
+
 /// The ticket of `receipt.png`, each pixel made a `scale` × `scale` block,
 /// on a white `width` × `height` page: a picture of any size, drawn row by
 /// row.
