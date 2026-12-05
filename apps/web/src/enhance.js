@@ -1274,7 +1274,12 @@
   // Audio, no file, and a vibration where there is one — until « Arrêter ».
   // The step shown and the timers, by the time they end, are kept per
   // recipe in localStorage (`mhome.cuisine.<id>`) so that leaving the page
-  // and coming back finds them; « Terminer » forgets them. With them, the
+  // and coming back finds them; « Terminer » forgets them. Opening the page
+  // with nothing kept, or after « Quitter le mode cuisine », starts a
+  // cooking: it is kept at once, and until « Terminer » or « Quitter »
+  // (`data-cook-quit`, which marks it `ended` and keeps its timers, still
+  // ringing elsewhere) the Cuisine tab leads back here (#1085,
+  // `cook-watch.js`, `resume`). With them, the
   // recipe's title (`data-cook-title`) and this page's address: the other
   // pages watch the timers too (#1018, `cook-watch.js`), and that script
   // sends the browser's notification, here as anywhere.
@@ -1508,6 +1513,27 @@
 
   document.addEventListener("visibilitychange", cookWake);
   window.addEventListener("pageshow", cookWake);
+
+  // Marks what is kept `ended` (« Quitter le mode cuisine ») or, given
+  // nothing, not any more; the rest is left as it is.
+  function cookEnded(at) {
+    try {
+      var kept = JSON.parse(localStorage.getItem(COOK + cooking.id));
+      if (!kept || typeof kept !== "object") return;
+      if (at) kept.ended = at;
+      else delete kept.ended;
+      localStorage.setItem(COOK + cooking.id, JSON.stringify(kept));
+    } catch (e) {}
+  }
+
+  // Back from the history after « Quitter » (back/forward cache): the page
+  // is shown again as it was left, so the cooking goes on — kept again, and
+  // the Cuisine tab leads back here (#1085).
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted || !cooking || !cooking.quit) return;
+    cooking.over = cooking.quit = false;
+    cookEnded(0);
+  });
   window.addEventListener("pagehide", function () {
     try {
       if (wakeLock && wakeLock !== true) wakeLock.release();
@@ -1563,6 +1589,9 @@
       cookRows();
       cookSave();
       cookRing();
+    } else if (closest(target, "[data-cook-quit]")) {
+      cooking.over = cooking.quit = true;
+      cookEnded(Date.now());
     } else if (closest(target, "[data-cook-end]")) {
       cooking.over = true;
       try {
@@ -1631,6 +1660,8 @@
     root.querySelector("[data-cook-plain]").hidden = true;
     ui.hidden = false;
     cookShow(Number(kept.step) || 0, true);
+    // A cooking starts: kept at once, without its `ended`.
+    if (!kept.at || kept.ended) cookSave();
     cookRows();
     cookTick();
     setInterval(cookTick, 500);
