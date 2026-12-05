@@ -483,8 +483,10 @@ pub fn app_header(
 }
 
 /// The segment at the head of the stocks and the recipes (#523): the
-/// phone's Cuisine tab opens the stocks, and this is how it reaches the
-/// recipes. A PC has both in its sidebar, so the stylesheet keeps the
+/// phone's Cuisine tab opens the stocks — or, while a recipe is being
+/// cooked, its Cuisiner page (#1085, `cook-watch.js`), the stocks then
+/// staying one tap away through this segment — and this is how it reaches
+/// the recipes. A PC has both in its sidebar, so the stylesheet keeps the
 /// segment to phones. The link of the page it is on carries
 /// `aria-current="page"`.
 pub fn kitchen_segment(current_path: &str) -> String {
