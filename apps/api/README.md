@@ -228,7 +228,7 @@ Seven other things run on this pool, and none is a request handler:
   into it (#293), `INSERT`s into `notifications` (#534), and after each
   push `DELETE`s or `UPDATE`s the device's `push_subscriptions` row
   (#306); the expiry pass below `INSERT`s into `notifications` (#534).
-  Of the eleven purged tables only `invitations`, `notifications` and
+  Of the eleven tables this first step purges, only `invitations`, `notifications` and
   `library_reports` are RLS'd at all, all three `FORCE ROW LEVEL SECURITY`:
   with no `app.group_id` nor `app.user_id` set, their `DELETE` on the
   runtime role matches **no row** and the pass would
@@ -237,7 +237,16 @@ Seven other things run on this pool, and none is a request handler:
   guard as the reconcile pass — `rolsuper OR rolbypassrls` on its own
   connection — and aborts the whole pass otherwise, the eight other
   tables included, logging `retention purge job failed` at ERROR once an
-  hour and deleting nothing;
+  hour and deleting nothing. The same pass then runs two more steps, each
+  in its own transaction behind its own `ensure_bypasses_rls`: the till
+  `receipts` past their use (#1042), and the anonymisation of the
+  unverified accounts past their week that authored content shared with
+  a family (#1068) — `account_purge::anonymise`, the account purge's own
+  operation below: it `UPDATE`s the `users` row and deletes the account's
+  personal rows in some twenty tables, `FORCE ROW LEVEL SECURITY` ones
+  among them (`group_members`, `message_read_state`, `event_assignees`,
+  `invitations`, `calendar_imports`, `receipts`). Both refuse a role
+  without `BYPASSRLS` as the first step does;
 - the **hourly account purge** (#139, `src/jobs/account_purge.rs`), which,
   for each account past its 30-day grace period, or deactivated by the
   superadmin for 2 years with no first reactivation request pending
