@@ -20,6 +20,10 @@
 //! read and never validated, after 24 hours; imported, once no expense
 //! names them, 30 days after the import ([`purge_receipts`]).
 //!
+//! Since #1068 it anonymises, as `account_purge` does, an unverified
+//! account past its week that cannot be deleted because it authored
+//! content shared with a family ([`anonymise_unverified_authors`]).
+//!
 //! The pass also deletes the login lock's counters past their own bound
 //! (`auth::throttle::purge_cutoff`, half an hour, #427): not a retention
 //! period of its own, the instant past which no counter can still count.
@@ -33,6 +37,7 @@ use tokio::time::{interval, MissedTickBehavior};
 
 use crate::attachment_reconcile::ensure_bypasses_rls;
 use crate::auth::session::SESSION_IDLE_TIMEOUT_DAYS;
+use crate::jobs::account_purge;
 use crate::jobs::single_runner::{exclusively, Job};
 use crate::storage::Storage;
 
@@ -135,7 +140,8 @@ pub struct AccountForRetention {
     /// meal, a selection, a grocery item, an expense, a group (#1042).
     /// Those keys have no `ON DELETE` (0075 gave one to the others): the
     /// content is the family's and stays (`account_purge`), so the account
-    /// has been used and is kept, as a member is.
+    /// is not deleted: it is anonymised instead
+    /// ([`AccountForRetention::is_anonymisable_unverified`], #1068).
     pub shared_content_author: bool,
     /// Deactivated by the superadmin: `account_purge` owns it, two years
     /// with a notice, and the address stays refused to `register`.
@@ -157,6 +163,23 @@ impl AccountForRetention {
             && !self.accepted_invitation
             && !self.receipt_uploader
             && !self.shared_content_author
+            && !self.deactivated
+            && !self.deleted
+    }
+
+    /// An unverified account that authored content shared with a family
+    /// cannot be deleted — that content stays, and its keys have no
+    /// `ON DELETE` — so once past the same week it is anonymised instead,
+    /// as `account_purge` does a deleted account (#1068, user's decision of
+    /// 2026-12-04). Every other mark of use, or of another job's ownership,
+    /// still keeps it; the receipts it uploaded go with the anonymisation.
+    pub fn is_anonymisable_unverified(&self, cutoffs: &RetentionCutoffs) -> bool {
+        self.shared_content_author
+            && !self.email_verified
+            && self.created_at < cutoffs.unverified_account
+            && !self.google_identity
+            && !self.group_member
+            && !self.accepted_invitation
             && !self.deactivated
             && !self.deleted
     }
@@ -257,8 +280,13 @@ pub async fn run(pool: PgPool, storage: Storage) {
     loop {
         ticker.tick().await;
         match scheduled_pass(&pool, &storage, RetentionCutoffs::at(Utc::now())).await {
-            Ok(Some((counts, receipts))) => {
-                tracing::info!(?counts, ?receipts, "retention purge pass done")
+            Ok(Some((counts, receipts, anonymised))) => {
+                tracing::info!(
+                    ?counts,
+                    ?receipts,
+                    unverified_authors_anonymised = anonymised,
+                    "retention purge pass done"
+                )
             }
             Ok(None) => tracing::debug!("retention purge pass skipped: another process runs it"),
             Err(e) => tracing::error!(error = ?e, "retention purge job failed"),
@@ -266,17 +294,19 @@ pub async fn run(pool: PgPool, storage: Storage) {
     }
 }
 
-/// [`purge`] then [`purge_receipts`], unless another process is running
-/// them (#426): `None` then, and nothing is deleted by this one.
+/// [`purge`], [`purge_receipts`] then [`anonymise_unverified_authors`]
+/// (the last count), unless another process is running them (#426):
+/// `None` then, and nothing is deleted by this one.
 pub async fn scheduled_pass(
     pool: &PgPool,
     storage: &Storage,
     cutoffs: RetentionCutoffs,
-) -> anyhow::Result<Option<(PurgeCounts, ReceiptPurgeCounts)>> {
+) -> anyhow::Result<Option<(PurgeCounts, ReceiptPurgeCounts, u64)>> {
     let pass = async {
         let counts = purge(pool, cutoffs).await?;
         let receipts = purge_receipts(pool, storage, cutoffs).await?;
-        anyhow::Ok((counts, receipts))
+        let anonymised = anonymise_unverified_authors(pool, storage, cutoffs).await?;
+        anyhow::Ok((counts, receipts, anonymised))
     };
     exclusively(pool, Job::RetentionPurge, pass).await
 }
@@ -315,57 +345,11 @@ pub async fn purge(pool: &PgPool, cutoffs: RetentionCutoffs) -> anyhow::Result<P
     // id. `FOR UPDATE` holds the rows, so an account cannot be verified,
     // linked to Google or join a group between the decision and the
     // delete. The `WHERE` only narrows the read; the rule is the Rust one.
-    let candidates = sqlx::query!(
-        r#"
-        SELECT u.id, u.created_at, u.email_verified,
-               EXISTS (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id)
-                   AS "google_identity!",
-               EXISTS (SELECT 1 FROM group_members m WHERE m.user_id = u.id)
-                   AS "group_member!",
-               EXISTS (SELECT 1 FROM invitations i WHERE i.consumed_by = u.id)
-                   AS "accepted_invitation!",
-               EXISTS (SELECT 1 FROM receipts r WHERE r.uploaded_by = u.id)
-                   AS "receipt_uploader!",
-               (EXISTS (SELECT 1 FROM groups x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM events x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM event_attachments x WHERE x.uploaded_by = u.id)
-                OR EXISTS (SELECT 1 FROM event_occurrence_completions x
-                           WHERE x.completed_by = u.id)
-                OR EXISTS (SELECT 1 FROM messages x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM stock_items x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM recipes x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM meal_history x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM recipe_selections x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM grocery_items x WHERE x.created_by = u.id)
-                OR EXISTS (SELECT 1 FROM budget_entries x WHERE x.created_by = u.id))
-                   AS "shared_content_author!",
-               u.deactivated_at IS NOT NULL AS "deactivated!",
-               u.deleted_at IS NOT NULL AS "deleted!"
-        FROM users u
-        WHERE NOT u.email_verified AND u.created_at < $1
-        FOR UPDATE OF u
-        "#,
-        cutoffs.unverified_account
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    let unverified: Vec<uuid::Uuid> = candidates
+    let unverified: Vec<uuid::Uuid> = unverified_candidates(&mut tx, &cutoffs)
+        .await?
         .into_iter()
-        .filter(|u| {
-            AccountForRetention {
-                created_at: u.created_at,
-                email_verified: u.email_verified,
-                google_identity: u.google_identity,
-                group_member: u.group_member,
-                accepted_invitation: u.accepted_invitation,
-                receipt_uploader: u.receipt_uploader,
-                shared_content_author: u.shared_content_author,
-                deactivated: u.deactivated,
-                deleted: u.deleted,
-            }
-            .is_purgeable_unverified(&cutoffs)
-        })
-        .map(|u| u.id)
+        .filter(|(_, account)| account.is_purgeable_unverified(&cutoffs))
+        .map(|(id, _)| id)
         .collect();
     let unverified_accounts = sqlx::query!("DELETE FROM users WHERE id = ANY($1)", &unverified)
         .execute(&mut *tx)
@@ -476,6 +460,120 @@ pub async fn purge(pool: &PgPool, cutoffs: RetentionCutoffs) -> anyhow::Result<P
         library_reports_lapsed,
         library_reports,
     })
+}
+
+/// The unverified accounts past the week, read and locked (`FOR UPDATE`)
+/// in `tx`, each with what [`AccountForRetention`] decides on. The
+/// `WHERE` only narrows the read; the rule is the Rust one.
+async fn unverified_candidates(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    cutoffs: &RetentionCutoffs,
+) -> anyhow::Result<Vec<(uuid::Uuid, AccountForRetention)>> {
+    let candidates = sqlx::query!(
+        r#"
+        SELECT u.id, u.created_at, u.email_verified,
+               EXISTS (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id)
+                   AS "google_identity!",
+               EXISTS (SELECT 1 FROM group_members m WHERE m.user_id = u.id)
+                   AS "group_member!",
+               EXISTS (SELECT 1 FROM invitations i WHERE i.consumed_by = u.id)
+                   AS "accepted_invitation!",
+               EXISTS (SELECT 1 FROM receipts r WHERE r.uploaded_by = u.id)
+                   AS "receipt_uploader!",
+               (EXISTS (SELECT 1 FROM groups x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM events x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM event_attachments x WHERE x.uploaded_by = u.id)
+                OR EXISTS (SELECT 1 FROM event_occurrence_completions x
+                           WHERE x.completed_by = u.id)
+                OR EXISTS (SELECT 1 FROM messages x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM stock_items x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM recipes x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM meal_history x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM recipe_selections x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM grocery_items x WHERE x.created_by = u.id)
+                OR EXISTS (SELECT 1 FROM budget_entries x WHERE x.created_by = u.id))
+                   AS "shared_content_author!",
+               u.deactivated_at IS NOT NULL AS "deactivated!",
+               u.deleted_at IS NOT NULL AS "deleted!"
+        FROM users u
+        WHERE NOT u.email_verified AND u.created_at < $1
+        FOR UPDATE OF u
+        "#,
+        cutoffs.unverified_account
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(candidates
+        .into_iter()
+        .map(|u| {
+            let account = AccountForRetention {
+                created_at: u.created_at,
+                email_verified: u.email_verified,
+                google_identity: u.google_identity,
+                group_member: u.group_member,
+                accepted_invitation: u.accepted_invitation,
+                receipt_uploader: u.receipt_uploader,
+                shared_content_author: u.shared_content_author,
+                deactivated: u.deactivated,
+                deleted: u.deleted,
+            };
+            (u.id, account)
+        })
+        .collect())
+}
+
+/// Anonymises every account [`AccountForRetention::is_anonymisable_unverified`]
+/// names (#1068): unverified past the week, the author of content shared
+/// with a family. The anonymisation is `account_purge`'s own
+/// ([`account_purge::anonymise`]): address, name, hash, profile photo and
+/// receipts gone, the content kept under « Utilisateur supprimé ». Rows in
+/// one transaction, then the objects once it has committed, as
+/// [`purge_receipts`]. Returns how many accounts it anonymised.
+pub async fn anonymise_unverified_authors(
+    pool: &PgPool,
+    storage: &Storage,
+    cutoffs: RetentionCutoffs,
+) -> anyhow::Result<u64> {
+    let (count, keys) = anonymise_unverified_author_rows(pool, cutoffs).await?;
+    if let Err(e) = storage.delete_objects(&keys).await {
+        tracing::error!(error = ?e, "retention purge: anonymised accounts' objects not deleted");
+    }
+    Ok(count)
+}
+
+async fn anonymise_unverified_author_rows(
+    pool: &PgPool,
+    cutoffs: RetentionCutoffs,
+) -> anyhow::Result<(u64, Vec<String>)> {
+    let mut tx = crate::db::begin(pool).await?;
+    ensure_bypasses_rls(&mut tx).await.context(
+        "retention purge refusing to anonymise unverified authors: `receipts` and \
+         `invitations` are FORCE ROW LEVEL SECURITY, so on a role that does not bypass it \
+         their DELETEs match no row and the account would be stamped purged with its rows \
+         left in place. Point ADMIN_DATABASE_URL at the BYPASSRLS admin_role (see \
+         apps/api/README.md).",
+    )?;
+    let authors: Vec<uuid::Uuid> = unverified_candidates(&mut tx, &cutoffs)
+        .await?
+        .into_iter()
+        .filter(|(_, account)| account.is_anonymisable_unverified(&cutoffs))
+        .map(|(id, _)| id)
+        .collect();
+    let mut keys = Vec::new();
+    for &user_id in &authors {
+        keys.extend(account_purge::anonymise(&mut tx, user_id).await?);
+        crate::audit::record(
+            &mut tx,
+            None,
+            "account_purged",
+            "user",
+            &user_id.to_string(),
+            serde_json::json!({ "reason": "unverified" }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok((authors.len() as u64, keys))
 }
 
 /// Till receipts deleted by one pass (#1042).
@@ -786,6 +884,112 @@ mod tests {
             ),
         ] {
             assert!(!account.is_purgeable_unverified(&cutoffs), "{what}");
+        }
+    }
+
+    /// An account as the issue #1068 names it: unverified, past the week,
+    /// in no group, the author of content shared with a family.
+    fn unverified_author(created_at: DateTime<Utc>) -> AccountForRetention {
+        AccountForRetention {
+            shared_content_author: true,
+            ..unverified(created_at)
+        }
+    }
+
+    /// #1068 (user's decision of 2026-12-04): the author is anonymised
+    /// after the same week, its content staying with the family.
+    #[test]
+    fn an_unverified_author_past_seven_days_is_anonymised() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let just_past = now() - Duration::days(7) - Duration::minutes(1);
+        assert!(unverified_author(just_past).is_anonymisable_unverified(&cutoffs));
+        assert!(!unverified_author(just_past).is_purgeable_unverified(&cutoffs));
+    }
+
+    #[test]
+    fn an_unverified_author_within_the_week_is_kept() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let author = unverified_author(now() - Duration::days(6));
+        assert!(!author.is_anonymisable_unverified(&cutoffs));
+        // Strictly older than the cutoff, as every other table of the pass.
+        let at_cutoff = unverified_author(cutoffs.unverified_account);
+        assert!(!at_cutoff.is_anonymisable_unverified(&cutoffs));
+    }
+
+    /// An account with no content of its own is deleted, not anonymised:
+    /// the two predicates never name the same account.
+    #[test]
+    fn an_unverified_account_without_content_is_not_anonymised() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let old = unverified(now() - Duration::days(3650));
+        assert!(old.is_purgeable_unverified(&cutoffs));
+        assert!(!old.is_anonymisable_unverified(&cutoffs));
+    }
+
+    /// The receipts it uploaded go with the anonymisation, as at
+    /// `account_purge`: they do not hold it back.
+    #[test]
+    fn an_unverified_author_that_uploaded_a_receipt_is_anonymised() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let account = AccountForRetention {
+            receipt_uploader: true,
+            ..unverified_author(now() - Duration::days(3650))
+        };
+        assert!(account.is_anonymisable_unverified(&cutoffs));
+    }
+
+    /// A verified account, a member, a Google account, one that accepted an
+    /// invitation, a deactivated one and an already purged one keep their
+    /// fate, author or not.
+    #[test]
+    fn a_used_or_otherwise_owned_author_is_never_anonymised_here() {
+        let cutoffs = RetentionCutoffs::at(now());
+        let old = unverified_author(now() - Duration::days(3650));
+        for (what, account) in [
+            (
+                "verified",
+                AccountForRetention {
+                    email_verified: true,
+                    ..old
+                },
+            ),
+            (
+                "google",
+                AccountForRetention {
+                    google_identity: true,
+                    ..old
+                },
+            ),
+            (
+                "member",
+                AccountForRetention {
+                    group_member: true,
+                    ..old
+                },
+            ),
+            (
+                "invitation",
+                AccountForRetention {
+                    accepted_invitation: true,
+                    ..old
+                },
+            ),
+            (
+                "deactivated",
+                AccountForRetention {
+                    deactivated: true,
+                    ..old
+                },
+            ),
+            (
+                "deleted",
+                AccountForRetention {
+                    deleted: true,
+                    ..old
+                },
+            ),
+        ] {
+            assert!(!account.is_anonymisable_unverified(&cutoffs), "{what}");
         }
     }
 
