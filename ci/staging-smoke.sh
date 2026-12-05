@@ -190,6 +190,10 @@ kubectl apply -f "$root/ci/ci-issuer.yaml"
 # the Cluster to exist first, so that this order is the one tested, not a
 # race (#433).
 echo "== sealed Secrets, after the Cluster"
+# The namespace comes with the root's wave -5, after the DNS-01 webhook's
+# (-9): on a slow runner it does not exist yet, and `wait` on a missing
+# resource fails at once instead of waiting.
+kubectl wait --for=create "namespace/$ns" --timeout=600s
 kubectl wait --for=jsonpath='{.status.phase}'=Active "namespace/$ns" --timeout=300s
 kubectl -n "$ns" wait --for=create clusters.postgresql.cnpg.io/postgres --timeout=600s
 db=postgres-rw.$ns.svc.cluster.local:5432/manage_our_home
