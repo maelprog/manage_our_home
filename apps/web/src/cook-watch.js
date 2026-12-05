@@ -13,7 +13,8 @@
 //   jusqu'à « Arrêter », et ouvre la page Cuisiner de la recette 20 s
 //   après (arbitrage du 2026-11-27), sauf « Arrêter » ;
 // - prévient par une notification du navigateur, si elle a été accordée
-//   par « Prévenir à la fin » (`data-notify`) — jamais d'invite sans appui.
+//   par « Prévenir à la fin » (`data-notify`) — jamais d'invite sans appui ;
+// - ramène l'onglet Cuisine (Stocks sur PC) à la recette en cours (#1085).
 //
 // Un seul propriétaire par minuteur : la page Cuisiner de sa recette le
 // sonne elle-même, ce script s'en tient alors à la notification ; ouverte
@@ -79,6 +80,40 @@ var MHomeCookWatch = (function () {
       url: cookUrl(id),
       timers: (Array.isArray(kept.timers) ? kept.timers : []).filter(valid)
     };
+  }
+
+  // La recette en cours (#1085), où ramène l'onglet Cuisine du téléphone
+  // ou Stocks de la barre latérale : `{id, title, url}`, ou `null`. Parmi
+  // les `{key, raw}` du stockage, une recette gardée depuis moins de la
+  // demi-journée, que ni « Terminer » (qui efface sa clé) ni « Quitter le
+  // mode cuisine » (qui y écrit `ended`) n'a close ; de plusieurs, la plus
+  // récemment active (`at`). L'adresse se déduit de la clé, comme pour
+  // `entry` ; la page Cuisiner y retrouve elle-même l'étape quittée.
+  function resume(items, now) {
+    var best = null;
+    var bestAt = -Infinity;
+    (Array.isArray(items) ? items : []).forEach(function (item) {
+      if (!item) return;
+      var id = recipeOf(item.key);
+      if (!id) return;
+      var kept;
+      try {
+        kept = JSON.parse(item.raw);
+      } catch (e) {
+        return;
+      }
+      if (!kept || typeof kept !== "object" || kept.ended) return;
+      if (now - since(kept) >= KEPT) return;
+      var at = Number(kept.at) || 0;
+      if (best && at <= bestAt) return;
+      bestAt = at;
+      best = {
+        id: id,
+        title: typeof kept.title === "string" && kept.title ? kept.title : "Recette",
+        url: cookUrl(id)
+      };
+    });
+    return best;
   }
 
   function isDue(timer, now) {
@@ -422,6 +457,7 @@ var MHomeCookWatch = (function () {
     appNotifyState: appNotifyState,
     recipeOf: recipeOf,
     entry: entry,
+    resume: resume,
     isDue: isDue,
     live: live,
     rowLabel: rowLabel,
@@ -718,6 +754,34 @@ var MHomeCookWatch = (function () {
       var asked = Notification.requestPermission(notifyUi);
       if (asked && asked.then) asked.then(notifyUi, notifyUi);
     } catch (e) {}
+  });
+
+  // -- l'onglet Cuisine (#1085) --------------------------------------------
+
+  // Un appui sur Cuisine (téléphone) ou Stocks (barre latérale), le même
+  // lien `/stocks` de la navigation principale, ramène à la recette en
+  // cours (`W.resume`), à l'étape quittée. Ni une adresse tapée, ni le
+  // segment Stocks de Cuisine (`kitchen_segment`), ni un lien de page ne
+  // sont interceptés ; un appui avec une touche de modification (nouvel
+  // onglet, nouvelle fenêtre) non plus. Déjà sur sa page Cuisiner, l'appui
+  // mène aux stocks. Sans stockage : les stocks, comme avant.
+  document.addEventListener("click", function (event) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var link = event.target && event.target.closest && event.target.closest('nav.tabs a[href="/stocks"]');
+    if (!link) return;
+    var items = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var key = localStorage.key(i);
+        items.push({ key: key, raw: localStorage.getItem(key) });
+      }
+    } catch (e) {
+      return;
+    }
+    var to = W.resume(items, Date.now());
+    if (!to || to.url === location.pathname) return;
+    event.preventDefault();
+    location.assign(to.url);
   });
 
   // -- la fenêtre de fin ----------------------------------------------------

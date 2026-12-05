@@ -80,10 +80,14 @@ fn page(header: &str, recipe: &RecipeResponse, portions: Portions, can_edit: boo
     let id = recipe.id;
     let name = html_escape(&recipe.name);
     let steps = steps_of(recipe.instructions.as_deref().unwrap_or_default());
-    let quit = format!(
-        r#"<a class="quit" href="/recipes/{id}">{back}Quitter le mode cuisine</a>"#,
-        back = icon(Icon::Previous),
-    );
+    // In the stepper, leaving ends the cooking the Cuisine tab leads back
+    // to (`data-cook-quit`, #1085); a recipe without steps has none.
+    let quit = |attr: &str| {
+        format!(
+            r#"<a class="quit" href="/recipes/{id}"{attr}>{back}Quitter le mode cuisine</a>"#,
+            back = icon(Icon::Previous),
+        )
+    };
     let body = if steps.is_empty() {
         let edit = if can_edit {
             format!(r#"<a class="btn" href="/recipes/{id}/edit">Modifier la recette</a>"#)
@@ -93,7 +97,8 @@ fn page(header: &str, recipe: &RecipeResponse, portions: Portions, can_edit: boo
         format!(
             r#"{quit}<div class="cook-head"><h1 class="cook-title">{name}</h1></div>
 <section class="card"><h2>Pas d'étapes pour cette recette</h2><p>Ajoutez-en pour cuisiner pas à pas : une étape par ligne, avec les durées (« 10 min »).</p>
-<div class="actions">{edit}<a class="btn secondary" href="/recipes/{id}">Retour à la recette</a></div></section>"#
+<div class="actions">{edit}<a class="btn secondary" href="/recipes/{id}">Retour à la recette</a></div></section>"#,
+            quit = quit(""),
         )
     } else {
         format!(
@@ -101,7 +106,7 @@ fn page(header: &str, recipe: &RecipeResponse, portions: Portions, can_edit: boo
             // name the recipe whose timer runs or ends.
             r#"<div data-cook="{id}" data-cook-title="{name}">{plain}{ui}</div>"#,
             plain = plain_html(recipe, portions, &steps),
-            ui = stepper_html(recipe, portions, &steps, &quit),
+            ui = stepper_html(recipe, portions, &steps, &quit(" data-cook-quit")),
         )
     };
     shell_with_header(
@@ -768,6 +773,13 @@ mod tests {
         assert!(
             html.contains(&format!(
                 r#"<a class="btn" href="/recipes/{id}" data-cook-end hidden>"#
+            )),
+            "{html}"
+        );
+        // Leaving ends the cooking the Cuisine tab leads back to (#1085).
+        assert!(
+            html.contains(&format!(
+                r#"<a class="quit" href="/recipes/{id}" data-cook-quit>"#
             )),
             "{html}"
         );

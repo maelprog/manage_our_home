@@ -275,3 +275,75 @@ test("the notification is never asked for without a press on « Prévenir à la 
   await expect(ask).toBeHidden();
   expect(await page.evaluate(() => (window as unknown as { asked: number }).asked)).toBe(1);
 });
+
+test("the Cuisine tab leads back to the recipe being cooked, at its step, until « Quitter »", async ({
+  page,
+  context,
+}) => {
+  // A 45 s timer runs through the whole test, then rings after « Quitter ».
+  test.setTimeout(120_000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await registerAndLogin(page);
+  await page.goto("/recipes/new");
+  await page.getByLabel("Nom").fill("Ratatouille");
+  await fillSteps(page, "Laisser reposer 45 secondes.\nCouper les légumes.\nServir.");
+  await fillIngredients(page, "Aubergine | 2");
+  await page.getByRole("button", { name: "Créer la recette" }).click();
+  await expect(page).toHaveURL(/\/recipes\/[0-9a-f-]+\?notice=recipe_created$/);
+
+  await page.getByRole("link", { name: "Mode cuisine" }).click();
+  await expect(page).toHaveURL(/\/recipes\/[0-9a-f-]+\/cook$/);
+  const cook = page.url();
+  await page.getByRole("button", { name: "Lancer un minuteur de 45 secondes" }).click();
+  await page.getByRole("button", { name: "Suivant" }).click();
+  await page.getByRole("button", { name: "Suivant" }).click();
+  const third = page.getByText("Étape 3 sur 3", { exact: true });
+  await expect(third).toBeVisible();
+
+  // On a PC, Stocks in the sidebar.
+  const nav = page.getByRole("navigation", { name: "Navigation principale" });
+  await page.goto("/");
+  await nav.getByRole("link", { name: "Stocks", exact: true }).click();
+  await expect(page).toHaveURL(cook);
+  await expect(third).toBeVisible();
+
+  // On a phone, Cuisine in the tab bar; the stocks stay one tap away through
+  // Cuisine's own segment, and a typed address is not redirected.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/recipes");
+  await page.getByRole("navigation", { name: "Cuisine" }).getByRole("link", { name: "Stocks" }).click();
+  await expect(page).toHaveURL(/\/stocks$/);
+  await page.goto("/stocks");
+  await expect(page).toHaveURL(/\/stocks$/);
+  await nav.getByRole("link", { name: "Cuisine", exact: true }).click();
+  await expect(page).toHaveURL(cook);
+  await expect(third).toBeVisible();
+
+  // « Quitter le mode cuisine » ends it: Cuisine is the stocks again.
+  await page.getByRole("link", { name: "Quitter le mode cuisine" }).click();
+  await expect(page.getByRole("heading", { name: "Ratatouille", level: 1 })).toBeVisible();
+  await nav.getByRole("link", { name: "Cuisine", exact: true }).click();
+  await expect(page).toHaveURL(/\/stocks$/);
+
+  // The timer left running still rings at its end (#1018).
+  const done = page.getByRole("dialog", { name: "Ratatouille" });
+  await expect(done).toBeVisible({ timeout: 60_000 });
+  await expect(done).toContainText("Étape 1 · 45 s");
+  await done.getByRole("button", { name: "Arrêter" }).click();
+  await expect(done).toBeHidden();
+
+  // Storage that throws: the stocks, as before, and no error.
+  await context.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => {
+        throw new Error("storage refused");
+      },
+    });
+  });
+  await page.goto("/");
+  await nav.getByRole("link", { name: "Cuisine", exact: true }).click();
+  await expect(page).toHaveURL(/\/stocks$/);
+  expect(errors).toEqual([]);
+});

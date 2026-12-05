@@ -312,3 +312,69 @@ test("le bouton n'est offert que tant que la permission n'a pas été demandée"
   assert.equal(W.notifyState(true, "denied"), "blocked");
   assert.equal(W.notifyState(false, "default"), "none");
 });
+
+// -- l'onglet Cuisine ramène à la recette en cours (#1085) -----------------
+
+// Ce que `resume` lit : les paires clé / valeur du stockage, telles quelles.
+function item(id: string, fields: Record<string, unknown>) {
+  return { key: "mhome.cuisine." + id, raw: kept(fields) };
+}
+
+test("une recette en cours : l'onglet ramène à sa page Cuisiner", () => {
+  assert.deepEqual(plain(W.resume([item(A, { title: "Ratatouille", step: 2, timers: [] })], NOW)), {
+    id: A,
+    title: "Ratatouille",
+    url: `/recipes/${A}/cook`,
+  });
+});
+
+test("rien de gardé : pas de recette en cours", () => {
+  assert.equal(W.resume([], NOW), null);
+});
+
+test("terminée ou quittée : plus en cours, même avec un minuteur qui court", () => {
+  const quit = item(A, { ended: NOW - MIN, timers: [{ id: "t1", what: "Étape 1 · 8 min", end: NOW + 8 * MIN, left: 0, done: false }] });
+  assert.equal(W.resume([quit], NOW), null);
+});
+
+test("la demi-journée vaut ici aussi : 12 h pile, plus en cours", () => {
+  const at = (age: number) => ({ key: "mhome.cuisine." + A, raw: JSON.stringify({ at: NOW - age, step: 2, timers: [] }) });
+  assert.notEqual(W.resume([at(12 * H - 1)], NOW), null);
+  assert.equal(W.resume([at(12 * H)], NOW), null);
+  // Un minuteur en pause garde la recette en cours, comme ses minuteurs.
+  const paused = {
+    key: "mhome.cuisine." + A,
+    raw: JSON.stringify({ at: NOW - 720 * H, step: 2, timers: [{ id: "t", what: "Étape 1 · 1 h", end: 0, left: H, done: false }] }),
+  };
+  assert.equal(W.resume([paused], NOW).id, A);
+});
+
+test("plusieurs recettes en cours : la plus récemment active", () => {
+  const older = { key: "mhome.cuisine." + A, raw: JSON.stringify({ at: NOW - 2 * H, step: 1, title: "Gratin", timers: [] }) };
+  const newer = { key: "mhome.cuisine." + B, raw: JSON.stringify({ at: NOW - MIN, step: 3, title: "Ratatouille", timers: [] }) };
+  assert.equal(W.resume([older, newer], NOW).id, B);
+  assert.equal(W.resume([newer, older], NOW).id, B);
+  // La plus récente quittée, l'autre reste en cours.
+  const newerQuit = { key: newer.key, raw: JSON.stringify({ at: NOW - MIN, step: 3, ended: NOW, timers: [] }) };
+  assert.equal(W.resume([newerQuit, older], NOW).id, A);
+});
+
+test("un stockage corrompu ou étranger ne mène nulle part, et n'empêche pas une recette lisible", () => {
+  const bad = [
+    { key: "mhome.cuisine." + A, raw: "{pas du json" },
+    { key: "mhome.cuisine." + A, raw: "null" },
+    { key: "mhome.cuisine." + A, raw: "42" },
+    { key: "mhome.cuisine." + A, raw: null },
+    { key: "mhome.cuisine.pas-un-id", raw: kept({ timers: [] }) },
+    { key: "mhome.cuisine-ouverte." + A, raw: String(NOW) },
+    { key: "mhome.minuteurs-natifs", raw: "{}" },
+    null,
+  ];
+  assert.equal(W.resume(bad, NOW), null);
+  assert.equal(W.resume([...bad, item(B, { timers: [] })], NOW).id, B);
+});
+
+test("l'adresse gardée n'est jamais suivie : elle se déduit de la clé", () => {
+  const e = W.resume([item(A, { url: "https://ailleurs.example/", timers: [] })], NOW);
+  assert.equal(e.url, `/recipes/${A}/cook`);
+});
