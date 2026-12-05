@@ -1513,6 +1513,27 @@
 
   document.addEventListener("visibilitychange", cookWake);
   window.addEventListener("pageshow", cookWake);
+
+  // Marks what is kept `ended` (« Quitter le mode cuisine ») or, given
+  // nothing, not any more; the rest is left as it is.
+  function cookEnded(at) {
+    try {
+      var kept = JSON.parse(localStorage.getItem(COOK + cooking.id));
+      if (!kept || typeof kept !== "object") return;
+      if (at) kept.ended = at;
+      else delete kept.ended;
+      localStorage.setItem(COOK + cooking.id, JSON.stringify(kept));
+    } catch (e) {}
+  }
+
+  // Back from the history after « Quitter » (back/forward cache): the page
+  // is shown again as it was left, so the cooking goes on — kept again, and
+  // the Cuisine tab leads back here (#1085).
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted || !cooking || !cooking.quit) return;
+    cooking.over = cooking.quit = false;
+    cookEnded(0);
+  });
   window.addEventListener("pagehide", function () {
     try {
       if (wakeLock && wakeLock !== true) wakeLock.release();
@@ -1569,14 +1590,8 @@
       cookSave();
       cookRing();
     } else if (closest(target, "[data-cook-quit]")) {
-      cooking.over = true;
-      try {
-        var kept = JSON.parse(localStorage.getItem(COOK + cooking.id));
-        if (kept && typeof kept === "object") {
-          kept.ended = Date.now();
-          localStorage.setItem(COOK + cooking.id, JSON.stringify(kept));
-        }
-      } catch (e) {}
+      cooking.over = cooking.quit = true;
+      cookEnded(Date.now());
     } else if (closest(target, "[data-cook-end]")) {
       cooking.over = true;
       try {
