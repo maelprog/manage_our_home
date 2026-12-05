@@ -462,8 +462,9 @@ fn enlargeable(bytes: &[u8], kind: Kind) -> bool {
 /// Tesseract reads as it reads a PNG: its text, a few pixels high, is
 /// smaller than Tesseract reads well (#1083). It is at most `UPSCALED_MAX_PIXELS` / 4 before, and read
 /// whole: a JPEG or a PNG by the readers of a reduction, which take it at
-/// its size (`dct_factor` and `reduction_factor` are 1 under
-/// `MAX_PIXELS`). CPU-bound: run off the async workers.
+/// its size (`dct_factor` and `reduction_factor` are 1 at
+/// `UPSCALED_MAX_PIXELS` / 4 and under). CPU-bound: run off the async
+/// workers.
 fn enlarge(
     bytes: &[u8],
     kind: Kind,
@@ -1432,7 +1433,6 @@ mod tests {
         assert!(line[7] < 128 && line[10] > 128, "{line:?}");
         assert_eq!(u16::from(line[8]) + u16::from(line[9]), 255, "{line:?}");
         assert!(line[6..12].windows(2).all(|w| w[0] <= w[1]), "{line:?}");
-    }
         // The cubic's own values a third and two thirds of the way across:
         // 255 × 8/27 and 255 × 19/27 (a straight line would give 85, 170).
         assert_eq!(&line[6..12], &[0, 0, 76, 179, 255, 255]);
@@ -1460,6 +1460,7 @@ mod tests {
         assert_eq!(&rows[..6], &[0; 6]);
         assert_eq!(&rows[6..12], &[0, 0, 76, 179, 255, 255]);
         assert_eq!(&rows[12..], &[255; 6]);
+    }
 
     #[test]
     fn an_enlargement_past_its_deadline_is_abandoned() {
