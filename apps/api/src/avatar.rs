@@ -100,8 +100,8 @@ const MAX_DIMENSION: u32 = 8192;
 /// same container and under the same limit. Its body is one of the 7
 /// above; on top of them:
 ///
-/// - its reduction, in this process: within `DECODE_PEAK_BYTES`, 50 MiB
-///   (`tests/receipt_ocr_memory.rs`);
+/// - its reduction or its enlargement (#1083), in this process: within
+///   `DECODE_PEAK_BYTES`, 50 MiB (`tests/receipt_ocr_memory.rs`);
 /// - Tesseract, a subprocess: 355 MiB resident for a 25 Mpx RGBA PNG, the
 ///   largest picture it is handed (`receipts::ocr::MAX_PIXELS`, measured
 ///   on 2026-11-28); bounded only by `SUBPROCESS_ADDRESS_SPACE`, 512 MiB.

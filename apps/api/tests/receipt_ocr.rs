@@ -112,6 +112,87 @@ async fn a_scanned_pdf_ticket_is_read_by_ocr() {
     assert_printed(&text);
 }
 
+/// What Tesseract reads of `picture` handed to it as it is, with the
+/// arguments of `receipts::ocr`: the reading before #1083, which never
+/// enlarged a picture.
+fn read_as_it_is(picture: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut tesseract = Command::new("/usr/bin/tesseract")
+        .args(["stdin", "stdout", "-l", "fra+eng", "--psm", "6"])
+        .env_clear()
+        .env("OMP_THREAD_LIMIT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    tesseract.stdin.take().unwrap().write_all(picture).unwrap();
+    let out = tesseract.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// How many of the ticket's printed lines — articles and total, with
+/// their prices as printed — a text holds.
+fn lines_found(text: &str) -> usize {
+    PRICED.iter().filter(|line| text.contains(*line)).count()
+}
+
+/// The ticket's priced lines, as `receipt.png` prints them.
+const PRICED: &[&str] = &[
+    "SUPERMARCHE DU CENTRE",
+    "LAIT DEMI ECREME 1L 1,15",
+    "PAIN DE MIE COMPLET 1,89",
+    "YAOURT NATURE X4 2,30",
+    "CAFE MOULU 250G 3,49",
+    "POMMES GOLDEN",
+    "0,812 kg x 2,50 EUR/kg 2,03",
+    "TOTAL 10,86",
+];
+
+/// `receipt.png` (26 px text) at a quarter of each side: text about 6 px
+/// high, as on the screenshot of a ticket that prompted #1083 (242 px
+/// wide). Enlarged before Tesseract, it reads better than as it is.
+#[tokio::test]
+#[serial]
+async fn a_low_resolution_ticket_is_enlarged_and_read_better() {
+    if !readers_present("a_low_resolution_ticket_is_enlarged_and_read_better") {
+        return;
+    }
+    let ticket = image::load_from_memory(&fixture("receipt.png"))
+        .unwrap()
+        .into_luma8();
+    let small = image::imageops::resize(
+        &ticket,
+        ticket.width() / 4,
+        ticket.height() / 4,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+
+    let before = read_as_it_is(&png);
+    let after = extract_text(Bytes::from(png), "image/png").await.unwrap();
+    eprintln!(
+        "{}x{}: {} of {} priced lines as it is, {} enlarged",
+        small.width(),
+        small.height(),
+        lines_found(&before),
+        PRICED.len(),
+        lines_found(&after),
+    );
+    assert!(
+        lines_found(&after) > lines_found(&before),
+        "as it is:\n{before}\nenlarged:\n{after}"
+    );
+    // Every article and the total, which the picture as it is loses.
+    assert!(PRINTED.iter().any(|article| !before.contains(article)));
+    assert_printed(&after);
+}
+
 /// The ticket of `receipt.png`, each pixel made a `scale` × `scale` block,
 /// on a white `width` × `height` page: a picture of any size, drawn row by
 /// row.
