@@ -395,13 +395,19 @@ const settle = async () => {
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
-// A submit of the logout form, recording what the page did with it.
+// A submit of the logout form, recording what the page did with it, and
+// what was done when the form went (`atSubmit`): the token withdrawn first.
 function submitLogout(w) {
-  const seen = { prevented: false, submitted: false };
+  const seen = { prevented: false, submitted: false, atSubmit: null };
   const form = {
     getAttribute: (name) => ({ action: '/logout', method: 'post' })[name],
     submit: () => {
       seen.submitted = true;
+      seen.atSubmit = {
+        deleted: tokenCalls(w, 'DELETE').length,
+        unregistered: w.calls.includes('unregister'),
+        kept: w.storage.has('mhome.pushToken'),
+      };
     },
   };
   for (const fn of w.docListeners.submit || []) {
@@ -455,6 +461,8 @@ test("start: registered, the logout withdraws the page's token, then goes", asyn
   assert.equal(w.calls.at(-1), 'unregister');
   assert.equal(w.storage.has('mhome.pushToken'), false);
   assert.equal(seen.submitted, true);
+  // The form goes once the token is withdrawn, not before.
+  assert.deepEqual(seen.atSubmit, { deleted: 1, unregistered: true, kept: false });
 });
 
 test('start: registered, the token not come on this page, the logout withdraws the kept one', async () => {
@@ -468,6 +476,8 @@ test('start: registered, the token not come on this page, the logout withdraws t
   assert.equal(w.calls.at(-1), 'unregister');
   assert.equal(w.storage.has('mhome.pushToken'), false);
   assert.equal(seen.submitted, true);
+  // The form goes once the token is withdrawn, not before.
+  assert.deepEqual(seen.atSubmit, { deleted: 1, unregistered: true, kept: false });
 });
 
 test('start: not registered, the logout form goes untouched', async () => {
