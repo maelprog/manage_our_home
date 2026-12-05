@@ -315,8 +315,10 @@ async fn a_48_mpx_jpeg_is_reduced_then_read() {
 }
 
 /// A WebP is decoded whole or not at all: past `MAX_PIXELS`, refused on
-/// its header.
+/// its header. Serial with the readings: it waits for the process's
+/// permit before its header is read, and its time is counted.
 #[tokio::test]
+#[serial]
 async fn a_webp_past_the_pixel_bound_is_refused() {
     let (width, height) = (6000, 5000);
     let blank = vec![255u8; width * height * 3];
