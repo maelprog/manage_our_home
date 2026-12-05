@@ -302,6 +302,30 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
         return Ok(Vec::new());
     }
 
+    let storage_keys = anonymise(&mut tx, user_id).await?;
+    crate::audit::record(
+        &mut tx,
+        None,
+        "account_purged",
+        "user",
+        &user_id.to_string(),
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(storage_keys)
+}
+
+/// The purge itself, on a `users` row the caller has locked and decided
+/// on: every personal row deleted, the content shared with the groups kept
+/// under the anonymised row (the split in this module's header). Also run
+/// by the retention purge on an unverified account that authored such
+/// content (#1068). Returns the storage keys whose objects the caller
+/// deletes once the transaction has committed.
+pub async fn anonymise(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+) -> anyhow::Result<Vec<String>> {
     // `delete_account` refuses an owner, but an account can still become
     // one during its grace period — by creating a group, or by being handed
     // one. Its membership goes like any other; a group it owned passes to
@@ -315,30 +339,30 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
            RETURNING group_id, role::text AS "role!""#,
         user_id
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     for owned in memberships.iter().filter(|m| m.role == "owner") {
-        succession::assign_heir(&mut tx, owned.group_id, OwnershipReason::AccountPurged).await?;
+        succession::assign_heir(tx, owned.group_id, OwnershipReason::AccountPurged).await?;
     }
     let mut storage_keys = Vec::new();
     for membership in &memberships {
-        storage_keys.extend(delete_if_abandoned(&mut tx, membership.group_id).await?);
+        storage_keys.extend(delete_if_abandoned(tx, membership.group_id).await?);
     }
 
     sqlx::query!("DELETE FROM oauth_identities WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     // The food constraints (#817), health data among them. The levels
     // already went with the memberships above (their key onto
     // `group_members` cascades); named anyway.
     sqlx::query!("DELETE FROM allergy_sharing WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!("DELETE FROM user_allergies WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!("DELETE FROM user_dislikes WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     // The recipes it published to the shared library (#905): their
     // publisher row and ingredients go with them; the copies families made
@@ -348,7 +372,7 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
                SELECT library_recipe_id FROM library_recipe_publishers WHERE user_id = $1)"#,
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     // The reports it made on publications (#908): its comments may say
     // anything of it.
@@ -356,56 +380,56 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
         "DELETE FROM library_reports WHERE reporter_id = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query!("DELETE FROM sessions WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!("DELETE FROM push_subscriptions WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!(
         "DELETE FROM notifications WHERE user_id = $1 OR actor_id = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query!(
         "DELETE FROM email_verification_tokens WHERE user_id = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query!(
         "DELETE FROM password_reset_tokens WHERE user_id = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     // What the expiry recaps announced to the account (#700).
     sqlx::query!(
         "DELETE FROM stock_expiry_announcements WHERE user_id = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query!("DELETE FROM message_read_state WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!("DELETE FROM event_assignees WHERE user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!(
         "DELETE FROM account_reactivation_requests WHERE user_id = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query!("DELETE FROM audit_log WHERE actor_user_id = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query!("DELETE FROM invitations WHERE created_by = $1", user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     // `calendar_import_events` goes with it (ON DELETE CASCADE); the
     // imported `events` stay, as when a member deletes an import.
@@ -413,7 +437,7 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
         "DELETE FROM calendar_imports WHERE created_by = $1",
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     // The till receipts it uploaded (#1042), in every family, validated or
@@ -425,14 +449,14 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
             "DELETE FROM receipts WHERE uploaded_by = $1 RETURNING storage_key",
             user_id
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?,
     );
 
     // The photo is personal data, not content shared with a group: the key
     // is cleared below and the object handed to the caller (#467).
     let avatar_key = sqlx::query_scalar!("SELECT avatar_key FROM users WHERE id = $1", user_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
     storage_keys.extend(avatar_key);
 
@@ -453,18 +477,8 @@ pub async fn purge_account(pool: &PgPool, user_id: Uuid) -> anyhow::Result<Vec<S
         "#,
         user_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    crate::audit::record(
-        &mut tx,
-        None,
-        "account_purged",
-        "user",
-        &user_id.to_string(),
-        json!({}),
-    )
-    .await?;
-    tx.commit().await?;
     Ok(storage_keys)
 }
 

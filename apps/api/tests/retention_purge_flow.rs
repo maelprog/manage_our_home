@@ -14,7 +14,8 @@ use common::{
     assert_status, call, drop_prescribed_role, prescribed_role_pool, test_router_with_outbox,
 };
 use manage_our_home::jobs::retention_purge::{
-    purge, purge_receipts, PurgeCounts, ReceiptPurgeCounts, RetentionCutoffs,
+    anonymise_unverified_authors, purge, purge_receipts, PurgeCounts, ReceiptPurgeCounts,
+    RetentionCutoffs,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -589,8 +590,8 @@ async fn an_unverified_account_that_uploaded_a_receipt_is_kept(db: PgPool) {
 /// an invitation, set up a calendar import or acted in the audit log while
 /// a member failed the `DELETE`, and the whole pass with it. Since 0075
 /// those rows go with the account. One that authored content shared with
-/// a family is kept, as a member is: that content stays, and its keys keep
-/// no `ON DELETE`.
+/// a family is not deleted: that content stays, and its keys keep no
+/// `ON DELETE` — it is anonymised instead (#1068, below).
 #[sqlx::test]
 async fn an_unverified_former_member_goes_with_its_personal_rows_unless_it_authored(db: PgPool) {
     let now = Utc::now();
@@ -687,10 +688,12 @@ async fn an_unverified_former_member_goes_with_its_personal_rows_unless_it_autho
 /// account that a row names, and the whole pass with it. For each, an
 /// unverified account named by one row behind it is kept and the pass
 /// succeeds: `AccountForRetention::shared_content_author` checks them all.
-/// A new key of that kind fails here until that check and the seeds below
-/// name it.
+/// The anonymisation that follows (#1068) takes that account, and the row
+/// behind the key still names it. A new key of that kind fails here until
+/// that check and the seeds below name it.
 #[sqlx::test]
 async fn every_key_onto_users_without_on_delete_keeps_the_account_it_names(db: PgPool) {
+    let storage = common::test_state(db.clone()).storage;
     let now = Utc::now();
     let long_ago = now - Duration::days(400);
     let owner = insert_user(&db, "owner@example.test", false).await;
@@ -807,7 +810,228 @@ async fn every_key_onto_users_without_on_delete_keeps_the_account_it_names(db: P
             .unwrap_or_else(|e| panic!("{key}: the pass failed: {e:?}"));
         assert_eq!(counts.unverified_accounts, 0, "{key}");
         assert_eq!(user_ids(&db, &email).await, [author], "{key}");
+
+        let anonymised = anonymise_unverified_authors(&db, &storage, RetentionCutoffs::at(now))
+            .await
+            .unwrap_or_else(|e| panic!("{key}: the anonymisation failed: {e:?}"));
+        assert_eq!(anonymised, 1, "{key}");
+        assert!(
+            user_ids(&db, &email).await.is_empty(),
+            "{key}: address kept"
+        );
+        let kept: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE {column} = $1"
+        )))
+        .bind(author)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept, 1,
+            "{key}: the content stays, under the anonymised row"
+        );
     }
+}
+
+/// The state of an account the anonymisation reads back.
+async fn account(db: &PgPool, id: Uuid) -> (String, String, bool, bool, bool) {
+    sqlx::query_as(
+        "SELECT email, display_name, password_hash IS NULL, avatar_key IS NULL,
+                deleted_at IS NOT NULL
+         FROM users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// #1068 (user's decision of 2026-12-04): an unverified account past its
+/// week that authored content shared with a family cannot be deleted; it is
+/// anonymised as `account_purge` does — address, name, hash, photo,
+/// receipts and sessions gone — and its content stays with the family,
+/// under « Utilisateur supprimé ». Its address registers again. One within
+/// the week, a verified author, a member, a Google account and a
+/// deactivated one keep their fate.
+#[sqlx::test]
+async fn an_unverified_author_is_anonymised_a_week_after_its_creation(db: PgPool) {
+    let (router, _outbox) = test_router_with_outbox(db.clone());
+    let storage = common::test_state(db.clone()).storage;
+    let now = Utc::now();
+    let minute = Duration::minutes(1);
+    let week = Duration::days(7);
+    let long_ago = now - Duration::days(400);
+    let (group, _) = receipt_family(&db).await;
+
+    let mut authors = Vec::new();
+    for email in [
+        "gone@example.test",
+        "recent@example.test",
+        "verified@example.test",
+        "member@example.test",
+        "google@example.test",
+        "deactivated@example.test",
+    ] {
+        let id = insert_user(&db, email, email.starts_with("deactivated")).await;
+        sqlx::query(
+            "UPDATE users SET created_at = $2, avatar_key = 'avatars/' || id WHERE id = $1",
+        )
+        .bind(id)
+        .bind(long_ago)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO budget_entries (group_id, created_by, name, amount_cents)
+             VALUES ($1, $2, 'Pain', 120)",
+        )
+        .bind(group)
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+        authors.push(id);
+    }
+    let [gone, recent, verified, member, google, deactivated] = authors[..] else {
+        unreachable!()
+    };
+    sqlx::query("UPDATE users SET created_at = $2 WHERE id = $1")
+        .bind(gone)
+        .bind(now - week - minute)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET created_at = $2 WHERE id = $1")
+        .bind(recent)
+        .bind(now - week + minute)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET email_verified = true WHERE id = $1")
+        .bind(verified)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO group_members (group_id, user_id, role) VALUES ($1, $2, 'standard')")
+        .bind(group)
+        .bind(member)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO oauth_identities (user_id, provider, provider_user_id)
+         VALUES ($1, 'google', 'sub-1')",
+    )
+    .bind(google)
+    .execute(&db)
+    .await
+    .unwrap();
+    // Personal rows of the one that goes: a receipt, a session.
+    let (receipt, _) = insert_receipt(&db, group, gone, now - Duration::hours(1), None).await;
+    insert_session(&db, gone, now, now + Duration::days(1), false).await;
+
+    let deleted = purge(&db, RetentionCutoffs::at(now)).await.unwrap();
+    assert_eq!(deleted.unverified_accounts, 0, "an author is not deleted");
+    let anonymised = anonymise_unverified_authors(&db, &storage, RetentionCutoffs::at(now))
+        .await
+        .unwrap();
+    assert_eq!(anonymised, 1);
+
+    let (email, name, no_hash, no_avatar, purged) = account(&db, gone).await;
+    assert_eq!(email, format!("deleted-{gone}@deleted.invalid"));
+    assert_eq!(name, "Utilisateur supprimé");
+    assert!(no_hash && no_avatar && purged);
+    let personal: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM receipts WHERE id = $1)
+              + (SELECT count(*) FROM sessions WHERE user_id = $2)",
+    )
+    .bind(receipt)
+    .bind(gone)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(personal, 0, "its receipt and session");
+    let audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'account_purged' AND target_id = $1::text
+           AND metadata->>'reason' = 'unverified'",
+    )
+    .bind(gone)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(audit, 1);
+
+    // Its expense stays with the family, under the anonymised row.
+    let family_expenses: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT created_by FROM budget_entries WHERE group_id = $1 ORDER BY created_by",
+    )
+    .bind(group)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let mut expected = authors.clone();
+    expected.sort();
+    assert_eq!(family_expenses, expected);
+
+    for (what, id) in [
+        ("within the week", recent),
+        ("verified", verified),
+        ("member", member),
+        ("google", google),
+        ("deactivated", deactivated),
+    ] {
+        let (email, _, no_hash, no_avatar, purged) = account(&db, id).await;
+        assert!(email.ends_with("@example.test"), "{what}: {email}");
+        assert!(!no_hash && !no_avatar && !purged, "{what}");
+    }
+
+    // A second pass finds nothing left to do.
+    let again = anonymise_unverified_authors(&db, &storage, RetentionCutoffs::at(now))
+        .await
+        .unwrap();
+    assert_eq!(again, 0);
+
+    // The address is free again: registering it makes a new account.
+    register(&router, "gone@example.test").await;
+    let fresh = user_ids(&db, "gone@example.test").await;
+    assert_eq!(fresh.len(), 1);
+    assert_ne!(fresh[0], gone);
+}
+
+/// `group_members` and `receipts` are under a forced RLS policy: on a role
+/// that does not bypass it, the anonymisation refuses rather than stamp an
+/// account purged with its rows left in place.
+#[sqlx::test]
+async fn the_anonymisation_refuses_a_role_that_does_not_bypass_rls(db: PgPool) {
+    let now = Utc::now();
+    let (group, _) = receipt_family(&db).await;
+    let author = insert_user(&db, "author@example.test", false).await;
+    sqlx::query("UPDATE users SET created_at = $2 WHERE id = $1")
+        .bind(author)
+        .bind(now - Duration::days(400))
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO budget_entries (group_id, created_by, name, amount_cents)
+         VALUES ($1, $2, 'Pain', 120)",
+    )
+    .bind(group)
+    .bind(author)
+    .execute(&db)
+    .await
+    .unwrap();
+    let storage = common::test_state(db.clone()).storage;
+    let (role, app_db) = prescribed_role_pool(&db).await;
+
+    let result = anonymise_unverified_authors(&app_db, &storage, RetentionCutoffs::at(now)).await;
+    drop_prescribed_role(&db, app_db, &role).await;
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(
+        !account(&db, author).await.4,
+        "the account was left as it was"
+    );
 }
 
 /// An invitation an account accepted keeps its row when the account goes,
