@@ -1,7 +1,8 @@
 // The notifications the server pushes to the app by Firebase Cloud
 // Messaging (#1004): the part of apps/web/src/local-reminders.js that
 // registers the phone's token with the site, forgets it on logout, and
-// follows a touch on a notification. The notification itself is shown by
+// follows a touch on a notification; and how `start` wires it in the page
+// (#1070), against a simulated `window`. The notification itself is shown by
 // the app (android/…/PushMessagingService.java), whose texts
 // check-shell.test.mjs holds to apps/web/src/sw.js. `npm test` in
 // apps/mobile.
@@ -327,4 +328,169 @@ test('only the logout form is held back for the token', () => {
   }
   assert.equal(R.isLogoutForm(null), false);
   assert.equal(R.isLogoutForm({}), false);
+});
+
+// -- start(): the wiring in the app's page (#1070) ---------------------------
+
+// `start` run against a simulated `window`: the three plugins, a document
+// that records its listeners, `fetch` answering an empty list of reminders,
+// and a `localStorage`. `receive` is the push permission; `kept` the token
+// a previous page left on the phone.
+function fakeWindow({ receive = 'granted', kept = null } = {}) {
+  const requests = [];
+  const calls = [];
+  const listeners = {};
+  const docListeners = {};
+  const storage = new Map(kept === null ? [] : [['mhome.pushToken', kept]]);
+  const listen = (owner) => (name, fn) => {
+    (owner[name] ||= []).push(fn);
+  };
+  const call = (name, result) => async () => (calls.push(name), result);
+  const win = {
+    Capacitor: {
+      Plugins: {
+        LocalNotifications: {
+          addListener() {},
+          checkPermissions: async () => ({ display: 'granted' }),
+          checkExactNotificationSetting: async () => ({ exact_alarm: 'granted' }),
+          cancelAll: async () => {},
+          schedule: async () => {},
+        },
+        PushNotifications: {
+          addListener: listen(listeners),
+          checkPermissions: call('checkPermissions', { receive }),
+          register: call('register'),
+          unregister: call('unregister'),
+        },
+        PushSupport: { status: async () => ({ available: true }) },
+      },
+    },
+    document: {
+      readyState: 'complete',
+      getElementById: () => null,
+      addEventListener: listen(docListeners),
+    },
+    localStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => {
+        storage.set(key, String(value));
+      },
+      removeItem: (key) => {
+        storage.delete(key);
+      },
+    },
+    location: { assign() {} },
+    fetch: async (url, init = {}) => {
+      requests.push({ url, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+      if (url === R.UPCOMING_URL) return { status: 200, ok: true, json: async () => [] };
+      return { status: 204, ok: true };
+    },
+  };
+  return { win, requests, calls, listeners, docListeners, storage };
+}
+
+// Lets the page's promises run out (`run`, then `pushSync`; the logout's
+// `forgetToken`).
+const settle = async () => {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+// A submit of the logout form, recording what the page did with it, and
+// what was done when the form went (`atSubmit`): the token withdrawn first.
+function submitLogout(w) {
+  const seen = { prevented: false, submitted: false, atSubmit: null };
+  const form = {
+    getAttribute: (name) => ({ action: '/logout', method: 'post' })[name],
+    submit: () => {
+      seen.submitted = true;
+      seen.atSubmit = {
+        deleted: tokenCalls(w, 'DELETE').length,
+        unregistered: w.calls.includes('unregister'),
+        kept: w.storage.has('mhome.pushToken'),
+      };
+    },
+  };
+  for (const fn of w.docListeners.submit || []) {
+    fn({ target: form, preventDefault: () => { seen.prevented = true; } });
+  }
+  return seen;
+}
+
+// `start` in a context that has timers: the logout waits on one (`within`).
+const S = (() => {
+  const context = vm.createContext({ setTimeout, clearTimeout });
+  vm.runInContext(SOURCE, context, { filename: 'local-reminders.js' });
+  return vm.runInContext('MHomeLocalReminders', context);
+})();
+
+const tokenCalls = (w, method) => w.requests.filter((r) => r.url === R.PUSH_TOKEN_URL && r.method === method);
+
+test('start: the token the plugin gives is kept on the phone and handed to the site', async () => {
+  const w = fakeWindow();
+  S.start(w.win);
+  await settle();
+  assert.deepEqual(w.calls, ['checkPermissions', 'register']);
+  for (const fn of w.listeners.registration) fn({ value: 'tok-page' });
+  await settle();
+  assert.equal(w.storage.get('mhome.pushToken'), 'tok-page');
+  assert.deepEqual(tokenCalls(w, 'POST').map((r) => r.body), [{ token: 'tok-page' }]);
+});
+
+test('start: a registration without a token keeps nothing', async () => {
+  const w = fakeWindow();
+  S.start(w.win);
+  await settle();
+  for (const fn of w.listeners.registration) fn({});
+  await settle();
+  assert.equal(w.storage.has('mhome.pushToken'), false);
+  assert.equal(tokenCalls(w, 'POST').length, 0);
+});
+
+test("start: registered, the logout withdraws the page's token, then goes", async () => {
+  const w = fakeWindow({ kept: 'tok-stale' });
+  S.start(w.win);
+  await settle();
+  // The kept token is replaced: the page's goes to the site.
+  for (const fn of w.listeners.registration) fn({ value: 'tok-page' });
+  await settle();
+  w.storage.set('mhome.pushToken', 'tok-stale');
+  const seen = submitLogout(w);
+  assert.equal(seen.prevented, true);
+  await settle();
+  assert.deepEqual(tokenCalls(w, 'DELETE').map((r) => r.body), [{ token: 'tok-page' }]);
+  assert.equal(w.calls.at(-1), 'unregister');
+  assert.equal(w.storage.has('mhome.pushToken'), false);
+  assert.equal(seen.submitted, true);
+  // The form goes once the token is withdrawn, not before.
+  assert.deepEqual(seen.atSubmit, { deleted: 1, unregistered: true, kept: false });
+});
+
+test('start: registered, the token not come on this page, the logout withdraws the kept one', async () => {
+  const w = fakeWindow({ kept: 'tok-kept' });
+  S.start(w.win);
+  await settle();
+  const seen = submitLogout(w);
+  assert.equal(seen.prevented, true);
+  await settle();
+  assert.deepEqual(tokenCalls(w, 'DELETE').map((r) => r.body), [{ token: 'tok-kept' }]);
+  assert.equal(w.calls.at(-1), 'unregister');
+  assert.equal(w.storage.has('mhome.pushToken'), false);
+  assert.equal(seen.submitted, true);
+  // The form goes once the token is withdrawn, not before.
+  assert.deepEqual(seen.atSubmit, { deleted: 1, unregistered: true, kept: false });
+});
+
+test('start: not registered, the logout form goes untouched', async () => {
+  for (const receive of ['prompt', 'denied']) {
+    const w = fakeWindow({ receive });
+    S.start(w.win);
+    await settle();
+    assert.deepEqual(w.calls, ['checkPermissions'], receive);
+    const seen = submitLogout(w);
+    await settle();
+    assert.equal(seen.prevented, false, receive);
+    assert.equal(seen.submitted, false, receive);
+    assert.equal(tokenCalls(w, 'DELETE').length, 0, receive);
+    assert.equal(w.calls.includes('unregister'), false, receive);
+  }
 });
