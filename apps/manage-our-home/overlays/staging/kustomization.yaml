@@ -17,9 +17,9 @@ components:
 # ci/set-images.sh, in a PR (README, « Promotion », #436).
 images:
   - name: ghcr.io/maelprog/manage-our-home-api
-    digest: sha256:b3b1e8b98140c6acae99b55a036b9f605dfa24f7dcbd6a59834021452bdef506 # main f2efbc5
+    digest: sha256:a8ce7237a63f231491850dc62d74dbeea641fef50dd8cbe92709d58b3519e241 # main fccac23
   - name: ghcr.io/maelprog/manage-our-home-web
-    digest: sha256:a76bd87ee193e87768e3dffb0c4f2936525a0dbf6d445478d8f1303583d42523 # main f2efbc5
+    digest: sha256:0bf83170d72a03ec0c86f535f14a3cbbdec9ea41072e88ba6bcb6767e101da2a # main fccac23
 
 # One replica each: the cluster has a budget of about 3 GB for the
 # platform, Postgres, MinIO, api and web together. The
