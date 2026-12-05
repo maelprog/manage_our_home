@@ -295,6 +295,15 @@ test("the Cuisine tab leads back to the recipe being cooked, at its step, until 
   await page.getByRole("link", { name: "Mode cuisine" }).click();
   await expect(page).toHaveURL(/\/recipes\/[0-9a-f-]+\/cook$/);
   const cook = page.url();
+  const nav = page.getByRole("navigation", { name: "Navigation principale" });
+
+  // Opened, not a step moved yet: already the recipe being cooked.
+  await expect(page.getByText("Étape 1 sur 3", { exact: true })).toBeVisible();
+  await page.goto("/");
+  await nav.getByRole("link", { name: "Stocks", exact: true }).click();
+  await expect(page).toHaveURL(cook);
+  await expect(page.getByText("Étape 1 sur 3", { exact: true })).toBeVisible();
+
   await page.getByRole("button", { name: "Lancer un minuteur de 45 secondes" }).click();
   await page.getByRole("button", { name: "Suivant" }).click();
   await page.getByRole("button", { name: "Suivant" }).click();
@@ -302,7 +311,6 @@ test("the Cuisine tab leads back to the recipe being cooked, at its step, until 
   await expect(third).toBeVisible();
 
   // On a PC, Stocks in the sidebar.
-  const nav = page.getByRole("navigation", { name: "Navigation principale" });
   await page.goto("/");
   await nav.getByRole("link", { name: "Stocks", exact: true }).click();
   await expect(page).toHaveURL(cook);
@@ -332,6 +340,14 @@ test("the Cuisine tab leads back to the recipe being cooked, at its step, until 
   await expect(done).toContainText("Étape 1 · 45 s");
   await done.getByRole("button", { name: "Arrêter" }).click();
   await expect(done).toBeHidden();
+
+  // Opened again after « Quitter », not a step moved: being cooked again.
+  await page.goto(cook);
+  await expect(third).toBeVisible();
+  await page.goto("/");
+  await nav.getByRole("link", { name: "Cuisine", exact: true }).click();
+  await expect(page).toHaveURL(cook);
+  await expect(third).toBeVisible();
 
   // Storage that throws: the stocks, as before, and no error.
   await context.addInitScript(() => {
