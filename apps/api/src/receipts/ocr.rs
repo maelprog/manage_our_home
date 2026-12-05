@@ -1433,6 +1433,33 @@ mod tests {
         assert_eq!(u16::from(line[8]) + u16::from(line[9]), 255, "{line:?}");
         assert!(line[6..12].windows(2).all(|w| w[0] <= w[1]), "{line:?}");
     }
+        // The cubic's own values a third and two thirds of the way across:
+        // 255 × 8/27 and 255 × 19/27 (a straight line would give 85, 170).
+        assert_eq!(&line[6..12], &[0, 0, 76, 179, 255, 255]);
+    }
+
+    #[test]
+    fn an_enlarged_edge_across_the_rows_is_the_same_turned() {
+        // Black above, white below, four columns: the edge above turned,
+        // so that each output row draws on input rows of its own.
+        let column = [0, 0, 0, 255, 255, 255];
+        let grey: Vec<u8> = column
+            .iter()
+            .flat_map(|&value| [value; 4])
+            .collect();
+        let big = enlarged(&grey, 4, 6, 3, far()).unwrap();
+        let (width, height) = (12, 18);
+        assert_eq!(big.len(), width * height);
+        let rows: Vec<u8> = (0..height).map(|y| big[y * width]).collect();
+        for y in 0..height {
+            assert!(
+                big[y * width..(y + 1) * width].iter().all(|&v| v == rows[y]),
+                "row {y}"
+            );
+        }
+        assert_eq!(&rows[..6], &[0; 6]);
+        assert_eq!(&rows[6..12], &[0, 0, 76, 179, 255, 255]);
+        assert_eq!(&rows[12..], &[255; 6]);
 
     #[test]
     fn an_enlargement_past_its_deadline_is_abandoned() {
