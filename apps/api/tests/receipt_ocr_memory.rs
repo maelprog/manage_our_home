@@ -300,6 +300,13 @@ async fn a_reduction_holds_at_most_the_avatar_decode_peak() {
         jpeg_of(239, 12_500, Ycbcr, F_1_1, true),
         "image/jpeg",
     ));
+    // The coefficients of a progressive CMYK JPEG, at the avatar's bound
+    // on them (`avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`) or just under.
+    cases.push((
+        "CMYK progressive JPEG 239x12000 4:4:4, enlarged twice",
+        jpeg_of(239, 12_000, Cmyk, F_1_1, true),
+        "image/jpeg",
+    ));
     cases.push((
         "CMYK JPEG 119x6300 4:4:4, enlarged four times",
         jpeg_of(119, 6_300, Cmyk, F_1_1, false),
