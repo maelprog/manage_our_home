@@ -2,7 +2,8 @@
 //! (#1039), counted by a global allocator of this test binary's own —
 //! hence a file of its own, with a single test, as `avatar_memory.rs`.
 //! A picture past `MAX_PIXELS` is reduced in this process under the
-//! reading's own permit (`OCR_PERMITS`), not the avatar's; its reduction
+//! reading's own permit (`OCR_PERMITS`), not the avatar's, and one whose
+//! short side is under `UPSCALE_SHORT_SIDE` enlarged (#1083); either
 //! is held to the avatar's bound, `avatar::DECODE_PEAK_BYTES`, by this
 //! test, which fails past it. What the readers hold is theirs, in their
 //! own processes, under `SUBPROCESS_ADDRESS_SPACE`. The figures are
@@ -17,7 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 use jpeg_encoder::{ImageBuffer, JpegColorType, SamplingFactor};
 use manage_our_home::avatar::{DECODE_PEAK_BYTES, MAX_JPEG_SIDE};
-use manage_our_home::receipts::ocr::{extract_text, ExtractError, MAX_FILE_BYTES, MAX_PIXELS};
+use manage_our_home::receipts::ocr::{
+    extract_text, upscale_factor, ExtractError, MAX_FILE_BYTES, MAX_PIXELS, UPSCALED_MAX_PIXELS,
+};
 
 struct Counting;
 
@@ -115,9 +118,20 @@ impl ImageBuffer for Lines {
 }
 
 fn lines_jpeg(width: u16, height: u16, colour: JpegColorType, sampling: SamplingFactor) -> Vec<u8> {
+    jpeg_of(width, height, colour, sampling, false)
+}
+
+fn jpeg_of(
+    width: u16,
+    height: u16,
+    colour: JpegColorType,
+    sampling: SamplingFactor,
+    progressive: bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = jpeg_encoder::Encoder::new(&mut out, 85);
     encoder.set_sampling_factor(sampling);
+    encoder.set_progressive(progressive);
     encoder
         .encode_image(Lines {
             width,
@@ -169,6 +183,31 @@ fn lines_png(width: u32, height: u32, colour: png::ColorType, depth: png::BitDep
     stream.finish().unwrap();
     writer.finish().unwrap();
     out
+}
+
+/// A lossless WebP of the same lines, in RGBA, opaque.
+fn lines_webp(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let value = if Lines::ink(x as u16, y as u16) {
+                20
+            } else {
+                250
+            };
+            pixels.extend_from_slice(&[value, value, value, 255]);
+        }
+    }
+    let mut webp = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp),
+        &pixels,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .unwrap();
+    webp
 }
 
 /// The bytes one reading holds at its peak on top of what was allocated
@@ -248,6 +287,40 @@ async fn a_reduction_holds_at_most_the_avatar_decode_peak() {
         "grey PNG 32768x800, the widest reduced",
         lines_png(32768, 800, png::ColorType::Grayscale, png::BitDepth::Eight),
         "image/png",
+    ));
+    // Enlarged (#1083): the largest pictures `upscale_factor` enlarges,
+    // twice (short side 239) and four times (short side 119), to
+    // `UPSCALED_MAX_PIXELS` at most.
+    assert_eq!(upscale_factor(239, 12_500), 2);
+    assert_eq!(upscale_factor(119, 6_300), 4);
+    const _: () = assert!(478 * 25_000 <= UPSCALED_MAX_PIXELS);
+    const _: () = assert!(476 * 25_200 <= UPSCALED_MAX_PIXELS);
+    cases.push((
+        "colour progressive JPEG 239x12500 4:4:4, enlarged twice",
+        jpeg_of(239, 12_500, Ycbcr, F_1_1, true),
+        "image/jpeg",
+    ));
+    // The coefficients of a progressive CMYK JPEG, at the avatar's bound
+    // on them (`avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`) or just under.
+    cases.push((
+        "CMYK progressive JPEG 239x12000 4:4:4, enlarged twice",
+        jpeg_of(239, 12_000, Cmyk, F_1_1, true),
+        "image/jpeg",
+    ));
+    cases.push((
+        "CMYK JPEG 119x6300 4:4:4, enlarged four times",
+        jpeg_of(119, 6_300, Cmyk, F_1_1, false),
+        "image/jpeg",
+    ));
+    cases.push((
+        "RGBA 16-bit PNG 239x12500, enlarged twice",
+        lines_png(239, 12_500, png::ColorType::Rgba, png::BitDepth::Sixteen),
+        "image/png",
+    ));
+    cases.push((
+        "RGBA WebP 239x12500, enlarged twice",
+        lines_webp(239, 12_500),
+        "image/webp",
     ));
     for (label, upload, mime) in cases {
         let (peak, outcome) = peak_of(upload, mime).await;

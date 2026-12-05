@@ -24,14 +24,21 @@
 //!   name; its output read up to a bound; killed and reaped at the
 //!   deadline.
 //!
-//! A picture of up to `MAX_PIXELS` goes to Tesseract as it is. A larger
-//! one is reduced first, in this process, to grey (arbitrage of
-//! 2026-11-28: reduce, do not refuse), under the reading's own permit —
+//! A picture of up to `MAX_PIXELS` goes to Tesseract as it is, unless its
+//! short side is under `UPSCALE_SHORT_SIDE`: its text is then a few
+//! pixels high, which Tesseract misreads, and it is made grey and enlarged
+//! first (`upscale_factor`, `enlarge`; #1083) — a screenshot of a ticket
+//! 242 px wide, text about 6 px high, gave 7 of its 25 article lines with
+//! their total as it was, 18 twice as large (2026-12-05). A larger one is
+//! reduced first, in this process, to grey (arbitrage of 2026-11-28:
+//! reduce, do not refuse). Either runs under the reading's own permit —
 //! not the avatar's `avatar::DECODES` (arbitrage of 2026-11-28, #1040) —
 //! and within the avatar's bound
 //! (`avatar::DECODE_PEAK_BYTES`; `tests/receipt_ocr_memory.rs` counted
-//! 32.0 MiB at most on 2026-11-28, on 28 cores as on one, a CMYK JPEG
-//! of 16 384²): a JPEG in
+//! 32.0 MiB at most for a reduction on 2026-11-28, on 28 cores as on one,
+//! a CMYK JPEG of 16 384²; 43.9 MiB for an enlargement on 2026-12-05, on
+//! 7 cores, a progressive CMYK JPEG of 239 × 12 000, its coefficients
+//! just under `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`): a JPEG in
 //! the inverse DCT to `REDUCED_JPEG_MAX_PIXELS` up to 200 Mpx, to 4.2 Mpx
 //! at most past it (`avatar::decode_jpeg_reduced`), a PNG row by row to
 //! `REDUCED_PNG_MAX_PIXELS` (`reduce_png`), so neither ever exists at full
@@ -78,6 +85,26 @@ pub const REDUCED_PNG_MAX_PIXELS: u64 = 12_000_000;
 /// quarter of `MAX_PIXELS`, a 100 Mpx CMYK one 47.7 MiB, too close to it
 /// (`tests/receipt_ocr_memory.rs`, 2026-11-28).
 pub const REDUCED_JPEG_MAX_PIXELS: u64 = MAX_PIXELS / 8;
+
+/// The short side under which a picture is enlarged before Tesseract
+/// (#1083), in pixels: a ticket that narrow prints its text a few pixels
+/// high. Measured on the screenshot of a ticket 242 px wide (2026-12-05),
+/// article lines read with their total, of 25: 7 as it was, 18 enlarged
+/// twice or three times (484 or 726 px), 15 four times: the smallest
+/// factor that brings it to 480 px is two. The fixtures of
+/// `tests/receipt_ocr.rs`, 640 and 800 px wide, are not enlarged.
+pub const UPSCALE_SHORT_SIDE: u32 = 480;
+
+/// The most a picture's side is enlarged by: a tinier one is not a
+/// ticket that more pixels would make legible.
+pub const MAX_UPSCALE: u32 = 4;
+
+/// The largest an enlarged picture may be, in pixels of grey: about half
+/// of `MAX_PIXELS`, which Tesseract reads within `TIME_BUDGET`, and what
+/// `enlarge` holds within `avatar::DECODE_PEAK_BYTES`
+/// (`tests/receipt_ocr_memory.rs`).
+pub const UPSCALED_MAX_PIXELS: u64 = 12_000_000;
+const _: () = assert!(UPSCALED_MAX_PIXELS <= MAX_PIXELS);
 
 /// The most pages a PDF may have (arbitrage of 2026-11-28). A longer one is
 /// refused on its page count, before anything is rendered.
@@ -132,8 +159,8 @@ const PDFTOPPM: &str = "/usr/bin/pdftoppm";
 ///
 /// A standard input that is no picture, Tesseract takes for a list of
 /// pictures to read, by path or URL, one a line. It is only ever given a
-/// picture: an upload sniffed as one (`sniff`), a reduction made here, a
-/// page `pdftoppm` rendered.
+/// picture: an upload sniffed as one (`sniff`), a reduction (a PNG) or an
+/// enlargement (a PGM) made here, a page `pdftoppm` rendered.
 const TESSERACT_ARGS: &[&str] = &["stdin", "stdout", "-l", "fra+eng", "--psm", "6"];
 const PDFINFO_ARGS: &[&str] = &["-"];
 const PDFTOTEXT_ARGS: &[&str] = &["-f", "1", "-l", "3", "-layout", "-enc", "UTF-8", "-", "-"];
@@ -318,7 +345,8 @@ async fn read(
     }
 }
 
-/// A picture: as it is up to `MAX_PIXELS`, reduced past it.
+/// A picture: enlarged when its short side is under `UPSCALE_SHORT_SIDE`,
+/// as it is up to `MAX_PIXELS`, reduced past it.
 async fn read_picture(
     bytes: Bytes,
     kind: Kind,
@@ -326,7 +354,25 @@ async fn read_picture(
     permit: Permit,
 ) -> Result<String, ExtractError> {
     let (width, height) = picture_dimensions(&bytes, kind)?;
-    let (picture, _permit) = if u64::from(width) * u64::from(height) <= MAX_PIXELS {
+    let factor = upscale_factor(width, height);
+    let (picture, _permit) = if factor > 1 && enlargeable(&bytes, kind) {
+        // Under the reading's permit too, for the same reason; the
+        // picture is small enough to be read whole (`UPSCALED_MAX_PIXELS`).
+        // Past the bounds of the readers made here (a JPEG side past
+        // `avatar::MAX_JPEG_SIDE`, its progressive coefficients past
+        // theirs, a PNG side past `MAX_REDUCED_PNG_SIDE`), it goes to
+        // Tesseract as it is, as it did before #1083: under `MAX_PIXELS`.
+        let until = deadline.into_std();
+        let ((enlarged, bytes), permit) = blocking_under(permit, move || {
+            (enlarge(&bytes, kind, factor, until), bytes)
+        })
+        .await?;
+        match enlarged {
+            Ok(enlarged) => (Bytes::from(enlarged), permit),
+            Err(ExtractError::ImageTooLarge) => (bytes, permit),
+            Err(e) => return Err(e),
+        }
+    } else if u64::from(width) * u64::from(height) <= MAX_PIXELS {
         (bytes, permit)
     } else {
         // Under the reading's own permit, one in the process (`OCRS`), not
@@ -397,6 +443,59 @@ fn reduce(bytes: &[u8], kind: Kind, until: std::time::Instant) -> Result<Vec<u8>
     )
     .map_err(|_| ExtractError::Unreadable)?;
     Ok(png)
+}
+
+/// Whether a picture to enlarge can be read here: an interlaced PNG cannot
+/// be read row by row (`reduce_png`), and goes to Tesseract as it is.
+fn enlargeable(bytes: &[u8], kind: Kind) -> bool {
+    match kind {
+        Kind::Png => png_decoder(bytes)
+            .read_info()
+            .is_ok_and(|reader| !reader.info().interlaced),
+        Kind::Jpeg | Kind::Webp => true,
+        Kind::Pdf => false,
+    }
+}
+
+/// A picture whose short side is under `UPSCALE_SHORT_SIDE`, made grey and
+/// enlarged by `factor` (`upscale_factor`), as a binary PGM, which
+/// Tesseract reads as it reads a PNG: its text, a few pixels high, is
+/// smaller than Tesseract reads well (#1083). It is at most `UPSCALED_MAX_PIXELS` / 4 before, and read
+/// whole: a JPEG or a PNG by the readers of a reduction, which take it at
+/// its size (`dct_factor` and `reduction_factor` are 1 at
+/// `UPSCALED_MAX_PIXELS` / 4 and under). CPU-bound: run off the async
+/// workers.
+fn enlarge(
+    bytes: &[u8],
+    kind: Kind,
+    factor: u32,
+    until: std::time::Instant,
+) -> Result<Vec<u8>, ExtractError> {
+    let (width, height, grey) = match kind {
+        Kind::Jpeg => reduce_jpeg(bytes, until)?,
+        Kind::Png => reduce_png(bytes, until)?,
+        Kind::Webp => grey_webp(bytes)?,
+        Kind::Pdf => return Err(ExtractError::UnsupportedType),
+    };
+    // A binary PGM, the enlarged pixels after its header: written in place,
+    // nothing of the enlarged picture's size held but itself.
+    let header = format!("P5\n{} {}\n255\n", width * factor, height * factor);
+    let pixels = u64::from(width) * u64::from(height) * u64::from(factor) * u64::from(factor);
+    let mut pgm = Vec::with_capacity(header.len() + pixels as usize);
+    pgm.extend_from_slice(header.as_bytes());
+    upscale_grey(&grey, width, height, factor, until, &mut pgm)?;
+    Ok(pgm)
+}
+
+/// A WebP read whole, in grey, transparency laid on white.
+fn grey_webp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ExtractError> {
+    let picture = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
+        .map_err(|_| ExtractError::Unreadable)?
+        .into_rgba8();
+    let (width, height) = picture.dimensions();
+    let mut grey = Vec::with_capacity(width as usize * height as usize);
+    grey_row(picture.as_raw(), 4, &mut grey);
+    Ok((width, height, grey))
 }
 
 /// A JPEG reduced in the inverse DCT by `dct_factor`, under the avatar's
@@ -861,6 +960,105 @@ pub fn reduction_factor(width: u32, height: u32, max_pixels: u64) -> u32 {
     factor
 }
 
+/// The whole factor a `width` × `height` picture is enlarged by before
+/// Tesseract: 1 when its short side is `UPSCALE_SHORT_SIDE` or more, else
+/// the smallest that brings it there, `MAX_UPSCALE` at most, and no more
+/// than keeps the enlarged picture within `UPSCALED_MAX_PIXELS` — 1 when
+/// even twice is past it.
+pub fn upscale_factor(width: u32, height: u32) -> u32 {
+    let short = width.min(height);
+    if short == 0 || short >= UPSCALE_SHORT_SIDE {
+        return 1;
+    }
+    let fits = |factor: u32| {
+        u64::from(width) * u64::from(height) * u64::from(factor) * u64::from(factor)
+            <= UPSCALED_MAX_PIXELS
+    };
+    let mut factor = UPSCALE_SHORT_SIDE.div_ceil(short).min(MAX_UPSCALE);
+    while factor > 1 && !fits(factor) {
+        factor -= 1;
+    }
+    factor
+}
+
+/// The Catmull-Rom weights of the four samples around a point `t` past
+/// the second of them (0 ≤ `t` < 1): they add up to one, and the curve
+/// goes through the samples.
+fn catmull_rom(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        (-t3 + 2.0 * t2 - t) / 2.0,
+        (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
+        (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
+        (t3 - t2) / 2.0,
+    ]
+}
+
+/// The four input samples an output pixel `at` of a side enlarged by
+/// `factor` is drawn from: the first one's index (which may fall outside
+/// the side, and is clamped where it is read) and their weights. Pixel
+/// centres stay aligned: the output centre `at + ½` is the input
+/// point `(at + ½) / factor`.
+fn taps(at: u32, factor: u32) -> (i64, [f32; 4]) {
+    let x = (at as f32 + 0.5) / factor as f32 - 0.5;
+    let left = x.floor();
+    (left as i64 - 1, catmull_rom(x - left))
+}
+
+/// A `width` × `height` grey picture enlarged by `factor` on each side,
+/// bicubic (Catmull-Rom), the side's end pixels repeated past it; its
+/// rows appended to `out`. Holds, besides `out`, four input rows widened:
+/// no picture of the output's size but `out` itself. CPU-bound: run off
+/// the async workers.
+fn upscale_grey(
+    grey: &[u8],
+    width: u32,
+    height: u32,
+    factor: u32,
+    until: std::time::Instant,
+    out: &mut Vec<u8>,
+) -> Result<(), ExtractError> {
+    if factor <= 1 {
+        out.extend_from_slice(grey);
+        return Ok(());
+    }
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || grey.len() != w * h {
+        return Err(ExtractError::Unreadable);
+    }
+    let out_width = w * factor as usize;
+    let clamp = |i: i64, side: usize| i.clamp(0, side as i64 - 1) as usize;
+    let columns: Vec<(i64, [f32; 4])> = (0..out_width as u32).map(|x| taps(x, factor)).collect();
+    // The widened input rows at hand, each with its index: four in a row,
+    // so that row `y` always sits at `y % 4`.
+    let mut widened: [(usize, Vec<f32>); 4] = std::array::from_fn(|_| (usize::MAX, Vec::new()));
+    for out_y in 0..height * factor {
+        if std::time::Instant::now() > until {
+            return Err(ExtractError::TimedOut);
+        }
+        let (top, weights) = taps(out_y, factor);
+        let rows: [usize; 4] = std::array::from_fn(|k| clamp(top + k as i64, h));
+        for &y in &rows {
+            let (at, row) = &mut widened[y % 4];
+            if *at != y {
+                let input = &grey[y * w..(y + 1) * w];
+                row.clear();
+                row.extend(columns.iter().map(|&(left, column_weights)| {
+                    (0..4)
+                        .map(|k| column_weights[k] * f32::from(input[clamp(left + k as i64, w)]))
+                        .sum::<f32>()
+                }));
+                *at = y;
+            }
+        }
+        out.extend((0..out_width).map(|x| {
+            let value: f32 = (0..4).map(|k| weights[k] * widened[rows[k] % 4].1[x]).sum();
+            value.round().clamp(0.0, 255.0) as u8
+        }));
+    }
+    Ok(())
+}
+
 /// The reduction the inverse DCT can make (1, 2, 4 or 8) that brings a
 /// JPEG to `max_pixels`, or `None` when even an eighth is larger.
 fn dct_factor(width: u32, height: u32, max_pixels: u64) -> Option<u32> {
@@ -1126,6 +1324,153 @@ mod tests {
         assert_eq!(dct_factor(16384, 16384, 4_194_303), None);
         // Rounded up as `jpeg_decoder` rounds: 9 × 9 at an eighth is 2 × 2.
         assert_eq!(dct_factor(9, 9, 4), Some(8));
+    }
+
+    #[test]
+    fn a_picture_large_enough_is_not_enlarged() {
+        assert_eq!(upscale_factor(640, 580), 1);
+        assert_eq!(upscale_factor(800, 740), 1);
+        assert_eq!(upscale_factor(4000, 3000), 1);
+        assert_eq!(
+            upscale_factor(UPSCALE_SHORT_SIDE, UPSCALE_SHORT_SIDE * 10),
+            1
+        );
+        assert_eq!(upscale_factor(5000, 5000), 1);
+        assert_eq!(upscale_factor(8000, 6000), 1);
+        // No side, nothing to enlarge.
+        assert_eq!(upscale_factor(0, 0), 1);
+        assert_eq!(upscale_factor(0, 300), 1);
+    }
+
+    #[test]
+    fn a_narrow_ticket_is_enlarged_to_the_short_side_aimed_at() {
+        // The screenshot of #1083: 242 × 1600, twice as large.
+        assert_eq!(upscale_factor(242, 1600), 2);
+        // Either way round: the short side decides.
+        assert_eq!(upscale_factor(1600, 242), 2);
+        assert_eq!(upscale_factor(UPSCALE_SHORT_SIDE - 1, 1000), 2);
+        assert_eq!(upscale_factor(UPSCALE_SHORT_SIDE / 2, 1000), 2);
+        assert_eq!(upscale_factor(UPSCALE_SHORT_SIDE / 2 - 1, 1000), 3);
+        assert_eq!(upscale_factor(UPSCALE_SHORT_SIDE / 3 - 1, 1000), 4);
+    }
+
+    #[test]
+    fn a_tiny_picture_is_enlarged_by_at_most_max_upscale() {
+        assert_eq!(upscale_factor(1, 1), MAX_UPSCALE);
+        assert_eq!(upscale_factor(40, 300), MAX_UPSCALE);
+    }
+
+    #[test]
+    fn an_enlarged_picture_stays_under_its_pixel_bound() {
+        // 242 × 16 000 twice as large is 15.5 Mpx: not enlarged.
+        assert_eq!(upscale_factor(242, 16_000), 1);
+        // 200 × 12 000: thrice is 21.6 Mpx, twice 9.6 Mpx.
+        assert_eq!(upscale_factor(200, 12_000), 2);
+        for width in [1, 7, 100, 159, 160, 239, 240, 241, 479] {
+            for height in [1, 300, 1600, 6000, 12_000, 25_000, 65_535, u32::MAX] {
+                let factor = upscale_factor(width, height);
+                assert!((1..=MAX_UPSCALE).contains(&factor), "{width}x{height}");
+                if factor > 1 {
+                    let pixels = u64::from(width * factor) * u64::from(height) * u64::from(factor);
+                    assert!(pixels <= UPSCALED_MAX_PIXELS, "{width}x{height}");
+                    assert!(pixels <= MAX_PIXELS, "{width}x{height}");
+                }
+            }
+        }
+    }
+
+    fn far() -> std::time::Instant {
+        std::time::Instant::now() + Duration::from_secs(60)
+    }
+
+    fn enlarged(
+        grey: &[u8],
+        width: u32,
+        height: u32,
+        factor: u32,
+        until: std::time::Instant,
+    ) -> Result<Vec<u8>, ExtractError> {
+        let mut out = Vec::new();
+        upscale_grey(grey, width, height, factor, until, &mut out).map(|()| out)
+    }
+
+    #[test]
+    fn an_enlargement_by_one_keeps_the_picture() {
+        let grey = [0, 50, 100, 150, 200, 250];
+        assert_eq!(enlarged(&grey, 3, 2, 1, far()).unwrap(), grey);
+    }
+
+    #[test]
+    fn an_enlarged_picture_has_each_side_times_the_factor() {
+        let grey = vec![128; 5 * 3];
+        for factor in 2..=MAX_UPSCALE {
+            let big = enlarged(&grey, 5, 3, factor, far()).unwrap();
+            assert_eq!(big.len(), (5 * factor * 3 * factor) as usize, "{factor}");
+            // An even grey stays even: the weights add up to one.
+            assert!(big.iter().all(|&v| v == 128), "{factor}: {big:?}");
+        }
+    }
+
+    #[test]
+    fn an_enlarged_edge_stays_in_place_and_within_the_greys() {
+        // Black on the left, white on the right, four rows.
+        let row = [0, 0, 0, 255, 255, 255];
+        let grey: Vec<u8> = row.iter().copied().cycle().take(6 * 4).collect();
+        let big = enlarged(&grey, 6, 4, 3, far()).unwrap();
+        let (width, height) = (18, 12);
+        assert_eq!(big.len(), width * height);
+        for y in 0..height {
+            let line = &big[y * width..(y + 1) * width];
+            // Each row the same: nothing changes from top to bottom.
+            assert_eq!(line, &big[..width], "row {y}");
+        }
+        let line = &big[..width];
+        // Far from the edge, the input's own greys.
+        assert_eq!(&line[..6], &[0; 6]);
+        assert_eq!(&line[12..], &[255; 6]);
+        // Across it, from dark to light, the middle at mid-grey: the
+        // overshoot of the cubic is clipped to the greys, not wrapped.
+        assert!(line[7] < 128 && line[10] > 128, "{line:?}");
+        assert_eq!(u16::from(line[8]) + u16::from(line[9]), 255, "{line:?}");
+        assert!(line[6..12].windows(2).all(|w| w[0] <= w[1]), "{line:?}");
+        // The cubic's own values a third and two thirds of the way across:
+        // 255 × 8/27 and 255 × 19/27 (a straight line would give 85, 170).
+        assert_eq!(&line[6..12], &[0, 0, 76, 179, 255, 255]);
+    }
+
+    #[test]
+    fn an_enlarged_edge_across_the_rows_is_the_same_turned() {
+        // Black above, white below, four columns: the edge above turned,
+        // so that each output row draws on input rows of its own.
+        let column = [0, 0, 0, 255, 255, 255];
+        let grey: Vec<u8> = column.iter().flat_map(|&value| [value; 4]).collect();
+        let big = enlarged(&grey, 4, 6, 3, far()).unwrap();
+        let (width, height) = (12, 18);
+        assert_eq!(big.len(), width * height);
+        let rows: Vec<u8> = (0..height).map(|y| big[y * width]).collect();
+        for y in 0..height {
+            assert!(
+                big[y * width..(y + 1) * width]
+                    .iter()
+                    .all(|&v| v == rows[y]),
+                "row {y}"
+            );
+        }
+        assert_eq!(&rows[..6], &[0; 6]);
+        assert_eq!(&rows[6..12], &[0, 0, 76, 179, 255, 255]);
+        assert_eq!(&rows[12..], &[255; 6]);
+    }
+
+    #[test]
+    fn an_enlargement_past_its_deadline_is_abandoned() {
+        let past = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap();
+        let grey = vec![255; 64 * 48];
+        assert_eq!(
+            enlarged(&grey, 64, 48, 2, past),
+            Err(ExtractError::TimedOut)
+        );
     }
 
     /// A blank grey picture of `width` × `height`, as a JPEG or a PNG.

@@ -112,6 +112,160 @@ async fn a_scanned_pdf_ticket_is_read_by_ocr() {
     assert_printed(&text);
 }
 
+/// What Tesseract reads of `picture` handed to it as it is, with the
+/// arguments of `receipts::ocr`: the reading before #1083, which never
+/// enlarged a picture.
+fn read_as_it_is(picture: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut tesseract = Command::new("/usr/bin/tesseract")
+        .args(["stdin", "stdout", "-l", "fra+eng", "--psm", "6"])
+        .env_clear()
+        .env("OMP_THREAD_LIMIT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    tesseract.stdin.take().unwrap().write_all(picture).unwrap();
+    let out = tesseract.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// How many of the ticket's printed lines — articles and total, with
+/// their prices as printed — a text holds.
+fn lines_found(text: &str) -> usize {
+    PRICED.iter().filter(|line| text.contains(*line)).count()
+}
+
+/// The ticket's priced lines, as `receipt.png` prints them.
+const PRICED: &[&str] = &[
+    "SUPERMARCHE DU CENTRE",
+    "LAIT DEMI ECREME 1L 1,15",
+    "PAIN DE MIE COMPLET 1,89",
+    "YAOURT NATURE X4 2,30",
+    "CAFE MOULU 250G 3,49",
+    "POMMES GOLDEN",
+    "0,812 kg x 2,50 EUR/kg 2,03",
+    "TOTAL 10,86",
+];
+
+/// `receipt.png` (26 px text) at a quarter of each side: text about 6 px
+/// high, as on the screenshot of a ticket that prompted #1083 (242 px
+/// wide). Enlarged before Tesseract, it reads better than as it is.
+#[tokio::test]
+#[serial]
+async fn a_low_resolution_ticket_is_enlarged_and_read_better() {
+    if !readers_present("a_low_resolution_ticket_is_enlarged_and_read_better") {
+        return;
+    }
+    let ticket = image::load_from_memory(&fixture("receipt.png"))
+        .unwrap()
+        .into_luma8();
+    let small = image::imageops::resize(
+        &ticket,
+        ticket.width() / 4,
+        ticket.height() / 4,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+
+    let before = read_as_it_is(&png);
+    let after = extract_text(Bytes::from(png), "image/png").await.unwrap();
+    eprintln!(
+        "{}x{}: {} of {} priced lines as it is, {} enlarged",
+        small.width(),
+        small.height(),
+        lines_found(&before),
+        PRICED.len(),
+        lines_found(&after),
+    );
+    assert!(
+        lines_found(&after) > lines_found(&before),
+        "as it is:\n{before}\nenlarged:\n{after}"
+    );
+    // Every article and the total, which the picture as it is loses.
+    assert!(PRINTED.iter().any(|article| !before.contains(article)));
+    assert_printed(&after);
+}
+
+/// A white JPEG `jpeg-encoder` draws row by row, in grey or CMYK.
+struct White {
+    width: u16,
+    height: u16,
+    colour: JpegColorType,
+}
+
+impl ImageBuffer for White {
+    fn get_jpeg_color_type(&self) -> JpegColorType {
+        self.colour
+    }
+
+    fn width(&self) -> u16 {
+        self.width
+    }
+
+    fn height(&self) -> u16 {
+        self.height
+    }
+
+    fn fill_buffers(&self, _y: u16, buffers: &mut [Vec<u8>; 4]) {
+        let white: &[u8] = match self.colour {
+            JpegColorType::Luma => &[255],
+            _ => &[0, 0, 0, 0],
+        };
+        for _ in 0..self.width {
+            for (buffer, &value) in buffers.iter_mut().zip(white) {
+                buffer.push(value);
+            }
+        }
+    }
+}
+
+/// A narrow picture past the bounds of the readers made here — a side
+/// past `avatar::MAX_JPEG_SIDE`, progressive coefficients past
+/// `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES` — is not enlarged but
+/// read as it is, as it was before #1083: not refused.
+#[tokio::test]
+#[serial]
+async fn a_narrow_picture_past_the_enlargement_bounds_is_read_as_it_is() {
+    if !readers_present("a_narrow_picture_past_the_enlargement_bounds_is_read_as_it_is") {
+        return;
+    }
+    for (label, picture, progressive) in [
+        (
+            "grey JPEG 100x20000",
+            White {
+                width: 100,
+                height: 20_000,
+                colour: JpegColorType::Luma,
+            },
+            false,
+        ),
+        (
+            "CMYK progressive JPEG 245x12200",
+            White {
+                width: 245,
+                height: 12_200,
+                colour: JpegColorType::Cmyk,
+            },
+            true,
+        ),
+    ] {
+        let mut jpeg = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 85);
+        encoder.set_sampling_factor(SamplingFactor::F_1_1);
+        encoder.set_progressive(progressive);
+        encoder.encode_image(picture).unwrap();
+        let outcome = extract_text(Bytes::from(jpeg), "image/jpeg").await;
+        assert!(outcome.is_ok(), "{label}: {outcome:?}");
+    }
+}
+
 /// The ticket of `receipt.png`, each pixel made a `scale` × `scale` block,
 /// on a white `width` × `height` page: a picture of any size, drawn row by
 /// row.
@@ -234,8 +388,10 @@ async fn a_48_mpx_jpeg_is_reduced_then_read() {
 }
 
 /// A WebP is decoded whole or not at all: past `MAX_PIXELS`, refused on
-/// its header.
+/// its header. Serial with the readings: it waits for the process's
+/// permit before its header is read, and its time is counted.
 #[tokio::test]
+#[serial]
 async fn a_webp_past_the_pixel_bound_is_refused() {
     let (width, height) = (6000, 5000);
     let blank = vec![255u8; width * height * 3];
