@@ -71,6 +71,12 @@ const SHOWN: usize = 200;
 ///   off the article it names (`Rem <name>`), else off the article above
 ///   it — reported instead when a line was reported in between or when it
 ///   exceeds the article's price;
+/// - an amount the OCR misread is read back only from the ticket itself:
+///   a unit price and a total that disagree only on digits the OCR makes
+///   of a 0 (`6,89 1 9,89` reads 0,89), a total unreadable after a unit
+///   price and a count, a discount larger than its article whose euro
+///   digits made 0 fit it; what was read back stands only if the articles
+///   then give the ticket's total, else its lines are reported;
 /// - the sub-total, the VAT, the payment, the loyalty points, the phone and
 ///   the courtesy lines are left out; the total ends the articles.
 ///
@@ -106,6 +112,18 @@ struct State<'a> {
     after_total: bool,
     /// How many lines were reported when the last article was read.
     reported_at_last_item: usize,
+    /// What was read back of misread amounts, in ticket order: kept only
+    /// if the articles then give the ticket's total.
+    recovered: Vec<Recovery<'a>>,
+}
+
+/// A misread amount read back, and its line.
+enum Recovery<'a> {
+    /// The article at this index.
+    Article(usize, &'a str),
+    /// A discount of this amount taken off the article at this index,
+    /// recovered itself or taken off a recovered article.
+    Discount(usize, i64, &'a str),
 }
 
 impl<'a> State<'a> {
@@ -146,8 +164,9 @@ impl<'a> State<'a> {
     /// Takes a discount off the article it names, or else off the article
     /// above it — unless a line was reported since that article, whose
     /// discount it may be. A discount larger than its article's price is
-    /// misread: reported, like one with no article.
-    fn discount(&mut self, line: &str, amount: i64, name: Option<&str>) {
+    /// misread — unless its euro digits the OCR makes of a 0, made 0, fit
+    /// (see `zeroed`), which the ticket's total must then confirm.
+    fn discount(&mut self, line: &'a str, amount: i64, name: Option<&str>) {
         self.flush_label();
         self.flush_detail();
         let items = &self.receipt.items;
@@ -155,16 +174,36 @@ impl<'a> State<'a> {
         let above = (self.receipt.unreadable.len() == self.reported_at_last_item)
             .then(|| items.len().checked_sub(1))
             .flatten();
-        let target = named
-            .or(above)
-            .filter(|&at| amount.unsigned_abs() <= items[at].price_cents.unsigned_abs());
-        match target {
-            Some(at) => {
-                let item = &mut self.receipt.items[at];
-                item.price_cents = item.price_cents.saturating_add(amount);
+        let Some(at) = named.or(above) else {
+            return self.report(line);
+        };
+        let price = items[at].price_cents;
+        let fits = |amount: i64| amount.unsigned_abs() <= price.unsigned_abs();
+        let recovered_article = self
+            .recovered
+            .iter()
+            .any(|r| matches!(r, Recovery::Article(article, _) if *article == at));
+        let amount = if fits(amount) {
+            if recovered_article {
+                self.recovered.push(Recovery::Discount(at, amount, line));
             }
-            None => self.report(line),
-        }
+            amount
+        } else {
+            let abs = amount.unsigned_abs();
+            let printed = format!("{},{:02}", abs / 100, abs % 100);
+            match zeroed(&printed)
+                .map(|cents| -cents)
+                .filter(|a| *a != 0 && fits(*a))
+            {
+                Some(amount) => {
+                    self.recovered.push(Recovery::Discount(at, amount, line));
+                    amount
+                }
+                None => return self.report(line),
+            }
+        };
+        let item = &mut self.receipt.items[at];
+        item.price_cents = item.price_cents.saturating_add(amount);
     }
 
     /// An article without a count of its own takes the pending one when
@@ -204,6 +243,12 @@ impl<'a> State<'a> {
             Kind::Article(item, detailed) => {
                 self.flush_label();
                 self.push_article(item, detailed);
+            }
+            Kind::Recovered(item) => {
+                self.flush_label();
+                self.push_article(item, true);
+                let at = self.receipt.items.len() - 1;
+                self.recovered.push(Recovery::Article(at, line));
             }
             Kind::PriceOnly(price) => match self.pending_label.take() {
                 Some(label) => self.push_article(
@@ -280,11 +325,43 @@ impl<'a> State<'a> {
     fn finish(mut self) -> ParsedReceipt {
         self.flush_label();
         self.flush_detail();
+        let sum = |items: &[ReceiptItem]| {
+            items
+                .iter()
+                .fold(0i64, |sum, item| sum.saturating_add(item.price_cents))
+        };
+        // What was read back of misread amounts stands only if the ticket's
+        // total confirms it; else its lines are reported, in ticket order.
+        let confirmed = self.receipt.total_cents == Some(sum(&self.receipt.items));
+        if !confirmed && !self.recovered.is_empty() {
+            let dropped: Vec<usize> = self
+                .recovered
+                .iter()
+                .filter_map(|r| match r {
+                    Recovery::Article(at, _) => Some(*at),
+                    Recovery::Discount(..) => None,
+                })
+                .collect();
+            for recovery in std::mem::take(&mut self.recovered) {
+                match recovery {
+                    Recovery::Article(_, line) => self.report(line),
+                    Recovery::Discount(at, amount, line) => {
+                        if !dropped.contains(&at) {
+                            let item = &mut self.receipt.items[at];
+                            item.price_cents = item.price_cents.saturating_sub(amount);
+                        }
+                        self.report(line);
+                    }
+                }
+            }
+            let mut at = 0;
+            self.receipt.items.retain(|_| {
+                at += 1;
+                !dropped.contains(&(at - 1))
+            });
+        }
         let mut receipt = self.receipt;
-        let sum = receipt
-            .items
-            .iter()
-            .fold(0i64, |sum, item| sum.saturating_add(item.price_cents));
+        let sum = sum(&receipt.items);
         receipt.total_mismatch = receipt
             .total_cents
             .map(|total| total.saturating_sub(sum))
@@ -331,6 +408,9 @@ enum Kind {
     Detail(Detail),
     /// An article, and whether it carries its count or weight.
     Article(ReceiptItem, bool),
+    /// An article whose misread amounts were read back (see `Column::
+    /// Recovered`, `unreadable_total`), with its count.
+    Recovered(ReceiptItem),
     /// An amount alone: the price of the name above it.
     PriceOnly(i64),
     /// A name alone, without a price.
@@ -513,28 +593,67 @@ fn classify(line: &str) -> Kind {
         Some((price, _)) if price < 0 => Kind::Discount(Some(price), None),
         Some((price, 0)) => Kind::PriceOnly(price),
         Some((price, end)) => {
-            let (quantity, label) = match column(&tokens[..end], price) {
-                Column::None => counted(&tokens[..end]),
-                Column::Count(quantity, name) => (quantity, &tokens[..name]),
+            let (quantity, label, recovered) = match column(&tokens[..end], tokens[end], price) {
+                Column::None => {
+                    let (quantity, label) = counted(&tokens[..end]);
+                    (quantity, label, None)
+                }
+                Column::Count(quantity, name) => (quantity, &tokens[..name], None),
+                Column::Recovered(read, name) => (1.0, &tokens[..name], Some(read)),
                 Column::Mismatch => return Kind::Unreadable,
             };
             if letters(label) < 2 {
                 return Kind::Unreadable;
             }
-            Kind::Article(
-                ReceiptItem {
-                    label: label.join(" "),
-                    quantity,
-                    unit: None,
-                    price_cents: price,
-                },
-                quantity != 1.0,
-            )
+            let item = ReceiptItem {
+                label: label.join(" "),
+                quantity,
+                unit: None,
+                price_cents: recovered.unwrap_or(price),
+            };
+            match recovered {
+                Some(_) => Kind::Recovered(item),
+                None => Kind::Article(item, quantity != 1.0),
+            }
         }
-        None if letters(&tokens) >= 2 => Kind::Label,
-        None if line.chars().any(char::is_alphanumeric) => Kind::Other,
-        None => Kind::Skip,
+        None => match unreadable_total(&tokens) {
+            Some(item) => Kind::Recovered(item),
+            None if letters(&tokens) >= 2 => Kind::Label,
+            None if line.chars().any(char::is_alphanumeric) => Kind::Other,
+            None => Kind::Skip,
+        },
     }
+}
+
+/// A column line whose price the OCR could not read (`<name> 1,18 2 VIB
+/// A T`): the article at its unit price times its count, kept only if the
+/// ticket's total agrees.
+fn unreadable_total(tokens: &[&str]) -> Option<ReceiptItem> {
+    let mut end = tokens.len();
+    for _ in 0..2 {
+        if end > 0 && is_vat_code(tokens[end - 1]) {
+            end -= 1;
+        }
+    }
+    let [name @ .., unit_price, count, misread] = &tokens[..end] else {
+        return None;
+    };
+    let garbled = (1..=6).contains(&misread.chars().count())
+        && misread
+            .chars()
+            .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        && money(misread).is_none();
+    let unit_price = price_token(unit_price).filter(|p| *p > 0)?;
+    let count: i64 = count.parse().ok().filter(|n| (1..=99).contains(n))?;
+    if !garbled || letters(name) < 2 {
+        return None;
+    }
+    Some(ReceiptItem {
+        label: name.join(" "),
+        quantity: count as f64,
+        unit: None,
+        price_cents: unit_price.checked_mul(count)?,
+    })
 }
 
 /// A count or a weight takes at most this many words: `0,432 kg x 3,90
@@ -695,16 +814,22 @@ enum Column {
     /// A unit price and a count that do not give the price: one of the
     /// three amounts is misread.
     Mismatch,
+    /// A single article whose unit price and price disagree only on the
+    /// digits the OCR makes of a 0 (see `zero_misread`): the amount read
+    /// with those 0s, and where the name ends. Kept only if the ticket's
+    /// total agrees.
+    Recovered(i64, usize),
 }
 
 /// `label`, the words before an article's `price`, read as the columns of
 /// a supermarket ticket (`<name> 1,79 2` for 3,58): a unit price, then a
 /// count of at most three characters without a letter. A unit price equal
 /// to the price makes the count 1, whatever the OCR made of it.
-fn column(label: &[&str], price: i64) -> Column {
+fn column(label: &[&str], total: &str, price: i64) -> Column {
     let [.., unit_price, count] = label else {
         return Column::None;
     };
+    let unit_price_token = *unit_price;
     let Some(unit_price) = price_token(unit_price).filter(|p| *p > 0) else {
         return Column::None;
     };
@@ -722,8 +847,67 @@ fn column(label: &[&str], price: i64) -> Column {
     match counted {
         Some(n) => Column::Count(n as f64, name),
         None if unit_price == price => Column::Count(1.0, name),
-        None => Column::Mismatch,
+        None => match zero_misread(unit_price_token, amount_of(total)) {
+            Some(read) => Column::Recovered(read, name),
+            None => Column::Mismatch,
+        },
     }
+}
+
+/// The amount that opens `token`, without what is glued after it (a
+/// currency, a VAT code).
+fn amount_of(token: &str) -> &str {
+    match money(token) {
+        Some((_, rest)) => &token[..token.len() - rest.len()],
+        None => token,
+    }
+}
+
+/// The digits the OCR reads off a printed 0 on these tickets.
+const ZERO_LIKE: &[u8] = b"0689";
+
+/// `a` and `b`, two readings of the same positive amount (the unit price
+/// and the total of a single article), that disagree only where both read
+/// a digit the OCR makes of a 0: the amount with those digits made 0.
+fn zero_misread(a: &str, b: &str) -> Option<i64> {
+    let positive = |t: &str| money(t).is_some_and(|(cents, rest)| cents >= 0 && rest.is_empty());
+    if a.len() != b.len() || !positive(a) || !positive(b) {
+        return None;
+    }
+    let mut differs = false;
+    let mut read = Vec::with_capacity(a.len());
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        if x == y {
+            read.push(x);
+        } else if ZERO_LIKE.contains(&x) && ZERO_LIKE.contains(&y) {
+            differs = true;
+            read.push(b'0');
+        } else {
+            return None;
+        }
+    }
+    let read = String::from_utf8(read).ok()?;
+    differs
+        .then(|| money(&read).map(|(cents, _)| cents))
+        .flatten()
+}
+
+/// `token`, a positive amount, with the euro digits the OCR makes of a 0
+/// made 0 (`6,02` reads 0,02); `None` when it has none.
+fn zeroed(token: &str) -> Option<i64> {
+    let (cents, rest) = money(token)?;
+    if cents < 0 || !rest.is_empty() {
+        return None;
+    }
+    let sep = token.find([',', '.'])?;
+    let euros: String = token[..sep]
+        .chars()
+        .map(|c| if matches!(c, '6' | '8' | '9') { '0' } else { c })
+        .collect();
+    if euros == token[..sep] {
+        return None;
+    }
+    money(&format!("{euros}{}", &token[sep..])).map(|(cents, _)| cents)
 }
 
 /// Whether the name `discount` gives a discount names the article
@@ -835,13 +1019,20 @@ fn is_per_unit(token: &str) -> bool {
 
 /// The VAT code a ticket prints after a price: one letter, one digit or
 /// `*`, which a `T` may follow when the OCR glues the meal-voucher mark to
-/// it (`AT`).
+/// it (`AT`); or two capitals and digits with a capital among them, the
+/// OCR having doubled a code (`8B`).
 fn is_vat_code(token: &str) -> bool {
     let code = |c: char| c.is_ascii_alphanumeric() || c == '*';
+    let capital_or_digit = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
     let mut chars = token.chars();
     match (chars.next(), chars.next(), chars.next()) {
         (Some(c), None, _) => code(c),
         (Some(c), Some('T'), None) => code(c),
+        (Some(a), Some(b), None) => {
+            capital_or_digit(a)
+                && capital_or_digit(b)
+                && (a.is_ascii_uppercase() || b.is_ascii_uppercase())
+        }
         _ => false,
     }
 }
@@ -1376,12 +1567,138 @@ Total Promotion                   0,35
 
     #[test]
     fn a_discount_larger_than_its_article_is_reported() {
-        // A price drop of 6,02 on a 4,45 article: its amount is misread.
+        // A price drop of 6,02 on a 4,45 article: its amount is misread,
+        // and 0,02 does not give the total either.
         let r = parse_receipt(
-            "ENSEIGNE\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\nTOTAL 4,43\n",
+            "ENSEIGNE\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\nTOTAL 4,45\n",
         );
         assert_eq!(r.items, vec![item("Saumon fumé", 1.0, None, 445)]);
         assert_eq!(r.unreadable, vec!["Prix en baisse 6,02"]);
+    }
+
+    #[test]
+    fn two_readings_of_an_amount_give_its_zeros() {
+        // The printer's 0 comes out 6, 8 or 9: where the unit price and the
+        // total of a single article disagree on such digits, it was a 0.
+        assert_eq!(zero_misread("6,89", "9,89"), Some(89));
+        assert_eq!(zero_misread("6,95", "8,95"), Some(95));
+        assert_eq!(zero_misread("2,69", "2,89"), Some(209));
+        assert_eq!(zero_misread("3,65", "3,85"), Some(305));
+        assert_eq!(zero_misread("0,89", "9,89"), Some(89));
+        assert_eq!(zero_misread("16,90", "19,90"), Some(1090));
+        // A disagreement on any other digit, or none at all, says nothing.
+        assert_eq!(zero_misread("1,49", "2,98"), None);
+        assert_eq!(zero_misread("2,69", "2,59"), None);
+        assert_eq!(zero_misread("2,69", "2,69"), None);
+        assert_eq!(zero_misread("6,89", "16,89"), None);
+        assert_eq!(zero_misread("6,89", "VIB"), None);
+        assert_eq!(zero_misread("6,89-", "9,89"), None);
+    }
+
+    #[test]
+    fn vat_codes_as_printed_and_as_misread() {
+        for code in ["A", "B", "1", "*", "AT", "BT", "8B"] {
+            assert!(is_vat_code(code), "{code}");
+        }
+        // Two digits are a count; lowercase is a word.
+        for other in ["12", "ab", "Ab", "ABC", "", "A,"] {
+            assert!(!is_vat_code(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_misread_amount_has_its_zero_like_digits_made_zeros() {
+        assert_eq!(zeroed("6,02"), Some(2));
+        assert_eq!(zeroed("8,06"), Some(6));
+        // Only the euros: a misread 0 among the cents cannot be told.
+        assert_eq!(zeroed("9,60"), Some(60));
+        assert_eq!(zeroed("1,25"), None);
+        assert_eq!(zeroed("0,25"), None);
+        assert_eq!(zeroed("O,25"), None);
+    }
+
+    /// Three single articles whose zeros the OCR misread, unit price and
+    /// total disagreeing; the ticket's total settles them.
+    const ZEROS: &str = "\
+ENSEIGNE
+Crème dessert pista 6,89 1 9,89 AT
+Fromage blanc 6,75 1 8,75 AT
+Yaourt brebis 18% 2,69 7 2,89 AT
+Mâche 6,99 71 8,99 AT
+";
+
+    #[test]
+    fn misread_zeros_are_recovered_when_the_total_agrees() {
+        let r = parse_receipt(&format!("{ZEROS}TOTAL 4,72\n"));
+        assert_eq!(
+            r.items,
+            vec![
+                item("Crème dessert pista", 1.0, None, 89),
+                item("Fromage blanc", 1.0, None, 75),
+                item("Yaourt brebis 18%", 1.0, None, 209),
+                item("Mâche", 1.0, None, 99),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn misread_zeros_are_reported_when_the_total_disagrees_or_is_missing() {
+        for (text, mismatch) in [
+            (format!("{ZEROS}TOTAL 9,00\n"), Some(900)),
+            (ZEROS.to_string(), None),
+        ] {
+            let r = parse_receipt(&text);
+            assert!(r.items.is_empty(), "{text}: {:?}", r.items);
+            assert_eq!(r.unreadable, ZEROS.lines().skip(1).collect::<Vec<_>>());
+            assert_eq!(r.total_mismatch, mismatch);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_total_is_the_unit_price_times_the_count_when_the_total_agrees() {
+        let text = "ENSEIGNE\nPAIN 1,00\nCroûtons ail 1,18 2 VIB AT\nTOTAL 3,36\n";
+        let r = parse_receipt(text);
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("Croûtons ail", 2.0, None, 236),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        let r = parse_receipt(&text.replace("3,36", "2,18"));
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.unreadable, vec!["Croûtons ail 1,18 2 VIB AT"]);
+    }
+
+    #[test]
+    fn a_misread_discount_and_the_discount_of_a_recovered_article_when_the_total_agrees() {
+        // 6,02 off 4,45 is 0,02 misread; 0,06 is the aluminium's, whose
+        // amounts are recovered. Only the total says all of it is right.
+        let text = "ENSEIGNE\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\n\
+                    Papier alu 3,65 1 3,85 8B\nPrix en baisse 0,06\nTOTAL 7,42\n";
+        let r = parse_receipt(text);
+        assert_eq!(
+            r.items,
+            vec![
+                item("Saumon fumé", 1.0, None, 443),
+                item("Papier alu", 1.0, None, 299),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        let r = parse_receipt(&text.replace("7,42", "7,50"));
+        assert_eq!(r.items, vec![item("Saumon fumé", 1.0, None, 445)]);
+        assert_eq!(
+            r.unreadable,
+            vec![
+                "Prix en baisse 6,02",
+                "Papier alu 3,65 1 3,85 8B",
+                "Prix en baisse 0,06"
+            ]
+        );
     }
 
     #[test]
