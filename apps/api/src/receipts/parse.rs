@@ -49,7 +49,8 @@ pub struct ReceiptItem {
     /// `parse_pack_size` writes it (`kg`, `g`, `L`, `cl`…); `None` for a
     /// count, which the stock form takes as `stocks::DEFAULT_UNIT`.
     pub unit: Option<String>,
-    /// What the line costs, in cents, less the discounts printed under it.
+    /// What the line costs, in cents, less the discounts printed under it
+    /// or naming it.
     pub price_cents: i64,
 }
 
@@ -60,12 +61,16 @@ const SHOWN: usize = 200;
 ///
 /// - an article ends with its price (`LAIT 1L  0,95 A`: a VAT code and a
 ///   currency may follow), or stands alone with its price on the next line;
+///   a supermarket prints its unit price and count before it (`<name>
+///   1,79 2  3,58 A T`), which must give the price or the line is reported;
 /// - a count or a weight (`2 x 1,25`, `0,432 kg x 3,90 €/kg  1,68`) goes
 ///   with the article on the same line, with a name alone on the line above
 ///   it, with the article above it whose price it gives, or else with the
 ///   article below it whose price it gives;
-/// - a discount (`REMISE`, `PROMO`…, or a negative amount) comes off the
-///   article above it;
+/// - a discount (`REMISE`, `Prix en baisse`…, or a negative amount) comes
+///   off the article it names (`Rem <name>`), else off the article above
+///   it — reported instead when a line was reported in between or when it
+///   exceeds the article's price;
 /// - the sub-total, the VAT, the payment, the loyalty points, the phone and
 ///   the courtesy lines are left out; the total ends the articles.
 ///
@@ -99,6 +104,8 @@ struct State<'a> {
     /// A count or a weight that went with no article yet, and its line.
     pending_detail: Option<(Detail, &'a str)>,
     after_total: bool,
+    /// How many lines were reported when the last article was read.
+    reported_at_last_item: usize,
 }
 
 impl<'a> State<'a> {
@@ -133,6 +140,31 @@ impl<'a> State<'a> {
     fn push(&mut self, item: ReceiptItem, detailed: bool) {
         self.receipt.items.push(item);
         self.last_detailed = detailed;
+        self.reported_at_last_item = self.receipt.unreadable.len();
+    }
+
+    /// Takes a discount off the article it names, or else off the article
+    /// above it — unless a line was reported since that article, whose
+    /// discount it may be. A discount larger than its article's price is
+    /// misread: reported, like one with no article.
+    fn discount(&mut self, line: &str, amount: i64, name: Option<&str>) {
+        self.flush_label();
+        self.flush_detail();
+        let items = &self.receipt.items;
+        let named = name.and_then(|name| items.iter().rposition(|item| names(&item.label, name)));
+        let above = (self.receipt.unreadable.len() == self.reported_at_last_item)
+            .then(|| items.len().checked_sub(1))
+            .flatten();
+        let target = named
+            .or(above)
+            .filter(|&at| amount.unsigned_abs() <= items[at].price_cents.unsigned_abs());
+        match target {
+            Some(at) => {
+                let item = &mut self.receipt.items[at];
+                item.price_cents = item.price_cents.saturating_add(amount);
+            }
+            None => self.report(line),
+        }
     }
 
     /// An article without a count of its own takes the pending one when
@@ -156,7 +188,7 @@ impl<'a> State<'a> {
             Kind::Skip | Kind::Total(None) => {}
             // A discount whose amount the OCR misread: its article's price
             // is no longer sure.
-            Kind::Discount(None) => {
+            Kind::Discount(None, _) => {
                 if self.in_articles() {
                     self.report(line);
                 }
@@ -167,14 +199,7 @@ impl<'a> State<'a> {
                 self.receipt.total_cents = Some(total);
                 self.after_total = true;
             }
-            Kind::Discount(Some(amount)) => {
-                self.flush_label();
-                self.flush_detail();
-                match self.receipt.items.last_mut() {
-                    Some(last) => last.price_cents = last.price_cents.saturating_add(amount),
-                    None => self.report(line),
-                }
-            }
+            Kind::Discount(Some(amount), name) => self.discount(line, amount, name.as_deref()),
             Kind::Detail(detail) => self.read_detail(line, detail, next),
             Kind::Article(item, detailed) => {
                 self.flush_label();
@@ -300,8 +325,9 @@ enum Kind {
     /// courtesy, a date.
     Skip,
     Total(Option<i64>),
-    /// A discount, its amount negative.
-    Discount(Option<i64>),
+    /// A discount, its amount negative, and the article it names
+    /// (`Rem <name> -0,36`).
+    Discount(Option<i64>, Option<String>),
     Detail(Detail),
     /// An article, and whether it carries its count or weight.
     Article(ReceiptItem, bool),
@@ -337,17 +363,24 @@ const NOT_THE_TOTAL: &[&str] = &[
     "POINTS",
     "ARTICLE",
     "ARTICLES",
+    // `Total éligible TR`: the part payable by meal voucher.
+    "ELIGIBLE",
+    "PROMOTION",
+    "PROMOTIONS",
 ];
 
 /// The phrases that open a discount line, whatever the sign of its amount.
 /// A word that may also open a name (`PROMO LESSIVE`, `RED BULL`, a
 /// `COUPON` or an `AVANTAGE` range) makes a discount only with a negative
 /// amount, like any other line; `RED` counts written `RED.` (see
-/// `classify`).
+/// `classify`). The words between the phrase and the amount may name the
+/// article the discount comes off (`Rem <name>`); the phrase alone on its
+/// line, without any digit, heads the amount on the line below it.
 const DISCOUNTS: &[&[&str]] = &[
     &["REMISE"],
     &["REMISES"],
     &["REM"],
+    &["PRIX", "EN", "BAISSE"],
     &["REDUCTION"],
     &["RABAIS"],
     &["BON", "DE", "REDUCTION"],
@@ -406,11 +439,17 @@ fn classify(line: &str) -> Kind {
     }
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let words: Vec<String> = tokens.iter().take(3).map(|w| fold(w)).collect();
-    let opens = |phrases: &[&[&str]]| {
-        phrases.iter().any(|phrase| {
-            phrase.len() <= words.len() && phrase.iter().zip(&words).all(|(p, w)| p == w)
-        })
+    // How many words the longest of `phrases` that opens the line takes.
+    let opening = |phrases: &[&[&str]]| {
+        phrases
+            .iter()
+            .filter(|phrase| {
+                phrase.len() <= words.len() && phrase.iter().zip(&words).all(|(p, w)| p == w)
+            })
+            .map(|phrase| phrase.len())
+            .max()
     };
+    let opens = |phrases: &[&[&str]]| opening(phrases).is_some();
     if opens(TOTALS) {
         let other = tokens
             .iter()
@@ -424,8 +463,16 @@ fn classify(line: &str) -> Kind {
     let abbreviated = tokens
         .first()
         .is_some_and(|t| t.eq_ignore_ascii_case("red."));
-    if opens(DISCOUNTS) || abbreviated {
-        return Kind::Discount(trailing_price(&tokens).map(|(price, _)| -price.abs()));
+    if let Some(phrase) = opening(DISCOUNTS).or(abbreviated.then_some(1)) {
+        return match trailing_price(&tokens) {
+            Some((price, at)) => {
+                let name = tokens.get(phrase..at).unwrap_or_default();
+                let name = (letters(name) >= 2).then(|| name.join(" "));
+                Kind::Discount(Some(-price.abs()), name)
+            }
+            None if !line.contains(|c: char| c.is_ascii_digit()) => Kind::Skip,
+            None => Kind::Discount(None, None),
+        };
     }
     let tva = tokens.iter().any(|t| {
         t.trim_matches(|c: char| !c.is_alphanumeric())
@@ -463,10 +510,14 @@ fn classify(line: &str) -> Kind {
         }
     }
     match trailing_price(&tokens) {
-        Some((price, _)) if price < 0 => Kind::Discount(Some(price)),
+        Some((price, _)) if price < 0 => Kind::Discount(Some(price), None),
         Some((price, 0)) => Kind::PriceOnly(price),
         Some((price, end)) => {
-            let (quantity, label) = counted(&tokens[..end]);
+            let (quantity, label) = match column(&tokens[..end], price) {
+                Column::None => counted(&tokens[..end]),
+                Column::Count(quantity, name) => (quantity, &tokens[..name]),
+                Column::Mismatch => return Kind::Unreadable,
+            };
             if letters(label) < 2 {
                 return Kind::Unreadable;
             }
@@ -606,7 +657,8 @@ fn counted<'s, 't>(label: &'s [&'t str]) -> (f64, &'s [&'t str]) {
 }
 
 /// The price that ends `tokens`, after which only a currency and a VAT
-/// code may come, and where the name before it ends.
+/// code may come — the code spaced (`A`, `A T`) or glued to the price
+/// (`2,21AT`) — and where the name before it ends.
 fn trailing_price(tokens: &[&str]) -> Option<(i64, usize)> {
     let before = |mut end: usize| {
         while end > 0 && is_currency(tokens[end - 1]) {
@@ -616,12 +668,71 @@ fn trailing_price(tokens: &[&str]) -> Option<(i64, usize)> {
         Some((price_token(tokens[at])?, at))
     };
     let n = tokens.len();
-    if n > 0 && is_vat_code(tokens[n - 1]) {
-        if let Some(found) = before(n - 1) {
+    let mut end = n;
+    for _ in 0..2 {
+        if end == 0 || !is_vat_code(tokens[end - 1]) {
+            break;
+        }
+        end -= 1;
+        if let Some(found) = before(end) {
             return Some(found);
         }
     }
-    before(n)
+    let glued = n.checked_sub(1).and_then(|last| {
+        let (cents, rest) = money(tokens[last])?;
+        is_vat_code(rest).then_some((cents, last))
+    });
+    glued.or_else(|| before(n))
+}
+
+/// What the words before an article's price say of its count.
+#[derive(Debug, PartialEq)]
+enum Column {
+    /// Not a unit price and a count.
+    None,
+    /// The count, and where the name ends.
+    Count(f64, usize),
+    /// A unit price and a count that do not give the price: one of the
+    /// three amounts is misread.
+    Mismatch,
+}
+
+/// `label`, the words before an article's `price`, read as the columns of
+/// a supermarket ticket (`<name> 1,79 2` for 3,58): a unit price, then a
+/// count of at most three characters without a letter. A unit price equal
+/// to the price makes the count 1, whatever the OCR made of it.
+fn column(label: &[&str], price: i64) -> Column {
+    let [.., unit_price, count] = label else {
+        return Column::None;
+    };
+    let Some(unit_price) = price_token(unit_price).filter(|p| *p > 0) else {
+        return Column::None;
+    };
+    let is_count = (1..=3).contains(&count.chars().count())
+        && !count.chars().any(char::is_alphabetic)
+        && money(count).is_none();
+    if !is_count || label.len() < 3 {
+        return Column::None;
+    }
+    let name = label.len() - 2;
+    let counted = count
+        .parse::<i64>()
+        .ok()
+        .filter(|&n| n > 0 && unit_price.checked_mul(n) == Some(price));
+    match counted {
+        Some(n) => Column::Count(n as f64, name),
+        None if unit_price == price => Column::Count(1.0, name),
+        None => Column::Mismatch,
+    }
+}
+
+/// Whether the name `discount` gives a discount names the article
+/// `label`: the same words, one of them cut short as the printer cuts
+/// names.
+fn names(label: &str, discount: &str) -> bool {
+    let folded = |s: &str| s.split_whitespace().map(fold).collect::<Vec<_>>().join(" ");
+    let (label, discount) = (folded(label), folded(discount));
+    !discount.is_empty() && (label.starts_with(&discount) || discount.starts_with(&label))
 }
 
 /// An amount alone or with its currency: `1,25`, `1,25€`, `-0,50`, `0,50-`.
@@ -722,10 +833,17 @@ fn is_per_unit(token: &str) -> bool {
         || rest.strip_prefix('/').is_some_and(is_metric)
 }
 
-/// The VAT code a ticket prints after a price: one letter, one digit or `*`.
+/// The VAT code a ticket prints after a price: one letter, one digit or
+/// `*`, which a `T` may follow when the OCR glues the meal-voucher mark to
+/// it (`AT`).
 fn is_vat_code(token: &str) -> bool {
+    let code = |c: char| c.is_ascii_alphanumeric() || c == '*';
     let mut chars = token.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_alphanumeric() || c == '*')
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(c), None, _) => code(c),
+        (Some(c), Some('T'), None) => code(c),
+        _ => false,
+    }
 }
 
 /// How many letters `tokens` hold.
@@ -1110,6 +1228,273 @@ RENDU                       4,33
         let name = "B".repeat(100_000);
         let r = parse_receipt(&format!("ENSEIGNE\n{name} 1,00\nTOTAL 1,00\n"));
         assert_eq!(r.items, vec![item(&name, 1.0, None, 100)]);
+    }
+
+    /// A supermarket ticket in columns (#1084): unit price, count, total,
+    /// then a VAT code and the meal-voucher mark `T`; a discount that names
+    /// its article (`Rem …`), a `Prix en baisse` banner with the amount it
+    /// takes off, names cut at 20 characters by the printer, a weighed
+    /// article whose weight line follows it, and the lines count and the
+    /// meal-voucher total among the lines to leave out. Every name, amount
+    /// and line is made up.
+    const SUPERMARKET: &str = "\
+SUPERMARCHE DES PLATANES
+12 avenue des Platanes
+00000 VILLE
+Ticket de vente
+Article              P.U.EUR Qté   EUR
+Poireaux botte         1,49  2    2,98 A T
+Rem Poireaux botte               -0,30
+-----------
+Filet de merlu MSC     6,10  2   12,20 A T
+Biscuits sablés choc   1,10  1    1,10 A T
+    Prix en baisse               -0,05
+Lessive liquide 2L     6,20  1    6,20 B
+Potimarron vrac                   3,36 A T
+ 1,120 kg x 3,00  EUR/kg
+Nombre de lignes: 5
+---------------------
+A payer                          25,49
+                                 24,10 HT
+Total éligible TR (T) :          19,29
+Carte                            25,49
+ TVA Taux  MONT.TTC  MONT.TVA  TOTAL HT
+  A   5,5%    19,29     1,01     18,28
+  B   20%      6,20     1,03      5,17
+Total Promotion                   0,35
+05/12/2026 12:28:50
+";
+
+    #[test]
+    fn a_supermarket_ticket_in_columns() {
+        let r = parse_receipt(SUPERMARKET);
+        assert_eq!(r.purchased_on, date(2026, 12, 5));
+        assert_eq!(r.total_cents, Some(2549));
+        assert_eq!(
+            r.items,
+            vec![
+                item("Poireaux botte", 2.0, None, 268),
+                item("Filet de merlu MSC", 2.0, None, 1220),
+                item("Biscuits sablés choc", 1.0, None, 105),
+                item("Lessive liquide 2L", 1.0, None, 620),
+                item("Potimarron vrac", 1.12, Some("kg"), 336),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_column_line_reads_its_unit_price_count_and_total() {
+        let r = parse_receipt(
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nPoireaux botte 1,49 2 2,98 A T\n\
+             6 oeufs plein air 2,35 1 2,35 A\nLessive 6,20 1 6,20 B\nA payer 11,53\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Poireaux botte", 2.0, None, 298),
+                // The count that opens a name is part of it, not a column.
+                item("6 oeufs plein air", 1.0, None, 235),
+                item("Lessive", 1.0, None, 620),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_column_line_with_its_vat_code_glued() {
+        // The OCR often reads `A T` as `AT`, and glues it to the total.
+        let r = parse_receipt(
+            "ENSEIGNE\nPoireaux botte 1,49 2 2,98 AT\nChocolat noir 1,85 1 1,85BT\n\
+             Lessive 6,20 1 6,20 B\nTOTAL 11,03\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Poireaux botte", 2.0, None, 298),
+                item("Chocolat noir", 1.0, None, 185),
+                item("Lessive", 1.0, None, 620),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_misread_count_under_a_unit_price_equal_to_the_total_is_one() {
+        // 1,29 a piece for 1,29: the count can only be 1, whatever the OCR
+        // made of it.
+        let r = parse_receipt(
+            "ENSEIGNE\nBatavia 1,29 ? 1,29 AT\nPoitrine fumée 2,39 7 2,39 AT\nTOTAL 3,68\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Batavia", 1.0, None, 129),
+                item("Poitrine fumée", 1.0, None, 239),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_column_whose_count_does_not_give_its_total_is_reported() {
+        // 1,49 × 3 is not 2,98, nor 2,69 × 1 2,89: one of the amounts is
+        // misread, and which one cannot be told.
+        let r = parse_receipt(
+            "ENSEIGNE\nPAIN 1,00\nPoireaux 1,49 3 2,98 A T\nCrème UHT 2,69 7 2,89 AT\nTOTAL 6,87\n",
+        );
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(
+            r.unreadable,
+            vec!["Poireaux 1,49 3 2,98 A T", "Crème UHT 2,69 7 2,89 AT"]
+        );
+        assert_eq!(r.total_mismatch, Some(587));
+    }
+
+    #[test]
+    fn a_count_written_as_a_name_is_not_a_column() {
+        // `X 4` is no count column: the line is the article's name.
+        let r = parse_receipt("ENSEIGNE\nPILES AA 2,00 X 4 8,00 B\nTOTAL 8,00\n");
+        assert_eq!(r.items, vec![item("PILES AA 2,00 X 4", 1.0, None, 800)]);
+    }
+
+    #[test]
+    fn a_discount_after_an_unreadable_article_is_reported() {
+        // The discount belongs to the line that could not be read: taking
+        // it off the article above would be a guess.
+        let r = parse_receipt(
+            "ENSEIGNE\nPAIN 1,00\nPapier alu 3,65 1 3,85 B\nPrix en baisse 0,06\nTOTAL 4,99\n",
+        );
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(
+            r.unreadable,
+            vec!["Papier alu 3,65 1 3,85 B", "Prix en baisse 0,06"]
+        );
+    }
+
+    #[test]
+    fn a_discount_larger_than_its_article_is_reported() {
+        // A price drop of 6,02 on a 4,45 article: its amount is misread.
+        let r = parse_receipt(
+            "ENSEIGNE\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\nTOTAL 4,43\n",
+        );
+        assert_eq!(r.items, vec![item("Saumon fumé", 1.0, None, 445)]);
+        assert_eq!(r.unreadable, vec!["Prix en baisse 6,02"]);
+    }
+
+    #[test]
+    fn a_discount_word_without_its_minus_still_takes_off() {
+        // The OCR drops the minus of `Rem … -0,36` and `Prix en baisse
+        // -0,02`: the words say it is a discount.
+        let r = parse_receipt(
+            "ENSEIGNE\nOignons 1,79 2 3,58 AT\nRem Oignons 0,36\nSaumon fumé 4,45 1 4,45 AT\n\
+             Prix en baisse 0,02\nTOTAL 7,65\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Oignons", 2.0, None, 322),
+                item("Saumon fumé", 1.0, None, 443),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+    }
+
+    #[test]
+    fn a_discount_that_names_its_article_comes_off_that_article() {
+        // The discount follows another article: it still comes off the one
+        // it names, and no article is made of it.
+        let r = parse_receipt(
+            "ENSEIGNE\nPoireaux botte 1,49 2 2,98 A T\nLessive 6,20 1 6,20 B\n\
+             Rem Poireaux botte -0,30\nTOTAL 8,88\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Poireaux botte", 2.0, None, 268),
+                item("Lessive", 1.0, None, 620),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_discount_names_its_article_by_a_cut_name_either_way() {
+        // The printer cuts names at 20 characters: the discount's name may
+        // be cut shorter than the article's, or the other way round.
+        let r = parse_receipt(
+            "ENSEIGNE\nBiscuits sablés choc 1,10 1 1,10 A T\nCafé moulu 3,45 1 3,45 A\n\
+             Rem Biscuits sablés -0,10\nRem Café moulu arabica -0,20\nTOTAL 4,25\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Biscuits sablés choc", 1.0, None, 100),
+                item("Café moulu", 1.0, None, 325),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+    }
+
+    #[test]
+    fn a_discount_naming_no_article_comes_off_the_article_above() {
+        let r = parse_receipt(
+            "ENSEIGNE\nPoireaux 2,98 A\nLessive 6,20 B\nRem Chocolat noir -0,20\nTOTAL 8,98\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Poireaux", 1.0, None, 298),
+                item("Lessive", 1.0, None, 600),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_price_drop_banner_takes_its_amount_off_the_article_above() {
+        // On the banner's line, or on the line below it.
+        for text in [
+            "ENSEIGNE\nSaumon fumé 4,45 1 4,45 A T\n  Prix en baisse   -0,02\nTOTAL 4,43\n",
+            "ENSEIGNE\nSaumon fumé 4,45 1 4,45 A T\n  Prix en baisse\n   -0,02\nTOTAL 4,43\n",
+        ] {
+            let r = parse_receipt(text);
+            assert_eq!(r.items, vec![item("Saumon fumé", 1.0, None, 443)], "{text}");
+            assert_eq!(r.total_mismatch, None, "{text}");
+            assert!(r.unreadable.is_empty(), "{text}: {:?}", r.unreadable);
+        }
+    }
+
+    #[test]
+    fn a_weighed_article_in_columns_takes_its_weight_line() {
+        let r = parse_receipt(
+            "ENSEIGNE\nPotimarron vrac 3,36 A T\n 1,120 kg x 3,00  EUR/kg\nTOTAL 3,36\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![item("Potimarron vrac", 1.12, Some("kg"), 336)]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_name_cut_by_the_printer_is_kept_as_printed() {
+        let r = parse_receipt("ENSEIGNE\nCrème dessert pista 0,89 1 0,89 A T\nTOTAL 0,89\n");
+        assert_eq!(r.items, vec![item("Crème dessert pista", 1.0, None, 89)]);
+    }
+
+    #[test]
+    fn the_lines_count_and_the_meal_voucher_total_are_left_out() {
+        // Before the total as after it: neither is an article nor the total.
+        let r = parse_receipt(
+            "ENSEIGNE\nPoireaux 2,98 A T\nNombre de lignes: 1\nTotal éligible TR (T) : 2,98\n\
+             A payer 2,98\nTotal éligible TR (T) : 2,98\n",
+        );
+        assert_eq!(r.items, vec![item("Poireaux", 1.0, None, 298)]);
+        assert_eq!(r.total_cents, Some(298));
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
     }
 
     #[test]
