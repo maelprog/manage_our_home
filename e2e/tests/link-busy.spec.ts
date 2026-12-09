@@ -190,6 +190,29 @@ test("a tab: it waits for its page, is not followed twice, and the back button g
   await expect(page.locator(LIVE)).toHaveText("");
 });
 
+// Issue #1100: the page's region, a `<p>` the script appends to `<body>`,
+// sits out of the flow, but at its static place under the content: the
+// `<p>`'s margin and its own box made the page 17 px taller at 1280 px.
+// A viewport lower than the page, so that the page scrolls and its height
+// is the content's.
+test("the page's live region adds nothing to the height of the page", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await registerAndLogin(page);
+  for (const path of ["/", "/stocks"]) {
+    await page.goto(path);
+    const heights = await page.evaluate((live) => {
+      const region = document.querySelector(live)!;
+      const height = () => document.documentElement.scrollHeight;
+      region.remove();
+      const without = height();
+      document.body.appendChild(region);
+      return { without, with: height() };
+    }, LIVE);
+    expect(heights.without, path).toBeGreaterThan(400);
+    expect(heights.with, path).toBe(heights.without);
+  }
+});
+
 const GRATIN = "ef5a0c8e-b6d9-4c62-9051-0ebbcd646b24";
 
 /** A timer ended a second ago, kept as the Cuisiner page keeps it. */
