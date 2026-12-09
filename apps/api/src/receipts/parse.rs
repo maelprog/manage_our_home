@@ -658,7 +658,10 @@ fn unreadable_total(tokens: &[&str]) -> Option<ReceiptItem> {
         && misread
             .chars()
             .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-        && money(misread).is_none();
+        && money(misread).is_none()
+        // A unit ends a name with its size and count (`0,33 6 CL`).
+        && !is_metric(misread)
+        && !["LT", "GR"].iter().any(|u| misread.eq_ignore_ascii_case(u));
     let unit_price = price_token(unit_price).filter(|p| *p > 0)?;
     let count: i64 = count.parse().ok().filter(|n| (1..=99).contains(n))?;
     if !garbled || letters(name) < 2 {
@@ -1713,6 +1716,12 @@ Total Promotion                   0,35
             ("EAU 1,00 L 6", "4,50"),
             ("EAU 1,00 L X", "4,50"),
             ("EAU 1,00 L A", "4,50"),
+            // A size, a count and its unit: no misread total (#1084).
+            ("BIERE BLONDE 0,33 6 CL", "4,50"),
+            ("BIERE BLONDE 0,25 6 KG", "4,50"),
+            ("BIERE BLONDE 0,75 6 LT", "4,50"),
+            ("BIERE BLONDE 0,75 6 CL A", "4,50"),
+            ("COMTE AFFINE 0,25 2 GR", "4,50"),
         ] {
             let cents = money(price).unwrap().0;
             let total = 100 + cents;
