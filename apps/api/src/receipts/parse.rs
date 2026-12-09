@@ -1020,7 +1020,8 @@ fn is_per_unit(token: &str) -> bool {
 /// The VAT code a ticket prints after a price: one letter, one digit or
 /// `*`, which a `T` may follow when the OCR glues the meal-voucher mark to
 /// it (`AT`); or two capitals and digits with a capital among them, the
-/// OCR having doubled a code (`8B`).
+/// OCR having doubled a code (`8B`) — but not a unit that ends a name
+/// (`VIN ROUGE 0,75 CL`).
 fn is_vat_code(token: &str) -> bool {
     let code = |c: char| c.is_ascii_alphanumeric() || c == '*';
     let capital_or_digit = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
@@ -1032,6 +1033,7 @@ fn is_vat_code(token: &str) -> bool {
             capital_or_digit(a)
                 && capital_or_digit(b)
                 && (a.is_ascii_uppercase() || b.is_ascii_uppercase())
+                && !is_metric(token)
         }
         _ => false,
     }
@@ -1604,6 +1606,24 @@ Total Promotion                   0,35
         for other in ["12", "ab", "Ab", "ABC", "", "A,"] {
             assert!(!is_vat_code(other), "{other}");
         }
+        // Two capitals that make a unit end a name (`VIN ROUGE 0,75 CL`).
+        for unit in ["CL", "KG", "ML", "DL", "MG"] {
+            assert!(!is_vat_code(unit), "{unit}");
+        }
+    }
+
+    #[test]
+    fn a_name_ending_with_its_size_in_capitals_takes_the_price_below() {
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\nVIN ROUGE 0,75 CL\n4,50\nTOTAL 5,50\n");
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("VIN ROUGE 0,75 CL", 1.0, None, 450),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        assert_eq!(r.total_mismatch, None);
     }
 
     #[test]
