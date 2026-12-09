@@ -331,7 +331,8 @@ impl<'a> State<'a> {
                 .fold(0i64, |sum, item| sum.saturating_add(item.price_cents))
         };
         // What was read back of misread amounts stands only if the ticket's
-        // total confirms it; else its lines are reported, in ticket order.
+        // total confirms it; else its lines are reported, in ticket order
+        // among themselves, after the lines reported while reading.
         let confirmed = self.receipt.total_cents == Some(sum(&self.receipt.items));
         if !confirmed && !self.recovered.is_empty() {
             let dropped: Vec<usize> = self
