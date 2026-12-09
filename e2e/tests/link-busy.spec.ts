@@ -30,7 +30,7 @@ test.beforeEach(async ({ context }) => {
 
 const PASSWORD = "e2e-link-busy-password-1";
 const PHONE = { width: 390, height: 844 };
-const LIVE = 'body > [role="status"]';
+const LIVE = "body > [data-link-status]";
 
 async function registerAndLogin(page: Page): Promise<void> {
   const email = `e2e-link-busy-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.test`;
@@ -101,7 +101,8 @@ async function watch(page: Page, selector: string, key: string): Promise<void> {
               note,
               JSON.stringify({
                 busy: link.getAttribute("aria-busy"),
-                said: document.querySelector(live)?.textContent ?? null,
+                // The page's live region, or the modal dialog's own.
+                said: (link.closest("dialog[open]") ?? document.body).querySelector(live)?.textContent ?? null,
                 label: link.textContent,
                 pointer: getComputedStyle(link).pointerEvents,
                 wheel: getComputedStyle(link, "::before").content,
@@ -113,7 +114,7 @@ async function watch(page: Page, selector: string, key: string): Promise<void> {
         true,
       );
     },
-    [selector, key, LIVE],
+    [selector, key, ":scope > [data-link-status]"],
   );
 }
 
@@ -191,10 +192,8 @@ test("a tab: it waits for its page, is not followed twice, and the back button g
 
 const GRATIN = "ef5a0c8e-b6d9-4c62-9051-0ebbcd646b24";
 
-test("« Ouvrir la recette » of a timer's end: it waits, then the back button gives it back", async ({ page }) => {
-  await page.setViewportSize(PHONE);
-  await registerAndLogin(page);
-  // A timer ended a second ago, kept as the Cuisiner page keeps it.
+/** A timer ended a second ago, kept as the Cuisiner page keeps it. */
+async function endedTimer(page: Page): Promise<void> {
   await page.evaluate((recipe) => {
     localStorage.setItem(
       `mhome.cuisine.${recipe}`,
@@ -207,6 +206,12 @@ test("« Ouvrir la recette » of a timer's end: it waits, then the back button g
       }),
     );
   }, GRATIN);
+}
+
+test("« Ouvrir la recette » of a timer's end: it waits, then the back button gives it back", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await registerAndLogin(page);
+  await endedTimer(page);
   await noteRestored(page);
   await watch(page, "dialog.fin a.btn", "link-busy-fin");
   await page.goto("/");
@@ -235,7 +240,49 @@ test("« Ouvrir la recette » of a timer's end: it waits, then the back button g
   await expect(page).toHaveURL(/\/$/);
   await expect.poll(() => restored(page)).toBe(true);
   await expect(page.locator("dialog.fin a.btn")).not.toHaveAttribute("aria-busy");
-  await expect(page.locator(LIVE)).toHaveText("");
+  await expect(page.locator("dialog.fin > [data-link-status]")).toHaveText("");
+});
+
+test("« Ouvrir la recette »: « Chargement en cours » reaches the accessibility tree past the modal", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await registerAndLogin(page);
+  await endedTimer(page);
+  await page.goto("/");
+  const done = page.getByRole("dialog", { name: "Gratin dauphinois" });
+  await expect(done).toBeVisible();
+  // Every click from here on is decided by `enhance.js`, then stopped: the
+  // page stays, the link waits.
+  await page.evaluate(() => addEventListener("click", (event) => event.preventDefault()));
+  const open = done.getByRole("link", { name: "Ouvrir la recette" });
+  await open.click();
+  await expect(open).toHaveAttribute("aria-busy", "true");
+  await expect(done.locator("> [data-link-status]")).toHaveText("Chargement en cours");
+
+  // What a screen reader is given: `showModal` leaves only the dialog in
+  // the tree. The page's own region is out of it, the dialog's is a
+  // status that says it.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Accessibility.enable");
+  const exposed = async (selector: string) => {
+    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector });
+    const { node } = await cdp.send("DOM.describeNode", { nodeId });
+    const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: true });
+    const own = nodes.find((ax) => ax.backendDOMNodeId === node.backendNodeId)!;
+    const said = nodes
+      .filter((ax) => ax.parentId === own.nodeId && !ax.ignored)
+      .map((ax) => ax.name?.value)
+      .join("");
+    return { ignored: own.ignored, role: own.ignored ? null : own.role?.value, said };
+  };
+  expect((await exposed(LIVE)).ignored).toBe(true);
+  expect(await exposed("dialog.fin > [data-link-status]")).toEqual({
+    ignored: false,
+    role: "status",
+    said: "Chargement en cours",
+  });
 });
 
 test("downloads, other windows, anchors, modified clicks and the page itself never wait", async ({ page }) => {

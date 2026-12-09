@@ -570,7 +570,7 @@ var MHomeLinkBusy = (function () {
   // no second navigation — the pointer goes through it, and a click that
   // reaches it anyway (the keyboard) is stopped. It keeps its label, so
   // its name. « Chargement en cours » is said in a live region the page is
-  // given once loaded, empty until then. `MHomeLinkBusy` decides which
+  // given once loaded, empty until then — or in the modal dialog's own. `MHomeLinkBusy` decides which
   // clicks navigate. Decided on the window, after every listener of the
   // document: a link another behaviour takes over (`data-dialog`) is not
   // navigating. One that navigates by script instead (the Cuisine tab
@@ -584,19 +584,38 @@ var MHomeLinkBusy = (function () {
   var LINKS = "a.btn, a.navlink, .segment a";
   var LOADING = "Chargement en cours";
   var GIVE_BACK = 10000;
-  var loading = null;
   var giveBack = 0;
 
+  // The live region of a link: the page's, or that of the modal dialog it
+  // is in — a dialog opened by `showModal` hides the rest of the page from
+  // the accessibility tree, the page's region with it. A dialog's own is
+  // made at its first link touched, empty, and spoken a moment later: a
+  // region born with its words is not reliably read.
+  function region(host) {
+    var live = host.querySelector(":scope > [data-link-status]");
+    if (live) return live;
+    live = document.createElement("p");
+    live.className = "sr-only";
+    live.setAttribute("role", "status");
+    live.setAttribute("data-link-status", "");
+    host.appendChild(live);
+    return live;
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
-    loading = document.createElement("p");
-    loading.className = "sr-only";
-    loading.setAttribute("role", "status");
-    document.body.appendChild(loading);
+    region(document.body);
   });
 
   function linkBusy(link) {
     link.setAttribute("aria-busy", "true");
-    if (loading) loading.textContent = LOADING;
+    var host = closest(link, "dialog[open]") || document.body;
+    var fresh = !host.querySelector(":scope > [data-link-status]");
+    var live = region(host);
+    if (!fresh) live.textContent = LOADING;
+    else
+      setTimeout(function () {
+        if (link.getAttribute("aria-busy") === "true") live.textContent = LOADING;
+      }, 100);
     clearTimeout(giveBack);
     giveBack = setTimeout(linksIdle, GIVE_BACK);
   }
@@ -606,7 +625,9 @@ var MHomeLinkBusy = (function () {
     Array.prototype.forEach.call(document.querySelectorAll('a[aria-busy="true"]'), function (link) {
       link.removeAttribute("aria-busy");
     });
-    if (loading) loading.textContent = "";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-link-status]"), function (live) {
+      live.textContent = "";
+    });
   }
 
   window.addEventListener(
