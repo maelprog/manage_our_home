@@ -1062,14 +1062,14 @@ enum Column {
 
 /// `label`, the words before an article's `price`, read as the columns of
 /// a supermarket ticket (`<name> 1,79 2` for 3,58): a unit price, then a
-/// count. A unit price equal to the price makes the count 1, whatever the
-/// OCR made of it. The ticket's column header decides (#1103): under a
-/// unit price or count column, the count is any one to three characters
-/// without a letter; under a capacity column, there is none. Without a
-/// header, the count is a whole number of one to three digits, anything
-/// else making the amount a capacity, part of the name; a whole number
-/// that does not give the price leaves the line reported, as under a
-/// count column — never silently read.
+/// count. The ticket's column header decides (#1103). Under a unit price
+/// or count column, the count is any one to three characters without a
+/// letter; a unit price equal to the price makes it 1, whatever the OCR
+/// made of it; a count that does not give the price leaves the line read
+/// back (see `zero_misread`) or reported. Under a capacity column, there
+/// is no count. Without a header, the count is a whole number of one to
+/// three digits that gives the price; anything else makes the amount a
+/// capacity, part of the name (`BIERE BLONDE 0,33 6` for 5,10).
 fn column(label: &[&str], total: &str, price: i64, columns: Columns) -> Column {
     if columns == Columns::Capacity {
         return Column::None;
@@ -1099,6 +1099,9 @@ fn column(label: &[&str], total: &str, price: i64, columns: Columns) -> Column {
         .filter(|&n| n > 0 && unit_price.checked_mul(n) == Some(price));
     match counted {
         Some(n) => Column::Count(n as f64, name),
+        // Without a header, a count that does not give the price makes the
+        // amount a capacity (#1103).
+        None if columns == Columns::Unknown => Column::None,
         None if unit_price == price => Column::Count(1.0, name),
         None => match zero_misread(unit_price_token, amount_of(total)) {
             Some(read) => Column::Recovered(read, name),
@@ -1824,7 +1827,7 @@ Total Promotion                   0,35
         // 1,49 × 3 is not 2,98, nor 2,69 × 1 2,89: one of the amounts is
         // misread, and which one cannot be told.
         let r = parse_receipt(
-            "ENSEIGNE\nPAIN 1,00\nPoireaux 1,49 3 2,98 A T\nCrème UHT 2,69 7 2,89 AT\nTOTAL 6,87\n",
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nPAIN 1,00\nPoireaux 1,49 3 2,98 A T\nCrème UHT 2,69 7 2,89 AT\nTOTAL 6,87\n",
         );
         assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
         assert_eq!(
@@ -1850,7 +1853,7 @@ Total Promotion                   0,35
         // The discount belongs to the line that could not be read: taking
         // it off the article above would be a guess.
         let r = parse_receipt(
-            "ENSEIGNE\nPAIN 1,00\nPapier alu 3,65 1 3,85 B\nPrix en baisse 0,06\nTOTAL 4,99\n",
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nPAIN 1,00\nPapier alu 3,65 1 3,85 B\nPrix en baisse 0,06\nTOTAL 4,99\n",
         );
         assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
         assert_eq!(
@@ -1864,7 +1867,7 @@ Total Promotion                   0,35
         // 1,49 × 3 is not 2,98, and no 0 is misread: the line is reported
         // as it is, and the discount after it with it.
         let r = parse_receipt(
-            "ENSEIGNE\nPAIN 1,00\nPoireaux 1,49 3 2,98 A T\nPrix en baisse -0,10\nTOTAL 3,88\n",
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nPAIN 1,00\nPoireaux 1,49 3 2,98 A T\nPrix en baisse -0,10\nTOTAL 3,88\n",
         );
         assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
         assert_eq!(
@@ -1981,9 +1984,11 @@ Total Promotion                   0,35
     }
 
     /// Three single articles whose zeros the OCR misread, unit price and
-    /// total disagreeing; the ticket's total settles them.
+    /// total disagreeing under a count column; the ticket's total settles
+    /// them.
     const ZEROS: &str = "\
 ENSEIGNE
+Article P.U.EUR Qté EUR
 Crème dessert pista 6,89 1 9,89 AT
 Fromage blanc 6,75 1 8,75 AT
 Yaourt brebis 18% 2,69 7 2,89 AT
@@ -2014,7 +2019,7 @@ Mâche 6,99 71 8,99 AT
         ] {
             let r = parse_receipt(&text);
             assert!(r.items.is_empty(), "{text}: {:?}", r.items);
-            assert_eq!(r.unreadable, ZEROS.lines().skip(1).collect::<Vec<_>>());
+            assert_eq!(r.unreadable, ZEROS.lines().skip(2).collect::<Vec<_>>());
             assert_eq!(r.total_mismatch, mismatch);
         }
     }
@@ -2040,7 +2045,7 @@ Mâche 6,99 71 8,99 AT
     fn a_misread_discount_and_the_discount_of_a_recovered_article_when_the_total_agrees() {
         // 6,02 off 4,45 is 0,02 misread; 0,06 is the aluminium's, whose
         // amounts are recovered. Only the total says all of it is right.
-        let text = "ENSEIGNE\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\n\
+        let text = "ENSEIGNE\nArticle P.U.EUR Qté EUR\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\n\
                     Papier alu 3,65 1 3,85 8B\nPrix en baisse 0,06\nTOTAL 7,42\n";
         let r = parse_receipt(text);
         assert_eq!(
@@ -2474,12 +2479,23 @@ Sequence Number: 0001
         );
         assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
         assert_eq!(r.total_mismatch, None);
-        // A whole number that does not give the price is reported, never
-        // dropped nor read as a count.
-        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\nBIERE 0,25 6 4,50 A\nTOTAL 5,50\n");
-        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
-        assert_eq!(r.unreadable, vec!["BIERE 0,25 6 4,50 A"]);
-        assert_eq!(r.total_mismatch, Some(450));
+        // A whole number that does not give the price is no count either:
+        // the amount is a capacity — a pack's size and count included, and
+        // a unit price equal to the price too.
+        let r = parse_receipt(
+            "ENSEIGNE\nBIERE 0,25 6 4,50 A\nBIERE BLONDE 0,33 6 5,10 A\nPoitrine 2,39 7 2,39 AT\n\
+             TOTAL 11,99\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("BIERE 0,25 6", 1.0, None, 450),
+                item("BIERE BLONDE 0,33 6", 1.0, None, 510),
+                item("Poitrine 2,39 7", 1.0, None, 239),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        assert_eq!(r.total_mismatch, None);
     }
 
     #[test]
