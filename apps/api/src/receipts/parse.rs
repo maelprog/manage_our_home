@@ -267,6 +267,12 @@ impl<'a> State<'a> {
                     self.receipt.store = Some(collapse(line));
                     return;
                 }
+                // A name in capitals without a digit followed by another
+                // name alone is the department heading the articles
+                // (#1088), not an article that lost its price.
+                if self.pending_label.is_some_and(is_department) {
+                    self.pending_label = None;
+                }
                 self.flush_label();
                 self.flush_detail();
                 self.pending_label = Some(line);
@@ -412,7 +418,9 @@ enum Kind {
     /// An article whose misread amounts were read back (see `Column::
     /// Recovered`, `unreadable_total`), with its count.
     Recovered(ReceiptItem),
-    /// An amount alone: the price of the name above it.
+    /// An amount alone, or after the article's reference (`H
+    /// 3276007340983  32.90`, see `is_reference`): the price of the name
+    /// above it.
     PriceOnly(i64),
     /// A name alone, without a price.
     Label,
@@ -508,6 +516,10 @@ const SKIPPED: &[&[&str]] = &[
     &["SIRET"],
     &["TICKET"],
     &["CAISSE"],
+    // The serial number a sports store prints under an article (#1088).
+    &["NUMERO", "DE", "SERIE"],
+    &["N°", "DE", "SERIE"],
+    &["N°", "SERIE"],
     &["VOTRE"],
     &["MERCI"],
     &["A", "BIENTOT"],
@@ -593,6 +605,7 @@ fn classify(line: &str) -> Kind {
     match trailing_price(&tokens) {
         Some((price, _)) if price < 0 => Kind::Discount(Some(price), None),
         Some((price, 0)) => Kind::PriceOnly(price),
+        Some((price, end)) if is_reference(&tokens[..end]) => Kind::PriceOnly(price),
         Some((price, end)) => {
             let (quantity, label, recovered) = match column(&tokens[..end], tokens[end], price) {
                 Column::None => {
@@ -617,6 +630,8 @@ fn classify(line: &str) -> Kind {
                 None => Kind::Article(item, quantity != 1.0),
             }
         }
+        // The reference printed under an article that has its price.
+        None if is_reference(&tokens) => Kind::Skip,
         None => match unreadable_total(&tokens) {
             Some(item) => Kind::Recovered(item),
             None if letters(&tokens) >= 2 => Kind::Label,
@@ -655,6 +670,29 @@ fn unreadable_total(tokens: &[&str]) -> Option<ReceiptItem> {
         unit: None,
         price_cents: unit_price.checked_mul(count)?,
     })
+}
+
+/// How many digits a reference holds: a store's code (`5848361`) up to an
+/// EAN-13 and a little more. Fewer may be an amount whose comma the OCR
+/// lost, which must be reported.
+const REFERENCE_DIGITS: std::ops::RangeInclusive<usize> = 6..=14;
+
+/// `tokens`, all of them, as the reference a store prints with an article
+/// (#1088): its code or its EAN, alone or after the one-letter VAT code
+/// (`5848361`, `H 3276007340983`).
+fn is_reference(tokens: &[&str]) -> bool {
+    let code = match tokens {
+        [code] => code,
+        [vat, code] if vat.len() == 1 && vat.bytes().all(|b| b.is_ascii_uppercase()) => code,
+        _ => return false,
+    };
+    REFERENCE_DIGITS.contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `line`, a name alone on its line, reads as a department title
+/// (`SOL ET CARRELAGE MURAL`): capitals, and no digit.
+fn is_department(line: &str) -> bool {
+    !line.chars().any(|c| c.is_ascii_digit() || c.is_lowercase())
 }
 
 /// A count or a weight takes at most this many words: `0,432 kg x 3,90
@@ -1906,5 +1944,240 @@ Mâche 6,99 71 8,99 AT
         let r = parse_receipt("ENSEIGNE\nPAIN 99999999999999999999,00\nTOTAL 1,00\n");
         assert!(r.items.is_empty());
         assert_eq!(r.total_cents, Some(100));
+    }
+
+    #[test]
+    fn a_reference_line_prices_the_name_above_it() {
+        // A DIY store prints the name alone, then the EAN after the VAT
+        // code (`H`) with the price at the end (#1088).
+        let r = parse_receipt(
+            "ENSEIGNE\nPAIN 1.00\nPERCEUSE VISSEUSE 18V\nH 0000000000017    59.90\n\
+             CHEVILLES NYLON 6MM\n0000000000024 4.49\nTOTAL 65.39\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("PERCEUSE VISSEUSE 18V", 1.0, None, 5990),
+                item("CHEVILLES NYLON 6MM", 1.0, None, 449),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_priced_reference_without_a_name_above_it_is_reported() {
+        let r = parse_receipt("ENSEIGNE\nPAIN 1.00\nH 0000000000017 59.90\nTOTAL 60.90\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.unreadable, vec!["H 0000000000017 59.90"]);
+    }
+
+    #[test]
+    fn a_reference_alone_under_its_article_is_left_out() {
+        // A sports store prints the article with its price, then its
+        // reference alone, with or without the VAT code before it.
+        let r = parse_receipt(
+            "ENSEIGNE\nSHORT RUNNING 25.99 €\n0000017\nTAPIS DE YOGA 19.99 €\nH 0000000000024\n\
+             TOTAL 45.98 €\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("SHORT RUNNING", 1.0, None, 2599),
+                item("TAPIS DE YOGA", 1.0, None, 1999),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        // A short number is no reference: it may be a misread amount.
+        let r = parse_receipt("ENSEIGNE\nSHORT RUNNING 25.99 €\n2599\nTOTAL 25.99 €\n");
+        assert_eq!(r.unreadable, vec!["2599"]);
+    }
+
+    #[test]
+    fn a_serial_number_line_is_left_out() {
+        let r = parse_receipt(
+            "ENSEIGNE\nSHORT RUNNING 25.99 €\nNuméro de série: 000000000017\n\
+             TAPIS DE YOGA 19.99 €\nNuméro de série : 000000000024\nTOTAL 45.98 €\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("SHORT RUNNING", 1.0, None, 2599),
+                item("TAPIS DE YOGA", 1.0, None, 1999),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_department_title_is_left_out() {
+        // A name in capitals without a digit, followed by another name
+        // alone on its line, is the department heading the articles.
+        let r = parse_receipt(
+            "ENSEIGNE\nQUINCAILLERIE\nPILES BOUTON CR2032\nH 0000000000017 9.59\n\
+             PEINTURE ET DECO\nROULEAU LAQUE 110MM\nH 0000000000024 6.50\nTOTAL 16.09\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("PILES BOUTON CR2032", 1.0, None, 959),
+                item("ROULEAU LAQUE 110MM", 1.0, None, 650),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        // A name with a digit or in mixed case left without its price is
+        // still reported.
+        for name in ["PILES AA 4", "Fromage rapé"] {
+            let text = format!("ENSEIGNE\nPAIN 1.00\n{name}\nCAFE MOULU\n3.45\nTOTAL 4.45\n");
+            let r = parse_receipt(&text);
+            assert_eq!(r.unreadable, vec![name], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_price_with_a_point_and_a_euro_sign_glued_or_spaced() {
+        let r = parse_receipt(
+            "ENSEIGNE\nSHORT RUNNING 25.99 €\nTAPIS DE YOGA 19.99€\nGOURDE INOX 32.90\nTOTAL 78.88 €\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("SHORT RUNNING", 1.0, None, 2599),
+                item("TAPIS DE YOGA", 1.0, None, 1999),
+                item("GOURDE INOX", 1.0, None, 3290),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+    }
+
+    #[test]
+    fn a_count_opening_a_name_without_a_times_sign_is_part_of_the_name() {
+        // `4+2 PILES`, `250 CROISILLONS`: what the pack holds, not a count
+        // bought.
+        let r = parse_receipt(
+            "ENSEIGNE\n4+2 PILES BOUTON CR2032\nH 0000000000017 9.59\n\
+             250 CROISILLONS 5MM\nH 0000000000024 2.69\n250 CHEVILLES 6MM 4.49\nTOTAL 16.77\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("4+2 PILES BOUTON CR2032", 1.0, None, 959),
+                item("250 CROISILLONS 5MM", 1.0, None, 269),
+                item("250 CHEVILLES 6MM", 1.0, None, 449),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    /// A DIY store's ticket (#1088): department titles, each name alone
+    /// with its price on the EAN line below, prices with a point, then the
+    /// loyalty points, the VAT and the sale conditions after the total.
+    /// Every name, number and amount is made up.
+    const DIY: &str = "\
+BRICO DES PLATANES
+12 avenue des Platanes
+Tel. : 00 00 00 00 00
+
+                 Vente
+                                    EUR
+QUINCAILLERIE
+4+2 PILES BOUTON LITHIUM CR2032
+H 0000000000017                    9.59
+
+PEINTURE ET DECO
+ENDUIT DE REBOUCHAGE PATE 1KG
+H 0000000000024                   12.90
+
+ROULEAU LAQUE 110MM
+H 0000000000031                    6.50
+
+250 CHEVILLES NYLON 6MM
+H 0000000000048                    4.49
+                            __________
+TOTAL (EUR)              33.48
+  ____________________________________
+Carte bancaire               33.48 EUR
+Ancien solde de points        :      100
+Points de fidélité acquis     :       33
+N° Fidélité: 0000000000000000
+            *** TVA EUR ***
+Tva H 20.00% :    5.58    HT :   27.90
+Total    TVA :    5.58    HT :   27.90
+    Nos produits bénéficient auprès
+  du vendeur d'une garantie légale de
+    conformité de deux ans
+ 000-00000000-000 0000 19/09/2026 10:40
+";
+
+    #[test]
+    fn a_diy_store_ticket() {
+        let r = parse_receipt(DIY);
+        assert_eq!(r.store.as_deref(), Some("BRICO DES PLATANES"));
+        assert_eq!(r.purchased_on, date(2026, 9, 19));
+        assert_eq!(r.total_cents, Some(3348));
+        assert_eq!(
+            r.items,
+            vec![
+                item("4+2 PILES BOUTON LITHIUM CR2032", 1.0, None, 959),
+                item("ENDUIT DE REBOUCHAGE PATE 1KG", 1.0, None, 1290),
+                item("ROULEAU LAQUE 110MM", 1.0, None, 650),
+                item("250 CHEVILLES NYLON 6MM", 1.0, None, 449),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    /// A sports store's ticket (#1088): the price after a spaced or glued
+    /// `€`, the reference and the serial number under each article, then
+    /// the lines count, the VAT, the loyalty points and the till sequence
+    /// after the total. Every name, number and amount is made up.
+    const SPORT: &str = "\
+SPORTS DU MOULIN
+1 chemin du Moulin
+00000 VILLE
+00.00.00.00.00
+SIRET : 00000000000000
+------------------------------------------
+SHORT RUNNING NOIR                 25.99 €
+0000017
+Numéro de série: 000000000017
+TAPIS DE YOGA                      19.99€
+0000024
+Numéro de série: 000000000024
+GOURDE INOX 500ML                   6.99 €
+0000031
+Numéro de série: 000000000031
+                              ============
+TOTAL                              52.97 €
+3 Article(s)
+CB                                 52.97 €
+Sous-totaux H.T.        Mnt
+20.00%      44.14 €     8.83 €
+Numéro de carte client : 0000000000000
+Votre achat vous rapporte: +530 pts
+2026-05-30 18:34 Caisse 001 Trans
+  Ce(s) produit(s) bénéficie(nt) d`une
+      garantie légale de conformité
+Sequence Number: 0001
+";
+
+    #[test]
+    fn a_sports_store_ticket() {
+        let r = parse_receipt(SPORT);
+        assert_eq!(r.store.as_deref(), Some("SPORTS DU MOULIN"));
+        assert_eq!(r.total_cents, Some(5297));
+        assert_eq!(
+            r.items,
+            vec![
+                item("SHORT RUNNING NOIR", 1.0, None, 2599),
+                item("TAPIS DE YOGA", 1.0, None, 1999),
+                item("GOURDE INOX 500ML", 1.0, None, 699),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
     }
 }
