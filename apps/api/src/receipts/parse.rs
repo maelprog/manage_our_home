@@ -696,9 +696,9 @@ const SKIPPED: &[&[&str]] = &[
 ];
 
 fn classify(line: &str, reading: Reading) -> Kind {
-    // Any date is left out, only one in range being the purchase's; so is
-    // the column header.
-    if find_date(line, i32::MAX).is_some() || column_header(line).is_some() {
+    // A date is left out whatever its year, only one in range being the
+    // purchase's; so is the column header.
+    if has_date(line) || column_header(line).is_some() {
         return Kind::Skip;
     }
     let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -1338,6 +1338,16 @@ fn fold(word: &str) -> String {
 /// in the 2000s — or year, month and day when the year opens in four
 /// digits. The year runs from 2000 to `latest` (#1103).
 fn find_date(line: &str, latest: i32) -> Option<NaiveDate> {
+    date_in(line, 2000..=latest)
+}
+
+/// Whether `line` holds a date as `find_date` reads one, whatever its year.
+fn has_date(line: &str) -> bool {
+    date_in(line, i32::MIN..=i32::MAX).is_some()
+}
+
+/// The first valid date of `line` (see `find_date`) whose year is in `years`.
+fn date_in(line: &str, years: std::ops::RangeInclusive<i32>) -> Option<NaiveDate> {
     line.split_whitespace().find_map(|word| {
         let word = word.trim_matches(|c: char| !c.is_ascii_digit());
         ['/', '-', '.'].iter().find_map(|&sep| {
@@ -1361,9 +1371,7 @@ fn find_date(line: &str, latest: i32) -> Option<NaiveDate> {
             } else {
                 digits(y, &[4])?
             };
-            let y = i32::try_from(y)
-                .ok()
-                .filter(|y| (2000..=latest).contains(y))?;
+            let y = i32::try_from(y).ok().filter(|y| years.contains(y))?;
             NaiveDate::from_ymd_opt(y, m, d)
         })
     })
@@ -2617,6 +2625,18 @@ Sequence Number: 0001
         let r = parse_receipt(&text.replace("TOTAL 3,45\n", ""));
         assert_eq!(r.items, vec![item("CAFE MOULU", 1.0, None, 345)]);
         assert_eq!(r.unreadable, vec!["FROMAGE RAPE"]);
+    }
+
+    #[test]
+    fn a_date_out_of_range_is_still_no_store_nor_article() {
+        // Shaped as a date, a line is left out whatever its year: it is
+        // only not the purchase's date.
+        let r = parse_receipt("Le 06/05/1998 10:12\nENSEIGNE\nPAIN 1,00\nTOTAL 1,00\n");
+        assert_eq!(r.store.as_deref(), Some("ENSEIGNE"));
+        assert_eq!(r.purchased_on, None);
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\nDate 12/03/1026 caisse\n2,00\nTOTAL 1,00\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.purchased_on, None);
     }
 
     #[test]
