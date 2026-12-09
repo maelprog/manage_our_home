@@ -36,8 +36,8 @@
 //! and within the avatar's bound
 //! (`avatar::DECODE_PEAK_BYTES`; `tests/receipt_ocr_memory.rs` counted
 //! 32.0 MiB at most for a reduction on 2026-11-28, on 28 cores as on one,
-//! a CMYK JPEG of 16 384²; 38.1 MiB for an enlargement on 2026-12-10, on
-//! 7 cores, a progressive CMYK JPEG of 239 × 10 400 enlarged twice to
+//! a CMYK JPEG of 16 384²; 39.5 MiB for an enlargement on 2026-12-10, on
+//! 7 cores, a progressive CMYK JPEG of 153 × 16 337 enlarged twice to
 //! `UPSCALED_MAX_PIXELS`): a JPEG in
 //! the inverse DCT to `REDUCED_JPEG_MAX_PIXELS` up to 200 Mpx, to 4.2 Mpx
 //! at most past it (`avatar::decode_jpeg_reduced`), a PNG row by row to

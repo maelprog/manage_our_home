@@ -300,12 +300,15 @@ async fn a_reduction_holds_at_most_the_avatar_decode_peak() {
         jpeg_of(239, 10_400, Ycbcr, F_1_1, true),
         "image/jpeg",
     ));
-    // The most coefficients of a progressive JPEG enlarged: four
-    // components, under the avatar's bound on them
-    // (`avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`).
+    // The most a progressive CMYK JPEG enlarged holds: the narrowest
+    // enlarged twice, its long side under `avatar::MAX_JPEG_SIDE`, its
+    // coefficients under `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`.
+    assert_eq!(upscale_factor(153, 16_337), 2);
+    const _: () = assert!(16_337 <= MAX_JPEG_SIDE);
+    const _: () = assert!(306 * 32_674 <= UPSCALED_MAX_PIXELS);
     cases.push((
-        "CMYK progressive JPEG 239x10400 4:4:4, enlarged twice",
-        jpeg_of(239, 10_400, Cmyk, F_1_1, true),
+        "CMYK progressive JPEG 153x16337 4:4:4, enlarged twice",
+        jpeg_of(153, 16_337, Cmyk, F_1_1, true),
         "image/jpeg",
     ));
     cases.push((
