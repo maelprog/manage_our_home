@@ -4,8 +4,43 @@
 // script at all. Each listens on the document, so it applies to whatever
 // the page holds, and none of them is needed for the page to work: without
 // JavaScript the forms still submit and the fields keep their types.
+
+// `MHomeLinkBusy` (#1086): whether a click on a link takes this tab to
+// another page — the one decision of a link's waiting state (below), kept
+// out of the DOM so that `e2e/lib/link-busy.test.ts` reads it in a bare
+// `vm` context. `link` is `{ href, target, download }`, `href` resolved by
+// the browser; `click` is `{ button, modified }`; `here` is `location.href`.
+// Not a click of another button or with a modifier key (a new tab or
+// window), a link to another window, a download — the `download`
+// attribute, or the application's own downloads, which go without it
+// (`/account/export/download`, an attachment's `?download=1`) —, a link
+// that is no web page, nor an anchor of this page or this page itself:
+// none of them unloads it.
+var MHomeLinkBusy = (function () {
+  "use strict";
+
+  function bare(url) {
+    var at = url.indexOf("#");
+    return at === -1 ? url : url.slice(0, at);
+  }
+
+  function waits(link, click, here) {
+    if (click.button !== 0 || click.modified) return false;
+    if (link.download || (link.target && link.target !== "_self")) return false;
+    var url = /^https?:\/\/[^/?#]*([^?#]*)(\?[^#]*)?/.exec(link.href);
+    if (!url) return false;
+    if (/(^|\/)download(\/|$)/.test(url[1]) || /[?&]download(=|&|$)/.test(url[2] || "")) return false;
+    return bare(link.href) !== bare(here);
+  }
+
+  return { waits: waits };
+})();
+
 (function () {
   "use strict";
+
+  // Read in a bare context (`MHomeLinkBusy`'s test), nothing else starts.
+  if (typeof document === "undefined") return;
 
   function closest(node, selector) {
     return node && node.closest ? node.closest(selector) : null;
@@ -527,6 +562,80 @@
       button.disabled = false;
     });
   });
+
+  // A link on its way (#1086): a link-button (`a.btn`, the « Ouvrir la
+  // recette » of the window at a timer's end among them), a tab of the
+  // navigation or a half of a segment, touched, waits for the next page as
+  // a sent form's button does (#778): `aria-busy`, the sheet's wheel, and
+  // no second navigation — the pointer goes through it, and a click that
+  // reaches it anyway (the keyboard) is stopped. It keeps its label, so
+  // its name. « Chargement en cours » is said in a live region the page is
+  // given once loaded, empty until then. `MHomeLinkBusy` decides which
+  // clicks navigate. Decided on the window, after every listener of the
+  // document: a link another behaviour takes over (`data-dialog`) is not
+  // navigating. One that navigates by script instead (the Cuisine tab
+  // back to its recipe, `cook-watch.js`) says so with a `leaving` event.
+  // The wait ends with the page. A page the back button brings out of the
+  // cache (`pageshow`) gives the link back; so does a navigation that does
+  // not happen — a « 204 », a stop, a download no rule above foresaw —,
+  // after `GIVE_BACK`: no browser says so (Chrome's `navigateerror` waits
+  // for the next navigation), and a link left waiting could not be tried
+  // again.
+  var LINKS = "a.btn, a.navlink, .segment a";
+  var LOADING = "Chargement en cours";
+  var GIVE_BACK = 10000;
+  var loading = null;
+  var giveBack = 0;
+
+  document.addEventListener("DOMContentLoaded", function () {
+    loading = document.createElement("p");
+    loading.className = "sr-only";
+    loading.setAttribute("role", "status");
+    document.body.appendChild(loading);
+  });
+
+  function linkBusy(link) {
+    link.setAttribute("aria-busy", "true");
+    if (loading) loading.textContent = LOADING;
+    clearTimeout(giveBack);
+    giveBack = setTimeout(linksIdle, GIVE_BACK);
+  }
+
+  function linksIdle() {
+    clearTimeout(giveBack);
+    Array.prototype.forEach.call(document.querySelectorAll('a[aria-busy="true"]'), function (link) {
+      link.removeAttribute("aria-busy");
+    });
+    if (loading) loading.textContent = "";
+  }
+
+  window.addEventListener(
+    "click",
+    function (event) {
+      var link = closest(event.target, LINKS);
+      if (!link || link.getAttribute("aria-busy") !== "true") return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true
+  );
+
+  window.addEventListener("click", function (event) {
+    var link = closest(event.target, LINKS);
+    if (!link || event.defaultPrevented) return;
+    var click = {
+      button: event.button,
+      modified: event.ctrlKey || event.metaKey || event.shiftKey || event.altKey,
+    };
+    var to = { href: link.href, target: link.target, download: link.hasAttribute("download") };
+    if (MHomeLinkBusy.waits(to, click, location.href)) linkBusy(link);
+  });
+
+  document.addEventListener("leaving", function (event) {
+    if (closest(event.target, LINKS)) linkBusy(event.target);
+  });
+
+  window.addEventListener("pageshow", linksIdle);
 
   // A notification opened (#861) is read from then on, and the count every
   // page's navigation wears goes down — but a page the back button brings
