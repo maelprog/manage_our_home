@@ -1551,6 +1551,10 @@ Total Promotion                   0,35
         // `X 4` is no count column: the line is the article's name.
         let r = parse_receipt("ENSEIGNE\nPILES AA 2,00 X 4 8,00 B\nTOTAL 8,00\n");
         assert_eq!(r.items, vec![item("PILES AA 2,00 X 4", 1.0, None, 800)]);
+        // Nor is a word after an amount: a count holds no letter.
+        let r = parse_receipt("ENSEIGNE\nRiz basmati 1,00 kg 2,50 A\nTOTAL 2,50\n");
+        assert_eq!(r.items, vec![item("Riz basmati 1,00 kg", 1.0, None, 250)]);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
     }
 
     #[test]
@@ -1564,6 +1568,20 @@ Total Promotion                   0,35
         assert_eq!(
             r.unreadable,
             vec!["Papier alu 3,65 1 3,85 B", "Prix en baisse 0,06"]
+        );
+    }
+
+    #[test]
+    fn a_discount_after_a_line_that_cannot_be_read_is_reported() {
+        // 1,49 × 3 is not 2,98, and no 0 is misread: the line is reported
+        // as it is, and the discount after it with it.
+        let r = parse_receipt(
+            "ENSEIGNE\nPAIN 1,00\nPoireaux 1,49 3 2,98 A T\nPrix en baisse -0,10\nTOTAL 3,88\n",
+        );
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(
+            r.unreadable,
+            vec!["Poireaux 1,49 3 2,98 A T", "Prix en baisse -0,10"]
         );
     }
 
@@ -1762,15 +1780,18 @@ Mâche 6,99 71 8,99 AT
     fn a_discount_names_its_article_by_a_cut_name_either_way() {
         // The printer cuts names at 20 characters: the discount's name may
         // be cut shorter than the article's, or the other way round.
+        // Neither article is the last one.
         let r = parse_receipt(
             "ENSEIGNE\nBiscuits sablés choc 1,10 1 1,10 A T\nCafé moulu 3,45 1 3,45 A\n\
-             Rem Biscuits sablés -0,10\nRem Café moulu arabica -0,20\nTOTAL 4,25\n",
+             Lessive 6,20 1 6,20 B\nRem Biscuits sablés -0,10\nRem Café moulu arabica -0,20\n\
+             TOTAL 10,45\n",
         );
         assert_eq!(
             r.items,
             vec![
                 item("Biscuits sablés choc", 1.0, None, 100),
                 item("Café moulu", 1.0, None, 325),
+                item("Lessive", 1.0, None, 620),
             ]
         );
         assert_eq!(r.total_mismatch, None);
@@ -1826,12 +1847,23 @@ Mâche 6,99 71 8,99 AT
     fn the_lines_count_and_the_meal_voucher_total_are_left_out() {
         // Before the total as after it: neither is an article nor the total.
         let r = parse_receipt(
-            "ENSEIGNE\nPoireaux 2,98 A T\nNombre de lignes: 1\nTotal éligible TR (T) : 2,98\n\
-             A payer 2,98\nTotal éligible TR (T) : 2,98\n",
+            "ENSEIGNE\nPoireaux 2,98 A T\nNombre de lignes: 1\nTotal éligible TR (T) : 1,20\n\
+             A payer 2,98\nTotal éligible TR (T) : 1,20\n",
         );
         assert_eq!(r.items, vec![item("Poireaux", 1.0, None, 298)]);
         assert_eq!(r.total_cents, Some(298));
         assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn the_total_of_promotions_is_not_the_total() {
+        for line in ["Total promotion 0,50", "Total promotions 0,50"] {
+            let text = format!("ENSEIGNE\nPoireaux 2,98 A\n{line}\nA payer 2,98\n");
+            let r = parse_receipt(&text);
+            assert_eq!(r.items, vec![item("Poireaux", 1.0, None, 298)], "{text}");
+            assert_eq!(r.total_cents, Some(298), "{text}");
+            assert!(r.unreadable.is_empty(), "{text}: {:?}", r.unreadable);
+        }
     }
 
     #[test]
