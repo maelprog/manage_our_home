@@ -2053,7 +2053,8 @@ Mâche 6,99 71 8,99 AT
     fn a_misread_discount_and_the_discount_of_a_recovered_article_when_the_total_agrees() {
         // 6,02 off 4,45 is 0,02 misread; 0,06 is the aluminium's, whose
         // amounts are recovered. Only the total says all of it is right.
-        let text = "ENSEIGNE\nArticle P.U.EUR Qté EUR\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\n\
+        let text =
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nSaumon fumé 4,45 1 4,45 AT\nPrix en baisse 6,02\n\
                     Papier alu 3,65 1 3,85 8B\nPrix en baisse 0,06\nTOTAL 7,42\n";
         let r = parse_receipt(text);
         assert_eq!(
