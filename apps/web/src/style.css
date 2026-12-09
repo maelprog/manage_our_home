@@ -1461,7 +1461,8 @@ dialog.fin::backdrop { background: color-mix(in srgb, var(--fg) 55%, transparent
    only beeps, page open, on the media volume — a .notice.warning says so
    under the timers of Cuisiner and in dialog.fin, the triangle before two
    lines. Its link, « Mettez l'app à jour. », in the notice's colour and
-   underlined (the colour is not the only cue), 44px tall. `.notice.app-old`:
+   underlined (the colour is not the only cue), 48px tall (--s12, over
+   the 44px target). `.notice.app-old`:
    .notice, later in the sheet, would otherwise put back its margin-bottom. */
 .notice.app-old { display: flex; align-items: flex-start; gap: var(--s2x); margin: var(--s3) 0 0; }
 .app-old > .icon { flex: none; margin-top: var(--s1); }
