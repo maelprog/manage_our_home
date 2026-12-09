@@ -223,6 +223,7 @@ async function outdatedNotice(page: Page, shown: boolean): Promise<void> {
   const done = page.getByRole("dialog", { name: "Gratin dauphinois" });
   await expect(done).toBeVisible();
   await expectNotice(done, shown);
+  if (shown) await expect(done.getByRole("note")).toHaveCSS("margin", "12px 0px");
   // The notice's link is not the window's: « Ouvrir la recette » still
   // leads to the recipe.
   await expect(done.getByRole("link", { name: "Ouvrir la recette" })).toHaveAttribute("href", `/recipes/${GRATIN}/cook`);
@@ -237,6 +238,12 @@ async function outdatedNotice(page: Page, shown: boolean): Promise<void> {
   await page.getByRole("button", { name: "Lancer un minuteur de 4 secondes" }).click();
   await expect(timers).toBeVisible();
   await expectNotice(timers, shown);
+  // Under the timers, --s3 above and nothing below: not the --s4 that
+  // .notice gives itself. In the window, --s3 above and below.
+  if (shown) {
+    await expect(timers.getByRole("note")).toHaveCSS("margin", "12px 0px 0px");
+    await expect(timers.getByRole("link", { name: "Mettez l’app à jour." })).toHaveCSS("min-height", "48px");
+  }
   await expect(page.getByText(OUTDATED)).toHaveCount(shown ? 1 : 0);
 }
 
@@ -252,6 +259,7 @@ test("in the app before the plugin, a notice says it rings only open and links t
   page,
   context,
 }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await registerAndLogin(page, "e2e-cook-old-app");
   await fakeOldApp(context);
   await outdatedNotice(page, true);
