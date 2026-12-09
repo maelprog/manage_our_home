@@ -1,4 +1,4 @@
-import { BrowserContext, expect, Page, test } from "@playwright/test";
+import { BrowserContext, expect, Locator, Page, test } from "@playwright/test";
 import { fetchVerificationToken } from "../lib/db";
 import { fillIngredients, fillSteps } from "../lib/recipe-form";
 import { skipMealStart } from "../lib/meal-start";
@@ -187,4 +187,91 @@ test("in a browser, with no plugin, a timer that ends beeps as before", async ({
   const after = await beeps(page);
   await page.waitForTimeout(2_500);
   expect(await beeps(page)).toBe(after);
+});
+
+// The app built before the plugin (#1087): `Capacitor` without CookTimers.
+// It only beeps, page open, on the media volume; the page says so in the
+// window at a timer's end and under the timers of Cuisiner — and only
+// there: neither a browser nor the app with the plugin shows it.
+const OUTDATED = "Cette version de l’app ne sonne qu’ouverte, sur le volume média.";
+const RELEASES = "https://github.com/maelprog/manage_our_home/releases";
+const GRATIN = "ef5a0c8e-b6d9-4c62-9051-0ebbcd646b24";
+
+async function fakeOldApp(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    (window as unknown as { Capacitor: unknown }).Capacitor = { Plugins: {} };
+  });
+}
+
+// The window at a timer's end, for a timer ended a second ago and kept as
+// the Cuisiner page keeps it, then « Arrêter »; then Cuisiner, a timer
+// started. `shown`: whether the notice is expected in both.
+async function outdatedNotice(page: Page, shown: boolean): Promise<void> {
+  await page.evaluate((recipe) => {
+    localStorage.setItem(
+      `mhome.cuisine.${recipe}`,
+      JSON.stringify({
+        at: Date.now() - 1_000,
+        step: 0,
+        title: "Gratin dauphinois",
+        url: `/recipes/${recipe}/cook`,
+        timers: [{ id: "t1", what: "Étape 4 · 1 h", end: Date.now() - 1_000, left: 0, done: false }],
+      }),
+    );
+  }, GRATIN);
+  await page.goto("/");
+  const done = page.getByRole("dialog", { name: "Gratin dauphinois" });
+  await expect(done).toBeVisible();
+  await expectNotice(done, shown);
+  if (shown) await expect(done.getByRole("note")).toHaveCSS("margin", "12px 0px");
+  // The notice's link is not the window's: « Ouvrir la recette » still
+  // leads to the recipe.
+  await expect(done.getByRole("link", { name: "Ouvrir la recette" })).toHaveAttribute("href", `/recipes/${GRATIN}/cook`);
+  await done.getByRole("button", { name: "Arrêter" }).click();
+  await expect(done).toBeHidden();
+
+  await cookRecipe(page);
+  const timers = page.getByRole("region", { name: "Minuteurs" });
+  // No timer: the section is hidden, and the notice with it.
+  await expect(timers).toBeHidden();
+  await expect(page.getByText(OUTDATED)).toBeHidden();
+  await page.getByRole("button", { name: "Lancer un minuteur de 4 secondes" }).click();
+  await expect(timers).toBeVisible();
+  await expectNotice(timers, shown);
+  // Under the timers, --s3 above and nothing below: not the --s4 that
+  // .notice gives itself. In the window, --s3 above and below.
+  if (shown) {
+    await expect(timers.getByRole("note")).toHaveCSS("margin", "12px 0px 0px");
+    await expect(timers.getByRole("link", { name: "Mettez l’app à jour." })).toHaveCSS("min-height", "48px");
+  }
+  await expect(page.getByText(OUTDATED)).toHaveCount(shown ? 1 : 0);
+}
+
+async function expectNotice(scope: Locator, shown: boolean): Promise<void> {
+  const note = scope.getByRole("note");
+  if (!shown) return expect(note).toHaveCount(0);
+  await expect(note).toBeVisible();
+  await expect(note).toContainText(OUTDATED);
+  await expect(note.getByRole("link", { name: "Mettez l’app à jour." })).toHaveAttribute("href", RELEASES);
+}
+
+test("in the app before the plugin, a notice says it rings only open and links to the releases", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await registerAndLogin(page, "e2e-cook-old-app");
+  await fakeOldApp(context);
+  await outdatedNotice(page, true);
+});
+
+test("in the app with the plugin, no notice to update it", async ({ page, context }) => {
+  await registerAndLogin(page, "e2e-cook-new-app");
+  await fakeApp(context, true);
+  await outdatedNotice(page, false);
+});
+
+test("in a browser, no notice to update the app", async ({ page }) => {
+  await registerAndLogin(page, "e2e-cook-no-app");
+  await outdatedNotice(page, false);
 });

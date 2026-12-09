@@ -378,3 +378,26 @@ test("l'adresse gardée n'est jamais suivie : elle se déduit de la clé", () =>
   const e = W.resume([item(A, { url: "https://ailleurs.example/", timers: [] })], NOW);
   assert.equal(e.url, `/recipes/${A}/cook`);
 });
+
+// -- l'app d'avant le plugin (#1087) ----------------------------------------
+
+test("l'avis « mettez l'app à jour » : dans l'app sans le plugin CookTimers seulement", () => {
+  // Un navigateur : ni `Capacitor`, ni avis.
+  assert.equal(W.appOutdated({}), false);
+  assert.equal(W.appOutdated(null), false);
+  assert.equal(W.appOutdated(undefined), false);
+  // L'app avec le plugin : il sonne, pas d'avis.
+  assert.equal(W.appOutdated({ Capacitor: { Plugins: { CookTimers: {} } } }), false);
+  // L'app d'avant le plugin : l'avis, que `Plugins` manque ou non.
+  assert.equal(W.appOutdated({ Capacitor: { Plugins: {} } }), true);
+  assert.equal(W.appOutdated({ Capacitor: { Plugins: { LocalNotifications: {} } } }), true);
+  assert.equal(W.appOutdated({ Capacitor: {} }), true);
+  // Un `Capacitor` qui lève à la lecture : pas d'avis, rien ne casse.
+  const hostile = {};
+  Object.defineProperty(hostile, "Capacitor", {
+    get() {
+      throw new Error("non");
+    },
+  });
+  assert.equal(W.appOutdated(hostile), false);
+});
