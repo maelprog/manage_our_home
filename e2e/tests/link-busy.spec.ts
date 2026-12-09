@@ -444,4 +444,27 @@ test("the wheel: the link's own colour, in place of a tab's icon, both themes, f
   // Both themes were painted, and the tab kept its box.
   expect(grounds.size).toBe(2);
   expect(await tab.boundingBox()).toEqual(idle);
+
+  // A link-button that leads with an icon: the wheel takes the icon's place
+  // and size, so neither the button nor what follows it moves (at 390px,
+  // « Ajouter un produit » with one more glyph used to wrap its header).
+  const add = page.getByRole("link", { name: "Ajouter un produit" });
+  const header = page.locator("main .page-header");
+  const glyph = await add.evaluate((node) => {
+    const icon = getComputedStyle(node.querySelector(".icon")!);
+    return [icon.width, icon.height];
+  });
+  const at = [await add.boundingBox(), await header.boundingBox()];
+  await add.evaluate((node) => node.setAttribute("aria-busy", "true"));
+  const busy = await add.evaluate((node) => {
+    const before = getComputedStyle(node, "::before");
+    return {
+      content: before.content,
+      size: [before.width, before.height],
+      icon: getComputedStyle(node.querySelector(".icon")!).display,
+      label: node.textContent,
+    };
+  });
+  expect(busy).toEqual({ content: '""', size: glyph, icon: "none", label: "Ajouter un produit" });
+  expect([await add.boundingBox(), await header.boundingBox()]).toEqual(at);
 });

@@ -4001,6 +4001,18 @@ mod tests {
             tab.contains("width: var(--s6)") && tab.contains("height: var(--s6)"),
             "{tab}"
         );
+        // A link-button's leading icon, likewise, at the icon's 1.25em.
+        let (btn_icon, _) = block_after(&css, r#".btn[aria-busy="true"] > .icon:first-child"#, 0);
+        assert!(btn_icon.contains("display: none"), "{btn_icon}");
+        let (btn, _) = block_after(
+            &css,
+            r#".btn[aria-busy="true"]:has(> .icon:first-child)::before"#,
+            0,
+        );
+        assert!(
+            btn.contains("width: 1.25em") && btn.contains("height: 1.25em"),
+            "{btn}"
+        );
         let (glyph, _) = block_after(&css, "\n.tabs .icon {", 0);
         assert!(
             glyph.contains("width: var(--s6); height: var(--s6)"),
