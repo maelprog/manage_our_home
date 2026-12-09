@@ -3978,6 +3978,62 @@ mod tests {
     }
 
     #[test]
+    fn a_link_on_its_way_takes_the_buttons_wheel_and_keeps_its_label() {
+        // #1086: a link touched waits for the next page with the wheel of
+        // #778 — the same block, so the same colour, size and turn, frozen
+        // under reduced motion —, no second click, and its label kept: a
+        // tab's wheel takes its icon's place, at the icon's size.
+        let css = css();
+        let (wheel, _) = block_after(&css, r#"a[aria-busy="true"]::before,"#, 0);
+        assert!(wheel.contains("animation: busy-spin"), "{wheel}");
+        let (frozen, _) = block_after(
+            &css,
+            r#"a[aria-busy="true"]::before, button[aria-busy="true"]::before { animation: none; }"#,
+            css.find("@media (prefers-reduced-motion: reduce)").unwrap(),
+        );
+        assert!(frozen.contains("animation: none"), "{frozen}");
+        let (inert, _) = block_after(&css, "\na[aria-busy=\"true\"] {", 0);
+        assert!(inert.contains("pointer-events: none"), "{inert}");
+        let (icon, _) = block_after(&css, r#".tabs [aria-busy="true"] > :first-child"#, 0);
+        assert!(icon.contains("display: none"), "{icon}");
+        let (tab, _) = block_after(&css, r#".tabs [aria-busy="true"]::before"#, 0);
+        assert!(
+            tab.contains("width: var(--s6)") && tab.contains("height: var(--s6)"),
+            "{tab}"
+        );
+        // A link-button's leading icon, likewise, at the icon's 1.25em.
+        let (btn_icon, _) = block_after(&css, r#".btn[aria-busy="true"] > .icon:first-child"#, 0);
+        assert!(btn_icon.contains("display: none"), "{btn_icon}");
+        let (btn, _) = block_after(
+            &css,
+            r#".btn[aria-busy="true"]:has(> .icon:first-child)::before"#,
+            0,
+        );
+        assert!(
+            btn.contains("width: 1.25em") && btn.contains("height: 1.25em"),
+            "{btn}"
+        );
+        let (glyph, _) = block_after(&css, "\n.tabs .icon {", 0);
+        assert!(
+            glyph.contains("width: var(--s6); height: var(--s6)"),
+            "{glyph}"
+        );
+        for needle in [
+            r#""a.btn, a.navlink, .segment a""#,
+            r#""Chargement en cours""#,
+            "GIVE_BACK = 10000",
+            r#""leaving""#,
+        ] {
+            assert!(ENHANCE_SCRIPT.contains(needle), "enhance.js lacks {needle}");
+        }
+        assert!(
+            crate::routes::recipes::cook::WATCH_SCRIPT
+                .contains(r#"new Event("leaving", { bubbles: true })"#),
+            "the Cuisine tab's resume does not say it is leaving"
+        );
+    }
+
+    #[test]
     fn the_current_nav_link_is_told_apart_by_more_than_its_colour() {
         // WCAG 1.4.1: the active tab is the ground *and* the weight, so it
         // survives a colour-blind reading and a monochrome screenshot.

@@ -781,6 +781,8 @@ var MHomeCookWatch = (function () {
     var to = W.resume(items, Date.now());
     if (!to || to.url === location.pathname) return;
     event.preventDefault();
+    // L'onglet attend la page comme tout lien touché (#1086, `enhance.js`).
+    link.dispatchEvent(new Event("leaving", { bubbles: true }));
     location.assign(to.url);
   });
 

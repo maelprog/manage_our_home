@@ -1731,6 +1731,7 @@ input[name="no_expiry"] { accent-color: var(--accent); width: 1.25rem; height: 1
 button[aria-busy="true"] { cursor: progress; }
 .spin,
 .status:not(:empty)[data-busy-status]::before,
+a[aria-busy="true"]::before,
 button[aria-busy="true"]::before {
   content: "";
   display: inline-block;
@@ -1750,6 +1751,17 @@ button[aria-busy="true"]::before {
 button[aria-busy="true"][aria-label] { position: relative; }
 button[aria-busy="true"][aria-label] > * { visibility: hidden; }
 button[aria-busy="true"][aria-label]::before { position: absolute; inset: 0; margin: auto; }
+/* A link on its way (#1086, `enhance.js`) takes the same wheel before its
+   label, which it keeps; the pointer goes through it. A tab of the
+   navigation keeps its label too: the wheel, at the icon's 24px border
+   included, takes the place of its icon (or of the profile's initial). */
+a[aria-busy="true"] { pointer-events: none; }
+/* A link-button that leads with an icon gives the wheel its place and its
+   1.25em box, as a tab does: the button keeps its width, nothing moves. */
+.btn[aria-busy="true"] > .icon:first-child { display: none; }
+.btn[aria-busy="true"]:has(> .icon:first-child)::before { box-sizing: border-box; width: 1.25em; height: 1.25em; margin: 0; vertical-align: top; }
+.tabs [aria-busy="true"] > :first-child { display: none; }
+.tabs [aria-busy="true"]::before { flex: none; box-sizing: border-box; width: var(--s6); height: var(--s6); margin: 0; }
 /* No native tap flash (#674): Chrome Android and Safari iOS painted their
    blue highlight over whatever was touched. The answer to a touch is the
    system's own — hover, focus ring, `aria-current`. Inherited, so once. */
@@ -1877,10 +1889,10 @@ caption, .skip-link:not(:focus) { clip-path: inset(50%); }
    `--dur`, so zeroing the token neutralises all of them — no sweep of
    `* { transition: none !important }`, and nothing to keep in sync. The
    busy wheel (#778), the sheet's one animation, stands still: the label
-   still says the form is on its way. */
+   still says the form is on its way, `aria-busy` that a link is. */
 @media (prefers-reduced-motion: reduce) {
   :root { --dur: 0s; }
-  .spin, .status:not(:empty)[data-busy-status]::before, button[aria-busy="true"]::before { animation: none; }
+  .spin, .status:not(:empty)[data-busy-status]::before, a[aria-busy="true"]::before, button[aria-busy="true"]::before { animation: none; }
 }
 /* Forced colours drop `box-shadow`, and with it the school holiday's band
    (#565): a top border of the same width, which they repaint instead of
