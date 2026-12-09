@@ -799,7 +799,7 @@ fn trailing_price(tokens: &[&str]) -> Option<(i64, usize)> {
     }
     let glued = n.checked_sub(1).and_then(|last| {
         let (cents, rest) = money(tokens[last])?;
-        is_vat_code(rest).then_some((cents, last))
+        is_glued_vat_code(rest).then_some((cents, last))
     });
     glued.or_else(|| before(n))
 }
@@ -1017,26 +1017,26 @@ fn is_per_unit(token: &str) -> bool {
         || rest.strip_prefix('/').is_some_and(is_metric)
 }
 
-/// The VAT code a ticket prints after a price: one letter, one digit or
-/// `*`, which a `T` may follow when the OCR glues the meal-voucher mark to
-/// it (`AT`); or two capitals and digits with a capital among them, the
-/// OCR having doubled a code (`8B`) — but not a unit that ends a name
-/// (`VIN ROUGE 0,75 CL`).
+/// The VAT codes seen on tickets beyond a single character: a code, the
+/// meal-voucher mark `T` the OCR glues to it (`AT`), and a code the OCR
+/// doubled (`8B`). A closed list: two capitals are as often a unit that
+/// ends a name (`VIN ROUGE 0,75 CL`, `HUILE 1,00 LT`, `COMTE 0,25 GR`).
+const VAT_CODES: &[&str] = &["A", "B", "C", "D", "T", "AT", "BT", "CT", "DT", "8B"];
+
+/// The VAT code a ticket prints after a price, spaced from it: one letter,
+/// one digit or `*`, or one of `VAT_CODES`.
 fn is_vat_code(token: &str) -> bool {
-    let code = |c: char| c.is_ascii_alphanumeric() || c == '*';
-    let capital_or_digit = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
     let mut chars = token.chars();
-    match (chars.next(), chars.next(), chars.next()) {
-        (Some(c), None, _) => code(c),
-        (Some(c), Some('T'), None) => code(c),
-        (Some(a), Some(b), None) => {
-            capital_or_digit(a)
-                && capital_or_digit(b)
-                && (a.is_ascii_uppercase() || b.is_ascii_uppercase())
-                && !is_metric(token)
-        }
-        _ => false,
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => c.is_ascii_alphanumeric() || c == '*',
+        _ => VAT_CODES.contains(&token),
     }
+}
+
+/// The VAT code the OCR glues to a price (`2,21AT`): one of `VAT_CODES`
+/// only, a letter glued to an amount being as often its unit (`0,75L`).
+fn is_glued_vat_code(rest: &str) -> bool {
+    VAT_CODES.contains(&rest)
 }
 
 /// How many letters `tokens` hold.
@@ -1617,31 +1617,51 @@ Total Promotion                   0,35
 
     #[test]
     fn vat_codes_as_printed_and_as_misread() {
-        for code in ["A", "B", "1", "*", "AT", "BT", "8B"] {
+        // Spaced, any one character still makes a code, as it did before
+        // the columns were read (`L` included).
+        for code in ["A", "B", "L", "1", "*", "AT", "BT", "8B"] {
             assert!(is_vat_code(code), "{code}");
         }
         // Two digits are a count; lowercase is a word.
         for other in ["12", "ab", "Ab", "ABC", "", "A,"] {
             assert!(!is_vat_code(other), "{other}");
         }
-        // Two capitals that make a unit end a name (`VIN ROUGE 0,75 CL`).
-        for unit in ["CL", "KG", "ML", "DL", "MG"] {
+        // Two capitals that make a unit end a name (`VIN ROUGE 0,75 CL`):
+        // past one character, only the codes seen on tickets are codes.
+        for unit in ["CL", "KG", "ML", "DL", "MG", "LT", "GR", "XL"] {
             assert!(!is_vat_code(unit), "{unit}");
+        }
+        // Glued to the price, only those codes: `0,75L` is a size.
+        for code in ["A", "B", "AT", "BT"] {
+            assert!(is_glued_vat_code(code), "{code}");
+        }
+        for unit in ["L", "l", "g", "CL", "cl", "KG", "LT", "GR", "1", "*", ""] {
+            assert!(!is_glued_vat_code(unit), "{unit}");
         }
     }
 
     #[test]
-    fn a_name_ending_with_its_size_in_capitals_takes_the_price_below() {
-        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\nVIN ROUGE 0,75 CL\n4,50\nTOTAL 5,50\n");
-        assert_eq!(
-            r.items,
-            vec![
-                item("PAIN", 1.0, None, 100),
-                item("VIN ROUGE 0,75 CL", 1.0, None, 450),
-            ]
-        );
-        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
-        assert_eq!(r.total_mismatch, None);
+    fn a_name_ending_with_its_size_takes_the_price_below() {
+        for (label, price) in [
+            ("VIN ROUGE 0,75 CL", "4,50"),
+            ("VIN ROUGE 0,75L", "4,50"),
+            ("VIN ROUGE 0,75l", "4,50"),
+            ("HUILE OLIVE 1,00 LT", "6,90"),
+            ("COMTE AFFINE 0,25 GR", "3,90"),
+        ] {
+            let text = format!("ENSEIGNE\nPAIN 1,00\n{label}\n{price}\n");
+            let r = parse_receipt(&text);
+            let cents = money(price).unwrap().0;
+            assert_eq!(
+                r.items,
+                vec![
+                    item("PAIN", 1.0, None, 100),
+                    item(label, 1.0, None, cents),
+                ],
+                "{text}"
+            );
+            assert!(r.unreadable.is_empty(), "{text}: {:?}", r.unreadable);
+        }
     }
 
     #[test]
