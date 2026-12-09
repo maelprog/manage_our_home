@@ -367,11 +367,7 @@ async fn read_picture(
             (enlarge(&bytes, kind, factor, until), bytes)
         })
         .await?;
-        match enlarged {
-            Ok(enlarged) => (Bytes::from(enlarged), permit),
-            Err(ExtractError::ImageTooLarge) => (bytes, permit),
-            Err(e) => return Err(e),
-        }
+        (enlarged_or_as_it_is(enlarged, bytes)?, permit)
     } else if u64::from(width) * u64::from(height) <= MAX_PIXELS {
         (bytes, permit)
     } else {
@@ -386,6 +382,22 @@ async fn read_picture(
         (Bytes::from(reduced?), permit)
     };
     tesseract(picture, deadline).await
+}
+
+/// What goes to Tesseract once `picture`'s enlargement is tried: the
+/// enlargement, or the picture as it is when the readers made here refuse
+/// it (`ImageTooLarge`), as before #1083. Any other failure is the
+/// reading's: a damaged picture (`Unreadable`) is not read, and none is
+/// read past the deadline (`TimedOut`; #1102).
+fn enlarged_or_as_it_is(
+    enlarged: Result<Vec<u8>, ExtractError>,
+    picture: Bytes,
+) -> Result<Bytes, ExtractError> {
+    match enlarged {
+        Ok(enlarged) => Ok(Bytes::from(enlarged)),
+        Err(ExtractError::ImageTooLarge) => Ok(picture),
+        Err(e) => Err(e),
+    }
 }
 
 /// A reading permit of `OCRS`, held.
@@ -1471,6 +1483,60 @@ mod tests {
             enlarged(&grey, 64, 48, 2, past),
             Err(ExtractError::TimedOut)
         );
+    }
+
+    #[test]
+    fn an_enlargement_made_goes_to_tesseract() {
+        let picture = Bytes::from_static(b"as it was");
+        assert_eq!(
+            enlarged_or_as_it_is(Ok(b"enlarged".to_vec()), picture),
+            Ok(Bytes::from_static(b"enlarged"))
+        );
+    }
+
+    /// A picture the readers made here refuse (`ImageTooLarge`) goes to
+    /// Tesseract as it is, as it did before #1083.
+    #[test]
+    fn a_picture_past_the_enlargement_bounds_goes_as_it_is() {
+        let picture = Bytes::from_static(b"as it was");
+        assert_eq!(
+            enlarged_or_as_it_is(Err(ExtractError::ImageTooLarge), picture.clone()),
+            Ok(picture)
+        );
+    }
+
+    /// A damaged picture is refused, not handed to Tesseract (#1102).
+    #[test]
+    fn an_unreadable_enlargement_is_the_reading_s_failure() {
+        let damaged = b"RIFF\x10\0\0\0WEBPVP8 damaged";
+        let outcome = enlarge(damaged, Kind::Webp, 2, far());
+        assert_eq!(outcome, Err(ExtractError::Unreadable));
+        assert_eq!(
+            enlarged_or_as_it_is(outcome, Bytes::from_static(damaged)),
+            Err(ExtractError::Unreadable)
+        );
+    }
+
+    /// An enlargement past the deadline ends the reading: Tesseract is
+    /// not started on the picture as it is past `TIME_BUDGET` (#1102).
+    #[test]
+    fn an_enlargement_timed_out_is_the_reading_s_failure() {
+        let past = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap();
+        for (kind, format) in [
+            (Kind::Jpeg, image::ImageFormat::Jpeg),
+            (Kind::Png, image::ImageFormat::Png),
+        ] {
+            let picture = blank(64, 48, format);
+            let outcome = enlarge(&picture, kind, 2, past);
+            assert_eq!(outcome, Err(ExtractError::TimedOut), "{kind:?}");
+            assert_eq!(
+                enlarged_or_as_it_is(outcome, Bytes::from(picture)),
+                Err(ExtractError::TimedOut),
+                "{kind:?}"
+            );
+        }
     }
 
     /// A blank grey picture of `width` × `height`, as a JPEG or a PNG.
