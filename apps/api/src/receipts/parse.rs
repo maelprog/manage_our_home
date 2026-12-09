@@ -425,10 +425,10 @@ impl<'a> State<'a> {
                 // (#1088) — or an article that lost its price, which only
                 // the ticket's total rules out (#1103).
                 if let Some(department) = self.pending_label.filter(|l| is_department(l)) {
+                    // Before the first article too: only the total tells a
+                    // heading from an article that lost its price.
                     self.pending_label = None;
-                    if self.in_articles() {
-                        self.departments.push(department);
-                    }
+                    self.departments.push(department);
                 }
                 self.flush_label();
                 self.flush_detail();
@@ -2606,6 +2606,17 @@ Sequence Number: 0001
             );
             assert_eq!(r.unreadable, vec!["FROMAGE RAPE"], "{text}");
         }
+    }
+
+    #[test]
+    fn a_name_in_capitals_before_the_first_article_is_reported_unless_the_total_vouches() {
+        let text = "MAGASIN\nFROMAGE RAPE\nCAFE MOULU\n3,45\nTOTAL 3,45\n";
+        let r = parse_receipt(text);
+        assert_eq!(r.items, vec![item("CAFE MOULU", 1.0, None, 345)]);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        let r = parse_receipt(&text.replace("TOTAL 3,45\n", ""));
+        assert_eq!(r.items, vec![item("CAFE MOULU", 1.0, None, 345)]);
+        assert_eq!(r.unreadable, vec!["FROMAGE RAPE"]);
     }
 
     #[test]
