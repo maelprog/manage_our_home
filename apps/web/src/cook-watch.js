@@ -415,6 +415,17 @@ var MHomeCookWatch = (function () {
     });
   }
 
+  // L'application d'avant le plugin (#1087) : `Capacitor` est là, CookTimers
+  // non. Elle ne sonne que par le bip, page ouverte, sur le volume média :
+  // la page le dit près des minuteurs. Un navigateur n'a pas de `Capacitor`.
+  function appOutdated(win) {
+    try {
+      return !!(win && win.Capacitor) && !alarmPlugin(win);
+    } catch (e) {
+      return false;
+    }
+  }
+
   // Le plugin sonne-t-il les minuteurs de cette page ? Sinon, le bip.
   function ringsNatively(win) {
     if (!alarmPlugin(win)) return false;
@@ -449,6 +460,7 @@ var MHomeCookWatch = (function () {
     keepRecord: keepRecord,
     appExactState: appExactState,
     alarmPlugin: alarmPlugin,
+    appOutdated: appOutdated,
     nativeId: nativeId,
     alarms: alarms,
     alarmPlan: alarmPlan,
@@ -487,6 +499,20 @@ var MHomeCookWatch = (function () {
   // L'arbitrage du 2026-11-27 : 20 s entre la fin et la redirection.
   var REDIRECT_AFTER = 20000;
   var CLOCK_ICON = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>';
+  // L'avis de l'application d'avant le plugin (#1087, `W.appOutdated`),
+  // sous les minuteurs de la page Cuisiner et dans la fenêtre de fin.
+  var OUTDATED =
+    '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' +
+    "<div><p>Cette version de l’app ne sonne qu’ouverte, sur le volume média.</p>" +
+    '<a href="https://github.com/maelprog/manage_our_home/releases">Mettez l’app à jour.</a></div>';
+
+  function outdatedNotice() {
+    var note = document.createElement("div");
+    note.className = "notice warning app-old";
+    note.setAttribute("role", "note");
+    note.innerHTML = OUTDATED;
+    return note;
+  }
 
   function newId() {
     return String(Date.now()) + Math.random().toString(36).slice(2);
@@ -799,6 +825,7 @@ var MHomeCookWatch = (function () {
       '</span><p class="eyebrow"></p></div><h2 id="fin-h"></h2><p class="fin-what"></p>' +
       '<ul class="list fin-list"></ul><p class="muted" role="timer"></p>' +
       '<div class="fin-btns"><button type="button" data-fin-stop>Arrêter</button><a class="btn secondary">Ouvrir la recette</a></div>';
+    if (W.appOutdated(window)) dialog.insertBefore(outdatedNotice(), dialog.querySelector("[role=timer]"));
     dialog.querySelector("[data-fin-stop]").addEventListener("click", stop);
     // Échap ferme la fenêtre : c'est « Arrêter », pas un bip qui continue
     // derrière.
@@ -841,7 +868,7 @@ var MHomeCookWatch = (function () {
         })
       );
     }
-    dialog.querySelector("a").href = W.redirectTo(list);
+    dialog.querySelector(".fin-btns a").href = W.redirectTo(list);
     var seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
     dialog.querySelector("[role=timer]").textContent = W.countdown(list, seconds);
     return seconds;
@@ -1074,6 +1101,10 @@ var MHomeCookWatch = (function () {
     var cook = document.querySelector("[data-cook]");
     own = cook ? cook.getAttribute("data-cook") : null;
     card = document.querySelector("[data-home-timers]");
+    // Sous les lignes de minuteurs : la section, cachée sans minuteur,
+    // cache l'avis avec elle.
+    var rows = document.querySelector("[data-cook-timers]");
+    if (rows && W.appOutdated(window)) rows.after(outdatedNotice());
     notifyUi();
     document.addEventListener("visibilitychange", notifyUi);
     // Quittée, la page Cuisiner rend ses minuteurs aux autres pages tout de

@@ -1457,6 +1457,16 @@ dialog.fin::backdrop { background: color-mix(in srgb, var(--fg) 55%, transparent
 .fin-what { margin: var(--s1) 0 var(--s3); font-size: var(--t-lg); }
 .fin-list { margin: var(--s3) 0; }
 .fin-btns { display: grid; gap: var(--s2x); margin-top: var(--s4); }
+/* `.app-old` (#1087): the Android app built before the CookTimers plugin
+   only beeps, page open, on the media volume — a .notice.warning says so
+   under the timers of Cuisiner and in dialog.fin, the triangle before two
+   lines. Its link, « Mettez l'app à jour. », in the notice's colour and
+   underlined (the colour is not the only cue), 44px tall. */
+.app-old { display: flex; align-items: flex-start; gap: var(--s2x); margin: var(--s3) 0 0; }
+.app-old > .icon { flex: none; margin-top: var(--s1); }
+.app-old p { margin: 0; }
+.app-old a { display: inline-flex; align-items: center; min-height: var(--s12); font-weight: 600; color: inherit; text-decoration: underline; text-underline-offset: 0.2em; }
+.fin .app-old { margin: var(--s3) 0; }
 .avoid { flex-flow: row wrap; align-items: center; gap: var(--s2x) var(--s3); margin: var(--s2x) 0; }
 /* -- The recipe library (#910, `routes::recipes::library`) ------------------
    `.find`, its search: a `.card.inline` whose field takes the row, and whose
