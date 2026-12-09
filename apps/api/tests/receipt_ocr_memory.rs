@@ -291,35 +291,36 @@ async fn a_reduction_holds_at_most_the_avatar_decode_peak() {
     // Enlarged (#1083): the largest pictures `upscale_factor` enlarges,
     // twice (short side 239) and four times (short side 119), to
     // `UPSCALED_MAX_PIXELS` at most.
-    assert_eq!(upscale_factor(239, 12_500), 2);
-    assert_eq!(upscale_factor(119, 6_300), 4);
-    const _: () = assert!(478 * 25_000 <= UPSCALED_MAX_PIXELS);
-    const _: () = assert!(476 * 25_200 <= UPSCALED_MAX_PIXELS);
+    assert_eq!(upscale_factor(239, 10_400), 2);
+    assert_eq!(upscale_factor(119, 5_250), 4);
+    const _: () = assert!(478 * 20_800 <= UPSCALED_MAX_PIXELS);
+    const _: () = assert!(476 * 21_000 <= UPSCALED_MAX_PIXELS);
     cases.push((
-        "colour progressive JPEG 239x12500 4:4:4, enlarged twice",
-        jpeg_of(239, 12_500, Ycbcr, F_1_1, true),
+        "colour progressive JPEG 239x10400 4:4:4, enlarged twice",
+        jpeg_of(239, 10_400, Ycbcr, F_1_1, true),
         "image/jpeg",
     ));
-    // The coefficients of a progressive CMYK JPEG, at the avatar's bound
-    // on them (`avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`) or just under.
+    // The most coefficients of a progressive JPEG enlarged: four
+    // components, under the avatar's bound on them
+    // (`avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`).
     cases.push((
-        "CMYK progressive JPEG 239x12000 4:4:4, enlarged twice",
-        jpeg_of(239, 12_000, Cmyk, F_1_1, true),
-        "image/jpeg",
-    ));
-    cases.push((
-        "CMYK JPEG 119x6300 4:4:4, enlarged four times",
-        jpeg_of(119, 6_300, Cmyk, F_1_1, false),
+        "CMYK progressive JPEG 239x10400 4:4:4, enlarged twice",
+        jpeg_of(239, 10_400, Cmyk, F_1_1, true),
         "image/jpeg",
     ));
     cases.push((
-        "RGBA 16-bit PNG 239x12500, enlarged twice",
-        lines_png(239, 12_500, png::ColorType::Rgba, png::BitDepth::Sixteen),
+        "CMYK JPEG 119x5250 4:4:4, enlarged four times",
+        jpeg_of(119, 5_250, Cmyk, F_1_1, false),
+        "image/jpeg",
+    ));
+    cases.push((
+        "RGBA 16-bit PNG 239x10400, enlarged twice",
+        lines_png(239, 10_400, png::ColorType::Rgba, png::BitDepth::Sixteen),
         "image/png",
     ));
     cases.push((
-        "RGBA WebP 239x12500, enlarged twice",
-        lines_webp(239, 12_500),
+        "RGBA WebP 239x10400, enlarged twice",
+        lines_webp(239, 10_400),
         "image/webp",
     ));
     for (label, upload, mime) in cases {
