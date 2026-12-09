@@ -20,7 +20,7 @@ pub struct ParsedReceipt {
     /// The first line of the header that reads as a name.
     pub store: Option<String>,
     /// The first valid date anywhere on the ticket (`28/11/2026`,
-    /// `21/11/26`, `05-10-2026`, `05.10.2026`).
+    /// `21/11/26`, `05-10-2026`, `05.10.2026`, `2026-10-05`).
     pub purchased_on: Option<NaiveDate>,
     /// The amount on the first total line (`TOTAL`, `NET A PAYER`…), in
     /// cents.
@@ -1115,7 +1115,8 @@ fn fold(word: &str) -> String {
 
 /// The first valid date among the words of `line`: day, month and year
 /// separated twice by the same `/`, `-` or `.`, a year of two digits being
-/// in the 2000s.
+/// in the 2000s — or year, month and day when the year opens in four
+/// digits.
 fn find_date(line: &str) -> Option<NaiveDate> {
     line.split_whitespace().find_map(|word| {
         let word = word.trim_matches(|c: char| !c.is_ascii_digit());
@@ -1130,6 +1131,8 @@ fn find_date(line: &str) -> Option<NaiveDate> {
                     .then(|| s.parse::<u32>().ok())
                     .flatten()
             };
+            // Year first when it opens in four digits (`2026-05-30`).
+            let (d, y) = if d.len() == 4 { (y, d) } else { (d, y) };
             let (d, m) = (digits(d, &[1, 2])?, digits(m, &[1, 2])?);
             let y = digits(y, &[2, 4])?;
             let y = if y < 100 { 2000 + y } else { y };
@@ -1395,6 +1398,18 @@ RENDU                       4,33
     fn an_impossible_date_is_not_read() {
         let r = parse_receipt("ENSEIGNE\n31/02/2026\n12/03/2026\n");
         assert_eq!(r.purchased_on, date(2026, 3, 12));
+    }
+
+    #[test]
+    fn a_date_written_year_first() {
+        // `2026-05-30 18:34`: the year in four digits opens the date.
+        assert_eq!(find_date("2026-05-30 18:34 Caisse 001"), date(2026, 5, 30));
+        assert_eq!(find_date("2026/05/30"), date(2026, 5, 30));
+        assert_eq!(find_date("2026-02-31"), None);
+        // Two digits first stay the day.
+        assert_eq!(find_date("26-05-30"), date(2030, 5, 26));
+        // A till sequence of dashes is no date.
+        assert_eq!(find_date("7-40-40-20260530183438-113-2361"), None);
     }
 
     #[test]
@@ -2168,6 +2183,7 @@ Sequence Number: 0001
     fn a_sports_store_ticket() {
         let r = parse_receipt(SPORT);
         assert_eq!(r.store.as_deref(), Some("SPORTS DU MOULIN"));
+        assert_eq!(r.purchased_on, date(2026, 5, 30));
         assert_eq!(r.total_cents, Some(5297));
         assert_eq!(
             r.items,
