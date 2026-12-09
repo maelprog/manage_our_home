@@ -285,6 +285,47 @@ test("« Ouvrir la recette »: « Chargement en cours » reaches the accessibili
   });
 });
 
+test("the Cuisine tab back to the recipe in progress waits as a link does", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await registerAndLogin(page);
+  // A recipe being cooked, no timer: the Cuisine tab leads back to it, by
+  // script (`cook-watch.js`), which says so with a `leaving` event.
+  await page.evaluate((recipe) => {
+    localStorage.setItem(
+      `mhome.cuisine.${recipe}`,
+      JSON.stringify({
+        at: Date.now() - 60_000,
+        step: 2,
+        title: "Gratin dauphinois",
+        url: `/recipes/${recipe}/cook`,
+        timers: [],
+      }),
+    );
+  }, GRATIN);
+  await watch(page, 'nav.tabs a[href="/stocks"]', "link-busy-resume");
+  await page.goto("/");
+  const tab = page
+    .getByRole("navigation", { name: "Navigation principale" })
+    .getByRole("link", { name: "Cuisine", exact: true });
+  await expect(tab).not.toHaveAttribute("aria-busy");
+
+  const held = await holdNavigation(page, /\/cook$/);
+  const click = tab.click();
+  await expect.poll(() => held.requests()).toBe(1);
+  await page.waitForTimeout(1000);
+  await held.release();
+  await click;
+  await expect(page).toHaveURL(new RegExp(`/recipes/${GRATIN}/cook$`));
+  expect(await seen(page, "link-busy-resume")).toEqual({
+    busy: "true",
+    said: "Chargement en cours",
+    label: "Cuisine",
+    pointer: "none",
+    wheel: '""',
+  });
+  expect(held.requests()).toBe(1);
+});
+
 test("downloads, other windows, anchors, modified clicks and the page itself never wait", async ({ page }) => {
   await page.setViewportSize(PHONE);
   await registerAndLogin(page);
