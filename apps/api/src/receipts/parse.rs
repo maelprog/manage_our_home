@@ -788,13 +788,18 @@ fn trailing_price(tokens: &[&str]) -> Option<(i64, usize)> {
         Some((price_token(tokens[at])?, at))
     };
     let n = tokens.len();
-    let mut end = n;
-    for _ in 0..2 {
-        if end == 0 || !is_vat_code(tokens[end - 1]) {
-            break;
+    if n > 0 && is_vat_code(tokens[n - 1]) {
+        if let Some(found) = before(n - 1) {
+            return Some(found);
         }
-        end -= 1;
-        if let Some(found) = before(end) {
+    }
+    // Two codes spaced only when together they make one (`A T`): `X 6`
+    // or `L A` after an amount end a name.
+    let pair = n
+        .checked_sub(2)
+        .map(|at| format!("{}{}", tokens[at], tokens[at + 1]));
+    if pair.is_some_and(|pair| VAT_CODES.contains(&pair.as_str())) {
+        if let Some(found) = before(n - 2) {
             return Some(found);
         }
     }
@@ -1649,16 +1654,28 @@ Total Promotion                   0,35
             ("VIN ROUGE 0,75l", "4,50"),
             ("HUILE OLIVE 1,00 LT", "6,90"),
             ("COMTE AFFINE 0,25 GR", "3,90"),
+            // Two one-character words are a code only together (`A T`).
+            ("BIERE 0,50 X 6", "4,50"),
+            ("BIERE 0,50 x 6", "4,50"),
+            ("EAU 1,00 L 6", "4,50"),
+            ("EAU 1,00 L X", "4,50"),
+            ("EAU 1,00 L A", "4,50"),
         ] {
-            let text = format!("ENSEIGNE\nPAIN 1,00\n{label}\n{price}\n");
-            let r = parse_receipt(&text);
             let cents = money(price).unwrap().0;
+            let total = 100 + cents;
+            let text = format!(
+                "ENSEIGNE\nPAIN 1,00\n{label}\n{price}\nTOTAL {},{:02}\n",
+                total / 100,
+                total % 100
+            );
+            let r = parse_receipt(&text);
             assert_eq!(
                 r.items,
                 vec![item("PAIN", 1.0, None, 100), item(label, 1.0, None, cents)],
                 "{text}"
             );
             assert!(r.unreadable.is_empty(), "{text}: {:?}", r.unreadable);
+            assert_eq!(r.total_mismatch, None, "{text}");
         }
     }
 
