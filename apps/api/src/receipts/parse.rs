@@ -11,7 +11,7 @@
 //! `unreadable`, never completed by guess: the OCR misreads a `0` as an `O`
 //! often enough that a price is better missing than invented.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use manage_our_home_shared::validation::stocks::parse_pack_size;
 
 /// What `parse_receipt` read off a ticket.
@@ -20,7 +20,8 @@ pub struct ParsedReceipt {
     /// The first line of the header that reads as a name.
     pub store: Option<String>,
     /// The first valid date anywhere on the ticket (`28/11/2026`,
-    /// `21/11/26`, `05-10-2026`, `05.10.2026`, `2026-10-05`).
+    /// `21/11/26`, `05-10-2026`, `05.10.2026`, `2026-10-05`), its year from
+    /// 2000 to next year.
     pub purchased_on: Option<NaiveDate>,
     /// The amount on the first total line (`TOTAL`, `NET A PAYER`…), in
     /// cents.
@@ -34,6 +35,10 @@ pub struct ParsedReceipt {
     /// two differ — `None` when they agree or when no total was read. A
     /// positive gap is money paid for something `items` misses.
     pub total_mismatch: Option<i64>,
+    /// The discounts that come off the whole ticket, not off an article
+    /// (`REMISE CARTE`), in cents, negative or 0: counted with the
+    /// articles against the total.
+    pub ticket_discount_cents: i64,
 }
 
 /// One article of the ticket.
@@ -70,7 +75,14 @@ const SHOWN: usize = 200;
 /// - a discount (`REMISE`, `Prix en baisse`…, or a negative amount) comes
 ///   off the article it names (`Rem <name>`), else off the article above
 ///   it — reported instead when a line was reported in between or when it
-///   exceeds the article's price;
+///   exceeds the article's price; a card discount (`REMISE CARTE`) comes
+///   off the ticket, no article;
+/// - the amount before an article's price is a unit price followed by a
+///   count when the ticket's column header says so (`P.U.`, `Qté`), a
+///   capacity, part of the name, when its header names one; without a
+///   header, see `column` (#1103);
+/// - an `L` spaced after an amount ending a line (`VIN 0,75 L`) is a litre
+///   if the ticket's total then agrees with the articles, else a VAT code;
 /// - an amount the OCR misread is read back only from the ticket itself:
 ///   a unit price and a total that disagree only on digits the OCR makes
 ///   of a 0 (`6,89 1 9,89` reads 0,89), a total unreadable after a unit
@@ -78,7 +90,13 @@ const SHOWN: usize = 200;
 ///   digits made 0 fit it; what was read back stands only if the articles
 ///   then give the ticket's total, else its lines are reported;
 /// - the sub-total, the VAT, the payment, the loyalty points, the phone and
-///   the courtesy lines are left out; the total ends the articles.
+///   the courtesy lines are left out; the total ends the articles
+///   (`TOTAL APRES PROMOTIONS` included);
+/// - the store is the first name of the header that is no greeting
+///   (`BIENVENUE`, `BONJOUR`…), else none;
+/// - a name in capitals without a digit left without its price is read as
+///   a department title, and reported unless the ticket's total agrees
+///   with the articles.
 ///
 /// Never fails: an empty or meaningless text gives an empty receipt.
 pub fn parse_receipt(text: &str) -> ParsedReceipt {
@@ -87,21 +105,149 @@ pub fn parse_receipt(text: &str) -> ParsedReceipt {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    let mut state = State::default();
+    let reading = Reading {
+        columns: lines
+            .iter()
+            .find_map(|line| column_header(line))
+            .unwrap_or_default(),
+        litre: false,
+        latest_year: chrono::Utc::now().year() + 1,
+    };
+    let receipt = read_lines(&lines, reading);
+    let ambiguous = lines
+        .iter()
+        .any(|line| ends_with_litre(&line.split_whitespace().collect::<Vec<_>>()));
+    if ambiguous {
+        let litre = read_lines(
+            &lines,
+            Reading {
+                litre: true,
+                ..reading
+            },
+        );
+        if litre.total_cents.is_some() && litre.total_mismatch.is_none() {
+            return litre;
+        }
+    }
+    receipt
+}
+
+fn read_lines(lines: &[&str], reading: Reading) -> ParsedReceipt {
+    let mut state = State {
+        reading,
+        ..State::default()
+    };
     for (at, line) in lines.iter().enumerate() {
         if state.receipt.purchased_on.is_none() {
-            state.receipt.purchased_on = find_date(line);
+            state.receipt.purchased_on = find_date(line, reading.latest_year);
         }
         if state.after_total {
             continue;
         }
-        state.read(line, classify(line), lines.get(at + 1).copied());
+        state.read(line, classify(line, reading), lines.get(at + 1).copied());
     }
     state.finish()
 }
 
+/// How the ticket is read: what its column header says, and what an `L`
+/// after an amount is.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reading {
+    columns: Columns,
+    /// Whether an `L` spaced after an amount ending a line is a litre
+    /// rather than a VAT code.
+    litre: bool,
+    /// The latest year a date may have.
+    latest_year: i32,
+}
+
+/// What the ticket's column header says the amount before an article's
+/// price is (#1103).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Columns {
+    /// No header: see `column`.
+    #[default]
+    Unknown,
+    /// `P.U.`, `Qté`: a unit price and a count.
+    UnitPriceCount,
+    /// `Cont.`, `Contenance`, `Vol.`: a capacity, part of the name.
+    Capacity,
+}
+
+/// The words of a column header, in capitals without accents; a word that
+/// opens with `P.U` (`P.U.EUR`) counts too.
+const HEADS: &[&str] = &[
+    "ARTICLE",
+    "DESIGNATION",
+    "LIBELLE",
+    "PRIX",
+    "MONTANT",
+    "EUR",
+    "TOTAL",
+    "PU",
+    "QTE",
+    "QTY",
+    "QUANTITE",
+    "CONT",
+    "CONTENANCE",
+    "VOL",
+    "VOLUME",
+];
+
+/// The heads that name a capacity column.
+const CAPACITY_HEADS: &[&str] = &["CONT", "CONTENANCE", "VOL", "VOLUME"];
+
+/// The heads that name a unit price or a count column, beside `P.U…`.
+const COUNT_HEADS: &[&str] = &["PU", "QTE", "QTY", "QUANTITE"];
+
+/// `line` as a column header (`Article P.U.EUR Qté EUR`, `Désignation
+/// Cont. Prix`): no amount, at least two heads, one of them naming a
+/// capacity — or else a unit price or a count.
+fn column_header(line: &str) -> Option<Columns> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.iter().any(|t| money(t).is_some()) {
+        return None;
+    }
+    let words: Vec<String> = tokens.iter().map(|t| fold(t)).collect();
+    let is_pu = |w: &str| w.starts_with("P.U");
+    let heads = words
+        .iter()
+        .filter(|w| HEADS.contains(&w.as_str()) || is_pu(w))
+        .count();
+    if heads < 2 {
+        return None;
+    }
+    if words.iter().any(|w| CAPACITY_HEADS.contains(&w.as_str())) {
+        Some(Columns::Capacity)
+    } else if words
+        .iter()
+        .any(|w| COUNT_HEADS.contains(&w.as_str()) || is_pu(w))
+    {
+        Some(Columns::UnitPriceCount)
+    } else {
+        None
+    }
+}
+
+/// Whether `tokens` end with an amount and an `L` spaced after it (`VIN
+/// 0,75 L`): a litre or a VAT code, which the ticket's total tells.
+fn ends_with_litre(tokens: &[&str]) -> bool {
+    matches!(tokens, [.., amount, l] if (*l == "L" || *l == "l") && price_token(amount).is_some())
+}
+
+/// The words a greeting banner opens with: never the store (#1103).
+/// `MERCI` opens a courtesy line, left out already (see `SKIPPED`).
+const BANNERS: &[&str] = &["BIENVENUE", "BONJOUR", "BONSOIR", "DUPLICATA"];
+
+fn is_banner(line: &str) -> bool {
+    line.split_whitespace()
+        .next()
+        .is_some_and(|word| BANNERS.contains(&fold(word).as_str()))
+}
+
 #[derive(Default)]
 struct State<'a> {
+    reading: Reading,
     receipt: ParsedReceipt,
     /// Whether the last article already took a count or a weight.
     last_detailed: bool,
@@ -115,6 +261,9 @@ struct State<'a> {
     /// What was read back of misread amounts, in ticket order: kept only
     /// if the articles then give the ticket's total.
     recovered: Vec<Recovery<'a>>,
+    /// The names read as department titles: reported unless the ticket's
+    /// total agrees with the articles.
+    departments: Vec<&'a str>,
 }
 
 /// A misread amount read back, and its line.
@@ -134,11 +283,7 @@ impl<'a> State<'a> {
     }
 
     fn report(&mut self, line: &str) {
-        let shown = match line.char_indices().nth(SHOWN) {
-            Some((at, _)) => format!("{}…", &line[..at]),
-            None => line.to_string(),
-        };
-        self.receipt.unreadable.push(shown);
+        self.receipt.unreadable.push(shown(line));
     }
 
     fn flush_label(&mut self) {
@@ -239,6 +384,12 @@ impl<'a> State<'a> {
                 self.after_total = true;
             }
             Kind::Discount(Some(amount), name) => self.discount(line, amount, name.as_deref()),
+            Kind::TicketDiscount(amount) => {
+                self.flush_label();
+                self.flush_detail();
+                self.receipt.ticket_discount_cents =
+                    self.receipt.ticket_discount_cents.saturating_add(amount);
+            }
             Kind::Detail(detail) => self.read_detail(line, detail, next),
             Kind::Article(item, detailed) => {
                 self.flush_label();
@@ -264,14 +415,20 @@ impl<'a> State<'a> {
             },
             Kind::Label => {
                 if self.receipt.store.is_none() && !self.in_articles() {
-                    self.receipt.store = Some(collapse(line));
+                    if !is_banner(line) {
+                        self.receipt.store = Some(collapse(line));
+                    }
                     return;
                 }
                 // A name in capitals without a digit followed by another
                 // name alone is the department heading the articles
-                // (#1088), not an article that lost its price.
-                if self.pending_label.is_some_and(is_department) {
+                // (#1088) — or an article that lost its price, which only
+                // the ticket's total rules out (#1103).
+                if let Some(department) = self.pending_label.filter(|l| is_department(l)) {
                     self.pending_label = None;
+                    if self.in_articles() {
+                        self.departments.push(department);
+                    }
                 }
                 self.flush_label();
                 self.flush_detail();
@@ -294,7 +451,7 @@ impl<'a> State<'a> {
             // A count without its own amount, above an article it prices,
             // is that article's — the name above it then stays unpriced.
             let counts_next = detail.line_price.is_none()
-                && next.is_some_and(|next| match classify(next) {
+                && next.is_some_and(|next| match classify(next, self.reading) {
                     Kind::Article(item, false) => detail.gives(item.price_cents),
                     _ => false,
                 });
@@ -339,7 +496,9 @@ impl<'a> State<'a> {
         // What was read back of misread amounts stands only if the ticket's
         // total confirms it; else its lines are reported, in ticket order
         // among themselves, after the lines reported while reading.
-        let confirmed = self.receipt.total_cents == Some(sum(&self.receipt.items));
+        let ticket_discount = self.receipt.ticket_discount_cents;
+        let confirmed = self.receipt.total_cents
+            == Some(sum(&self.receipt.items).saturating_add(ticket_discount));
         if !confirmed && !self.recovered.is_empty() {
             let dropped: Vec<usize> = self
                 .recovered
@@ -368,11 +527,18 @@ impl<'a> State<'a> {
             });
         }
         let mut receipt = self.receipt;
-        let sum = sum(&receipt.items);
+        let sum = sum(&receipt.items).saturating_add(ticket_discount);
         receipt.total_mismatch = receipt
             .total_cents
             .map(|total| total.saturating_sub(sum))
             .filter(|gap| *gap != 0);
+        // A department title stands only if the total says nothing is
+        // missing; else it may be an article that lost its price.
+        if receipt.total_cents.is_none() || receipt.total_mismatch.is_some() {
+            receipt
+                .unreadable
+                .extend(self.departments.into_iter().map(shown));
+        }
         receipt
     }
 }
@@ -412,6 +578,9 @@ enum Kind {
     /// A discount, its amount negative, and the article it names
     /// (`Rem <name> -0,36`).
     Discount(Option<i64>, Option<String>),
+    /// A discount off the whole ticket (`REMISE CARTE`), its amount
+    /// negative.
+    TicketDiscount(i64),
     Detail(Detail),
     /// An article, and whether it carries its count or weight.
     Article(ReceiptItem, bool),
@@ -526,8 +695,10 @@ const SKIPPED: &[&[&str]] = &[
     &["BONNE", "JOURNEE"],
 ];
 
-fn classify(line: &str) -> Kind {
-    if find_date(line).is_some() {
+fn classify(line: &str, reading: Reading) -> Kind {
+    // Any date is left out, only one in range being the purchase's; so is
+    // the column header.
+    if find_date(line, i32::MAX).is_some() || column_header(line).is_some() {
         return Kind::Skip;
     }
     let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -544,11 +715,13 @@ fn classify(line: &str) -> Kind {
     };
     let opens = |phrases: &[&[&str]]| opening(phrases).is_some();
     if opens(TOTALS) {
+        // `TOTAL APRES PROMOTIONS` is the total, the promotions taken off.
+        let after = tokens.iter().take(4).any(|t| fold(t) == "APRES");
         let other = tokens
             .iter()
             .take(4)
             .any(|t| NOT_THE_TOTAL.contains(&fold(t).as_str()));
-        if other {
+        if other && !after {
             return Kind::Skip;
         }
         return Kind::Total(trailing_price(&tokens).map(|(price, _)| price));
@@ -556,8 +729,13 @@ fn classify(line: &str) -> Kind {
     let abbreviated = tokens
         .first()
         .is_some_and(|t| t.eq_ignore_ascii_case("red."));
+    // A card discount names no article, `CARTE D'OR` included: it comes
+    // off the ticket (#1103).
+    let card = matches!(words.as_slice(), [first, second, ..]
+        if (first == "REMISE" || first == "REMISES") && second == "CARTE");
     if let Some(phrase) = opening(DISCOUNTS).or(abbreviated.then_some(1)) {
         return match trailing_price(&tokens) {
+            Some((price, _)) if card => Kind::TicketDiscount(-price.abs()),
             Some((price, at)) => {
                 let name = tokens.get(phrase..at).unwrap_or_default();
                 let name = (letters(name) >= 2).then(|| name.join(" "));
@@ -602,20 +780,30 @@ fn classify(line: &str) -> Kind {
             );
         }
     }
+    // Read as a litre, the line is a name whose price is below it.
+    if reading.litre && ends_with_litre(&tokens) {
+        return if letters(&tokens) >= 2 {
+            Kind::Label
+        } else {
+            Kind::Other
+        };
+    }
     match trailing_price(&tokens) {
         Some((price, _)) if price < 0 => Kind::Discount(Some(price), None),
         Some((price, 0)) => Kind::PriceOnly(price),
         Some((price, end)) if is_reference(&tokens[..end]) => Kind::PriceOnly(price),
         Some((price, end)) => {
-            let (quantity, label, recovered) = match column(&tokens[..end], tokens[end], price) {
-                Column::None => {
-                    let (quantity, label) = counted(&tokens[..end]);
-                    (quantity, label, None)
-                }
-                Column::Count(quantity, name) => (quantity, &tokens[..name], None),
-                Column::Recovered(read, name) => (1.0, &tokens[..name], Some(read)),
-                Column::Mismatch => return Kind::Unreadable,
-            };
+            let columns = reading.columns;
+            let (quantity, label, recovered) =
+                match column(&tokens[..end], tokens[end], price, columns) {
+                    Column::None => {
+                        let (quantity, label) = counted(&tokens[..end]);
+                        (quantity, label, None)
+                    }
+                    Column::Count(quantity, name) => (quantity, &tokens[..name], None),
+                    Column::Recovered(read, name) => (1.0, &tokens[..name], Some(read)),
+                    Column::Mismatch => return Kind::Unreadable,
+                };
             if letters(label) < 2 {
                 return Kind::Unreadable;
             }
@@ -632,7 +820,7 @@ fn classify(line: &str) -> Kind {
         }
         // The reference printed under an article that has its price.
         None if is_reference(&tokens) => Kind::Skip,
-        None => match unreadable_total(&tokens) {
+        None => match unreadable_total(&tokens, reading.columns) {
             Some(item) => Kind::Recovered(item),
             None if letters(&tokens) >= 2 => Kind::Label,
             None if line.chars().any(char::is_alphanumeric) => Kind::Other,
@@ -644,7 +832,11 @@ fn classify(line: &str) -> Kind {
 /// A column line whose price the OCR could not read (`<name> 1,18 2 VIB
 /// A T`): the article at its unit price times its count, kept only if the
 /// ticket's total agrees.
-fn unreadable_total(tokens: &[&str]) -> Option<ReceiptItem> {
+fn unreadable_total(tokens: &[&str], columns: Columns) -> Option<ReceiptItem> {
+    // Under a capacity column, no count.
+    if columns == Columns::Capacity {
+        return None;
+    }
     let mut end = tokens.len();
     for _ in 0..2 {
         if end > 0 && is_vat_code(tokens[end - 1]) {
@@ -870,9 +1062,18 @@ enum Column {
 
 /// `label`, the words before an article's `price`, read as the columns of
 /// a supermarket ticket (`<name> 1,79 2` for 3,58): a unit price, then a
-/// count of at most three characters without a letter. A unit price equal
-/// to the price makes the count 1, whatever the OCR made of it.
-fn column(label: &[&str], total: &str, price: i64) -> Column {
+/// count. A unit price equal to the price makes the count 1, whatever the
+/// OCR made of it. The ticket's column header decides (#1103): under a
+/// unit price or count column, the count is any one to three characters
+/// without a letter; under a capacity column, there is none. Without a
+/// header, the count is a whole number of one to three digits, anything
+/// else making the amount a capacity, part of the name; a whole number
+/// that does not give the price leaves the line reported, as under a
+/// count column — never silently read.
+fn column(label: &[&str], total: &str, price: i64, columns: Columns) -> Column {
+    if columns == Columns::Capacity {
+        return Column::None;
+    }
     let [.., unit_price, count] = label else {
         return Column::None;
     };
@@ -880,9 +1081,14 @@ fn column(label: &[&str], total: &str, price: i64) -> Column {
     let Some(unit_price) = price_token(unit_price).filter(|p| *p > 0) else {
         return Column::None;
     };
-    let is_count = (1..=3).contains(&count.chars().count())
-        && !count.chars().any(char::is_alphabetic)
-        && money(count).is_none();
+    let is_count = match columns {
+        Columns::UnitPriceCount => {
+            (1..=3).contains(&count.chars().count())
+                && !count.chars().any(char::is_alphabetic)
+                && money(count).is_none()
+        }
+        _ => (1..=3).contains(&count.len()) && count.bytes().all(|b| b.is_ascii_digit()),
+    };
     if !is_count || label.len() < 3 {
         return Column::None;
     }
@@ -1094,6 +1300,14 @@ fn letters(tokens: &[&str]) -> usize {
         .sum()
 }
 
+/// `line` as reported, cut to `SHOWN` characters.
+fn shown(line: &str) -> String {
+    match line.char_indices().nth(SHOWN) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_string(),
+    }
+}
+
 /// `line` with its runs of spaces made one.
 fn collapse(line: &str) -> String {
     line.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1119,8 +1333,8 @@ fn fold(word: &str) -> String {
 /// The first valid date among the words of `line`: day, month and year
 /// separated twice by the same `/`, `-` or `.`, a year of two digits being
 /// in the 2000s — or year, month and day when the year opens in four
-/// digits.
-fn find_date(line: &str) -> Option<NaiveDate> {
+/// digits. The year runs from 2000 to `latest` (#1103).
+fn find_date(line: &str, latest: i32) -> Option<NaiveDate> {
     line.split_whitespace().find_map(|word| {
         let word = word.trim_matches(|c: char| !c.is_ascii_digit());
         ['/', '-', '.'].iter().find_map(|&sep| {
@@ -1137,9 +1351,17 @@ fn find_date(line: &str) -> Option<NaiveDate> {
             // Year first when it opens in four digits (`2026-05-30`).
             let (d, y) = if d.len() == 4 { (y, d) } else { (d, y) };
             let (d, m) = (digits(d, &[1, 2])?, digits(m, &[1, 2])?);
-            let y = digits(y, &[2, 4])?;
-            let y = if y < 100 { 2000 + y } else { y };
-            NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, m, d)
+            // Two digits are in the 2000s; four are the year as printed
+            // (`0026` is no 2026).
+            let y = if y.len() == 2 {
+                2000 + digits(y, &[2])?
+            } else {
+                digits(y, &[4])?
+            };
+            let y = i32::try_from(y)
+                .ok()
+                .filter(|y| (2000..=latest).contains(y))?;
+            NaiveDate::from_ymd_opt(y, m, d)
         })
     })
 }
@@ -1406,13 +1628,16 @@ RENDU                       4,33
     #[test]
     fn a_date_written_year_first() {
         // `2026-05-30 18:34`: the year in four digits opens the date.
-        assert_eq!(find_date("2026-05-30 18:34 Caisse 001"), date(2026, 5, 30));
-        assert_eq!(find_date("2026/05/30"), date(2026, 5, 30));
-        assert_eq!(find_date("2026-02-31"), None);
+        assert_eq!(
+            find_date("2026-05-30 18:34 Caisse 001", 2030),
+            date(2026, 5, 30)
+        );
+        assert_eq!(find_date("2026/05/30", 2030), date(2026, 5, 30));
+        assert_eq!(find_date("2026-02-31", 2030), None);
         // Two digits first stay the day.
-        assert_eq!(find_date("26-05-30"), date(2030, 5, 26));
+        assert_eq!(find_date("26-05-30", 2030), date(2030, 5, 26));
         // A till sequence of dashes is no date.
-        assert_eq!(find_date("7-40-40-20260530183438-113-2361"), None);
+        assert_eq!(find_date("7-40-40-20260530183438-113-2361", 2030), None);
     }
 
     #[test]
@@ -1578,10 +1803,11 @@ Total Promotion                   0,35
 
     #[test]
     fn a_misread_count_under_a_unit_price_equal_to_the_total_is_one() {
-        // 1,29 a piece for 1,29: the count can only be 1, whatever the OCR
-        // made of it.
+        // 1,29 a piece for 1,29 under a count column: the count can only
+        // be 1, whatever the OCR made of it.
         let r = parse_receipt(
-            "ENSEIGNE\nBatavia 1,29 ? 1,29 AT\nPoitrine fumée 2,39 7 2,39 AT\nTOTAL 3,68\n",
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nBatavia 1,29 ? 1,29 AT\nPoitrine fumée 2,39 7 2,39 AT\n\
+             TOTAL 3,68\n",
         );
         assert_eq!(
             r.items,
@@ -1680,7 +1906,9 @@ Total Promotion                   0,35
     #[test]
     fn vat_codes_as_printed_and_as_misread() {
         // Spaced, any one character still makes a code, as it did before
-        // the columns were read (`L` included).
+        // the columns were read — `L` included, unless the ticket's total
+        // makes it a litre after an amount (see
+        // `an_l_after_an_amount_is_a_litre_when_the_total_agrees`).
         for code in ["A", "B", "L", "1", "*", "AT", "BT", "8B"] {
             assert!(is_vat_code(code), "{code}");
         }
@@ -2204,5 +2432,180 @@ Sequence Number: 0001
         );
         assert_eq!(r.total_mismatch, None);
         assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    // The readings #1103 settled, one rule each.
+
+    #[test]
+    fn a_column_header_decides_what_the_amount_before_the_price_is() {
+        // Unit price and count columns: `€` is a misread count, which 1,29
+        // for 1,29 makes 1 and 0,75 for 4,50 leaves unreadable.
+        let r = parse_receipt(
+            "ENSEIGNE\nArticle P.U.EUR Qté EUR\nBatavia 1,29 ? 1,29 AT\nVIN ROUGE 0,75 € 4,50 A\n\
+             TOTAL 5,79\n",
+        );
+        assert_eq!(r.items, vec![item("Batavia", 1.0, None, 129)]);
+        assert_eq!(r.unreadable, vec!["VIN ROUGE 0,75 € 4,50 A"]);
+        assert_eq!(r.total_mismatch, Some(450));
+        // A capacity column: 0,75 is what the bottle holds, even where
+        // 0,75 × 6 would give 4,50.
+        let r = parse_receipt(
+            "ENSEIGNE\nDésignation Cont. Prix\nVIN ROUGE 0,75 6 4,50 A\nTOTAL 4,50\n",
+        );
+        assert_eq!(r.items, vec![item("VIN ROUGE 0,75 6", 1.0, None, 450)]);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn without_a_column_header_only_a_count_that_gives_the_price_is_a_count() {
+        // A whole number of one to three digits that gives the price is
+        // the count; anything else after the amount makes it a capacity.
+        let r = parse_receipt(
+            "ENSEIGNE\nPoireaux 1,49 2 2,98 A\nVIN ROUGE 0,75 € 4,50 A\nBatavia 1,29 ? 1,29 AT\n\
+             TOTAL 8,77\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("Poireaux", 2.0, None, 298),
+                item("VIN ROUGE 0,75 €", 1.0, None, 450),
+                item("Batavia 1,29 ?", 1.0, None, 129),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        assert_eq!(r.total_mismatch, None);
+        // A whole number that does not give the price is reported, never
+        // dropped nor read as a count.
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\nBIERE 0,25 6 4,50 A\nTOTAL 5,50\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.unreadable, vec!["BIERE 0,25 6 4,50 A"]);
+        assert_eq!(r.total_mismatch, Some(450));
+    }
+
+    #[test]
+    fn an_l_after_an_amount_is_a_litre_when_the_total_agrees() {
+        let text = "ENSEIGNE\nPAIN 1,00\nVIN 0,75 L\n4,50\nTOTAL 5,50\n";
+        let r = parse_receipt(text);
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("VIN 0,75 L", 1.0, None, 450)
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        assert_eq!(r.total_mismatch, None);
+        // Else a VAT code, the total agreeing or not, or missing.
+        for text in [
+            text.replace("5,50", "1,75"),
+            text.replace("5,50", "9,99"),
+            text.replace("TOTAL 5,50\n", ""),
+        ] {
+            let r = parse_receipt(&text);
+            assert_eq!(
+                r.items,
+                vec![item("PAIN", 1.0, None, 100), item("VIN", 1.0, None, 75)],
+                "{text}"
+            );
+            assert_eq!(r.unreadable, vec!["4,50"], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_discount_comes_off_the_ticket_not_an_article() {
+        // `CARTE` names no article, even `CARTE D'OR`: the discount is the
+        // ticket's, and the total still agrees with the articles.
+        for text in [
+            "ENSEIGNE\nCARTE D'OR VANILLE 4,50\nREMISE CARTE -0,20\nTOTAL 4,30\n",
+            "ENSEIGNE\nREMISE CARTE FIDELITE -0,20\nCARTE D'OR VANILLE 4,50\nTOTAL 4,30\n",
+            "ENSEIGNE\nPAIN 1,00\nBIERE 0,25 6 4,50 A\nREMISE CARTE -0,20\nTOTAL 5,30\n",
+        ] {
+            let r = parse_receipt(text);
+            assert_eq!(r.ticket_discount_cents, -20, "{text}");
+            assert!(
+                !r.unreadable.iter().any(|l| l.starts_with("REMISE")),
+                "{text}: {:?}",
+                r.unreadable
+            );
+        }
+        let r =
+            parse_receipt("ENSEIGNE\nCARTE D'OR VANILLE 4,50\nREMISE CARTE -0,20\nTOTAL 4,30\n");
+        assert_eq!(r.items, vec![item("CARTE D'OR VANILLE", 1.0, None, 450)]);
+        assert_eq!(r.total_mismatch, None);
+    }
+
+    #[test]
+    fn the_total_after_promotions_is_the_total() {
+        let r = parse_receipt(
+            "ENSEIGNE\nPoireaux 2,98 A\nRem Poireaux -0,30\nTOTAL APRES PROMOTIONS 2,68\n\
+             CB 2,68\n",
+        );
+        assert_eq!(r.total_cents, Some(268));
+        assert_eq!(r.items, vec![item("Poireaux", 1.0, None, 268)]);
+        assert_eq!(r.total_mismatch, None);
+        // A total of the promotions themselves is still not the total.
+        let r = parse_receipt("ENSEIGNE\nPoireaux 2,98 A\nTotal promotions 0,30\nTOTAL 2,98\n");
+        assert_eq!(r.total_cents, Some(298));
+    }
+
+    #[test]
+    fn a_greeting_banner_is_not_the_store() {
+        for (text, store) in [
+            (
+                "BIENVENUE\nHYPER DES TILLEULS\nPAIN 1,00\nTOTAL 1,00\n",
+                Some("HYPER DES TILLEULS"),
+            ),
+            (
+                "Bienvenue chez nous\nMARCHE DISCOUNT\nPAIN 1,00\nTOTAL 1,00\n",
+                Some("MARCHE DISCOUNT"),
+            ),
+            ("BONJOUR\nPAIN 1,00\nTOTAL 1,00\n", None),
+            ("DUPLICATA\nPAIN 1,00\nTOTAL 1,00\n", None),
+        ] {
+            let r = parse_receipt(text);
+            assert_eq!(r.store.as_deref(), store, "{text}");
+            assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_capitals_without_its_price_is_reported_unless_the_total_vouches() {
+        // Read as a department title, it is dropped only when the total
+        // agrees with the articles; missing or disagreeing, it is reported.
+        let text = "ENSEIGNE\nPAIN 1.00\nFROMAGE RAPE\nCAFE MOULU\n3.45\nTOTAL 4.45\n";
+        let r = parse_receipt(text);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        for text in [
+            text.replace("TOTAL 4.45\n", ""),
+            text.replace("4.45", "6.45"),
+        ] {
+            let r = parse_receipt(&text);
+            assert_eq!(
+                r.items,
+                vec![
+                    item("PAIN", 1.0, None, 100),
+                    item("CAFE MOULU", 1.0, None, 345)
+                ],
+                "{text}"
+            );
+            assert_eq!(r.unreadable, vec!["FROMAGE RAPE"], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_date_is_read_from_2000_to_next_year() {
+        assert_eq!(find_date("01/02/2000", 2027), date(2000, 2, 1));
+        assert_eq!(find_date("31/12/2027", 2027), date(2027, 12, 31));
+        assert_eq!(find_date("01/02/1999", 2027), None);
+        assert_eq!(find_date("01/01/2028", 2027), None);
+        assert_eq!(find_date("1234-05-06", 2027), None);
+        assert_eq!(find_date("9999-05-06", 2027), None);
+        // Four digits are the year as printed, never two in the 2000s.
+        assert_eq!(find_date("0026-05-06", 2027), None);
+        // Two digits past next year read no date either.
+        assert_eq!(find_date("26-05-30", 2027), None);
+        // The ticket's first date in range wins.
+        let r = parse_receipt("ENSEIGNE\n0000-01-01\n06/05/1998\n12/03/2026\n");
+        assert_eq!(r.purchased_on, date(2026, 3, 12));
     }
 }
