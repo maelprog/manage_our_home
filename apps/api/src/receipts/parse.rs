@@ -1655,10 +1655,7 @@ Total Promotion                   0,35
             let cents = money(price).unwrap().0;
             assert_eq!(
                 r.items,
-                vec![
-                    item("PAIN", 1.0, None, 100),
-                    item(label, 1.0, None, cents),
-                ],
+                vec![item("PAIN", 1.0, None, 100), item(label, 1.0, None, cents)],
                 "{text}"
             );
             assert!(r.unreadable.is_empty(), "{text}: {:?}", r.unreadable);
