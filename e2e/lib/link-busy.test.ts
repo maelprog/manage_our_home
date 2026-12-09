@@ -32,6 +32,9 @@ test("un lien vers une autre page de cet onglet attend", () => {
   // Une ancre d'une autre page : la page change.
   assert.equal(L.waits(link("https://mhome.example/groups/settings#acces"), PLAIN, HERE), true);
   assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_self" }), PLAIN, HERE), true);
+  // Un nom de cible se lit sans la casse : `_SELF` est cet onglet.
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_SELF" }), PLAIN, HERE), true);
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_Self" }), PLAIN, HERE), true);
   // La même adresse, une autre requête : une autre page.
   assert.equal(L.waits(link("https://mhome.example/stocks?filter=low"), PLAIN, HERE), true);
 });

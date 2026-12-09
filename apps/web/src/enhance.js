@@ -26,7 +26,7 @@ var MHomeLinkBusy = (function () {
 
   function waits(link, click, here) {
     if (click.button !== 0 || click.modified) return false;
-    if (link.download || (link.target && link.target !== "_self")) return false;
+    if (link.download || (link.target && link.target.toLowerCase() !== "_self")) return false;
     var url = /^https?:\/\/[^/?#]*([^?#]*)(\?[^#]*)?/.exec(link.href);
     if (!url) return false;
     if (/(^|\/)download(\/|$)/.test(url[1]) || /[?&]download(=|&|$)/.test(url[2] || "")) return false;
