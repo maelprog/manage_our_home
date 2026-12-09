@@ -100,13 +100,17 @@ pub const UPSCALE_SHORT_SIDE: u32 = 480;
 pub const MAX_UPSCALE: u32 = 4;
 
 /// The largest an enlarged picture may be, in pixels of grey: what
-/// Tesseract reads with 3 s of `TIME_BUDGET` to spare at least, and what
 /// `enlarge` holds within `avatar::DECODE_PEAK_BYTES`
-/// (`tests/receipt_ocr_memory.rs`). A ticket 119 px wide dense with text,
-/// enlarged four times to this bound, was read in 17.7 to 18.2 s at
-/// 12 Mpx, 2 s to spare at most, and in 14.5 to 14.8 s at 10 Mpx
-/// (2026-12-09 and 10, `tests/receipt_ocr.rs`, release build, three runs
-/// each; #1102).
+/// (`tests/receipt_ocr_memory.rs`), and lowered from 12 Mpx for the time
+/// Tesseract takes (#1102). A ticket 119 px wide dense with text, enlarged
+/// four times to this bound, was read with 1.8 to 2.4 s of `TIME_BUDGET`
+/// to spare at 12 Mpx (119 × 6300), 2.7 to 5.5 s at 10 Mpx (119 × 5252):
+/// release builds on development machines, 2026-12-09 and 10, not the
+/// staging node (`tests/receipt_ocr.rs`). This bound does not keep a
+/// reading within `TIME_BUDGET`: Tesseract's time follows the lines of the
+/// ticket rather than the enlarged pixels, and a narrow ticket dense with
+/// text, enlarged three or four times (119 × 9337, 80 × 7812), runs past
+/// it.
 pub const UPSCALED_MAX_PIXELS: u64 = 10_000_000;
 const _: () = assert!(UPSCALED_MAX_PIXELS <= MAX_PIXELS);
 
