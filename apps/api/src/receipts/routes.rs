@@ -164,6 +164,12 @@ pub struct ReceiptAnalysisResponse {
     pub total_mismatch: Option<i64>,
     /// How many lines of articles could not be read whole.
     pub unreadable_lines: usize,
+    /// Those lines, as printed, cut to 200 characters (#1103).
+    pub unreadable: Vec<String>,
+    /// The discounts off the whole ticket (`REMISE CARTE`), in cents,
+    /// negative or 0: no line, they come off the expenses an import to the
+    /// budget writes (#1103).
+    pub ticket_discount_cents: i64,
     pub lines: Vec<ReceiptLineResponse>,
 }
 
@@ -404,6 +410,8 @@ pub async fn upload_receipt(
             total_cents: receipt.total_cents,
             total_mismatch: receipt.total_mismatch,
             unreadable_lines: receipt.unreadable.len(),
+            unreadable: receipt.unreadable,
+            ticket_discount_cents: receipt.ticket_discount_cents,
             lines,
         }),
     ))

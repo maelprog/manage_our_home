@@ -190,7 +190,8 @@
 //
 // - elle se recompte quand une case, un mode, un prix ou la case du budget
 //   change, avec les mots du serveur (`review::summary_text`), la ligne
-//   ajoutée à la main comprise dès qu'elle a un nom ;
+//   ajoutée à la main comprise dès qu'elle a un nom, la remise du ticket
+//   ôtée de la dépense (#1103) ;
 // - tant qu'aucune ligne n'est cochée, « Importer » attend et la notice
 //   « Toutes les lignes sont exclues » (`data-review-none`) se montre ;
 // - à l'envoi, la ligne d'état dit que l'import est en cours.
@@ -204,9 +205,16 @@
   var submit = form.querySelector('button[type="submit"]');
   var box = form.querySelector("[data-review-budget]");
   var none = document.querySelector("[data-review-none]");
+  // La remise du ticket (#1103), négative ou nulle, ôtée de la dépense.
+  var discountField = form.querySelector('input[name="ticket_discount_cents"]');
+  var discount = discountField ? Math.min(Number(discountField.value) || 0, 0) : 0;
 
   function plural(n) {
     return n > 1 ? "s" : "";
+  }
+
+  function euros(c) {
+    return (c / 100).toFixed(2).replace(".", ",") + " €";
   }
 
   // Un prix lisible et au-dessus de zéro, en centimes ; sinon 0, qui ne
@@ -217,15 +225,43 @@
     return isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
   }
 
+  // Les dépenses qu'apps/api écrit une fois la remise ôtée
+  // (`review::expenses_left`) : au prorata de leurs montants, les centimes
+  // restants aux plus grands restes, le premier des restes égaux d'abord ;
+  // une dépense ramenée à 0 n'est pas écrite. En BigInt : le produit d'un
+  // montant par la remise dépasse les entiers exacts d'un Number.
+  function expensesLeft(amounts, off) {
+    var total = 0n;
+    amounts.forEach(function (a) { total += BigInt(a); });
+    if (!off || total === 0n) return amounts.length;
+    var o = BigInt(-off);
+    var shares = amounts.map(function (a, i) {
+      var p = BigInt(a) * o;
+      return { at: i, share: p / total, rest: p % total };
+    });
+    var left = o;
+    shares.forEach(function (s) { left -= s.share; });
+    shares
+      .slice()
+      .sort(function (x, y) {
+        return x.rest === y.rest ? x.at - y.at : (y.rest > x.rest ? 1 : -1);
+      })
+      .slice(0, Number(left))
+      .forEach(function (s) { s.share += 1n; });
+    return shares.filter(function (s) {
+      return BigInt(amounts[s.at]) - s.share > 0n;
+    }).length;
+  }
+
   function count() {
     var n = 0;
     var merged = 0;
-    var expenses = 0;
+    var amounts = [];
     var spent = 0;
     function priced(field) {
       var c = cents(field);
       if (c > 0) {
-        expenses += 1;
+        amounts.push(c);
         spent += c;
       }
     }
@@ -253,14 +289,20 @@
         merged + " ajouté" + plural(merged) + " à une ligne existante, " +
         fresh + " nouvelle" + plural(fresh) + ")";
       if (box && box.checked) {
+        // Au plus ce qui est dépensé, comme apps/api l'ôte des dépenses.
+        var off = Math.max(discount, -spent);
+        var expenses = expensesLeft(amounts, off);
         text +=
           " · " + expenses + " dépense" + plural(expenses) + ", " +
-          (spent / 100).toFixed(2).replace(".", ",") + " €";
+          euros(spent + off);
+        if (off) text += " (remise carte de " + euros(-off) + " déduite)";
       }
     }
     summary.textContent = text;
     submit.disabled = !n;
-    none.hidden = n > 0;
+    // Aucune ligne du tout (seulement des lignes non reconnues) n'est pas
+    // « toutes exclues ».
+    none.hidden = n > 0 || !boxes.length;
   }
 
   form.addEventListener("change", count);

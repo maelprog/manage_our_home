@@ -65,6 +65,13 @@ pub struct ReceiptAnalysis {
     pub total_mismatch: Option<i64>,
     /// Lines of articles the reading could not read whole.
     pub unreadable_lines: usize,
+    /// Those lines, as printed (#1103).
+    #[serde(default)]
+    pub unreadable: Vec<String>,
+    /// The discounts off the whole ticket (`REMISE CARTE`), in cents,
+    /// negative or 0 (#1103).
+    #[serde(default)]
+    pub ticket_discount_cents: i64,
     pub lines: Vec<ReceiptLine>,
 }
 
@@ -108,6 +115,10 @@ pub struct ReceiptImportRequest {
     /// Read only with `to_budget`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_by: Option<Uuid>,
+    /// The ticket's discount, negative, taken off the expenses (#1103).
+    /// Read only with `to_budget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_discount_cents: Option<i64>,
 }
 
 /// One line as the import wrote it. Mirrors `ImportedLineResponse`.

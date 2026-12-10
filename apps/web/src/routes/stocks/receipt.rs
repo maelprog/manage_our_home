@@ -549,7 +549,10 @@ pub async fn post(
     let outcome = relay(&state, cookie.as_deref(), fam.gid, filename, kind, bytes).await;
     drop(upload_permit);
     match outcome {
-        Ok(analysis) if analysis.lines.is_empty() => refused(choices, ReadError::NoArticle).await,
+        // Lines not read whole are reviewed, even with no article (#1103).
+        Ok(analysis) if analysis.lines.is_empty() && analysis.unreadable.is_empty() => {
+            refused(choices, ReadError::NoArticle).await
+        }
         Ok(analysis) => {
             let options = if fam.reaches_budget {
                 Some(budget_options(&state, fam.gid, cookie.as_deref()).await)
@@ -972,6 +975,14 @@ mod tests {
         /// apps/api: the member owns one family; a receipt that reaches
         /// it is counted, and refused.
         async fn web() -> (Router, Arc<AtomicUsize>) {
+            web_reading((StatusCode::INTERNAL_SERVER_ERROR, serde_json::Value::Null)).await
+        }
+
+        /// apps/api: the member owns one family; a receipt that reaches
+        /// it is counted, and answered `answer`.
+        async fn web_reading(
+            answer: (StatusCode, serde_json::Value),
+        ) -> (Router, Arc<AtomicUsize>) {
             let relayed = Arc::new(AtomicUsize::new(0));
             let counted = relayed.clone();
             let api = Router::new()
@@ -1013,7 +1024,7 @@ mod tests {
                     "/groups/{gid}/receipts",
                     post(move || async move {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        StatusCode::INTERNAL_SERVER_ERROR
+                        (answer.0, Json(answer.1))
                     }),
                 );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1153,6 +1164,49 @@ mod tests {
             assert!(!html.contains("indisponible"), "{html}");
             payer_is_the_member(&html);
             assert_eq!(relayed.load(Ordering::SeqCst), 0);
+        }
+
+        /// apps/api's reading of a ticket: no article read whole, and
+        /// `unreadable` the lines it could not read.
+        fn read_without_article(unreadable: &[&str]) -> (StatusCode, serde_json::Value) {
+            (
+                StatusCode::CREATED,
+                serde_json::json!({
+                    "receipt_id": Uuid::from_u128(0x1103),
+                    "unreadable_lines": unreadable.len(),
+                    "unreadable": unreadable,
+                    "lines": [],
+                }),
+            )
+        }
+
+        /// No article read whole, but lines not read: the review opens on
+        /// them (#1103), « no article » is not said.
+        #[tokio::test]
+        async fn a_ticket_with_only_lines_not_read_opens_the_review() {
+            let (router, relayed) =
+                web_reading(read_without_article(&["BAGUETTE TRADITION"])).await;
+            let body = form_with_file_of(1024);
+            let len = body.len();
+            let (status, html) = page(router, request(Body::from(body), Some(len))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(relayed.load(Ordering::SeqCst), 1);
+            assert!(html.contains("<h1>Vérifier le ticket</h1>"), "{html}");
+            assert!(html.contains("<code>BAGUETTE TRADITION</code>"), "{html}");
+            assert!(!html.contains("Aucun article reconnu"), "{html}");
+        }
+
+        /// No article and no line not read: « no article », no review.
+        #[tokio::test]
+        async fn a_ticket_with_nothing_read_is_refused_for_no_article() {
+            let (router, relayed) = web_reading(read_without_article(&[])).await;
+            let body = form_with_file_of(1024);
+            let len = body.len();
+            let (status, html) = page(router, request(Body::from(body), Some(len))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(relayed.load(Ordering::SeqCst), 1);
+            assert!(html.contains("Aucun article reconnu"), "{html}");
+            assert!(!html.contains("Vérifier le ticket"), "{html}");
         }
     }
 }
