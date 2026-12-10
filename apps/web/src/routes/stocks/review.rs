@@ -88,7 +88,8 @@ pub(crate) struct Review {
     pub store: String,
     pub purchased_on: Option<NaiveDate>,
     pub total_cents: Option<i64>,
-    /// The total less the sum of the lines read, when they differ.
+    /// The total less the sum of the lines read and of the discounts off
+    /// the whole ticket, when they differ.
     pub total_mismatch: Option<i64>,
     pub to_budget: bool,
     /// `None`: « Personne ».
@@ -869,10 +870,12 @@ pub(crate) fn page_body(
     let count = review.lines.len();
     let mismatch = match (review.total_cents, review.total_mismatch) {
         (Some(total), Some(gap)) if gap != 0 => format!(
-            r#"<p class="notice warning" role="status">Le total lu sur le ticket ({total}) diffère de la somme des lignes ({sum}) : il manque peut-être un article, ou un prix est mal lu. Vérifiez les lignes ou ajoutez celle qui manque.</p>
+            r#"<p class="notice warning" role="status">Le total lu sur le ticket ({total}) diffère de {gap} des lignes lues, remises sur le ticket comprises : il manque peut-être un article, ou un prix est mal lu. Vérifiez les lignes ou ajoutez celle qui manque.</p>
 "#,
             total = format_euros(total as f64 / 100.0),
-            sum = format_euros((total - gap) as f64 / 100.0),
+            // The gap counts the ticket's discounts (`REMISE CARTE`), which
+            // are no line: `total - gap` is no sum of the lines shown.
+            gap = format_euros(gap.unsigned_abs() as f64 / 100.0),
         ),
         _ => String::new(),
     };
@@ -2078,8 +2081,19 @@ mod tests {
     fn a_total_that_differs_from_the_lines_is_told() {
         let html = body(&read_review(), &[], Some(&options()));
         assert!(html.contains(
-            "Le total lu sur le ticket (15,00 €) diffère de la somme des lignes (14,28 €)"
+            "Le total lu sur le ticket (15,00 €) diffère de 0,72 € des lignes lues, remises sur le ticket comprises"
         ));
+        // The gap counts the ticket's discounts, which are no line: what it
+        // tells is the gap, never a sum of the lines it cannot give
+        // (articles 4,30 €, card discount -0,30 €, total 3,90 €).
+        let mut review = read_review();
+        review.total_cents = Some(390);
+        review.total_mismatch = Some(-10);
+        let html = body(&review, &[], None);
+        assert!(html.contains(
+            "Le total lu sur le ticket (3,90 €) diffère de 0,10 € des lignes lues, remises sur le ticket comprises"
+        ), "{html}");
+        assert!(!html.contains("4,00 €"), "{html}");
         let mut review = read_review();
         review.total_mismatch = None;
         assert!(!body(&review, &[], None).contains("Le total lu"));
