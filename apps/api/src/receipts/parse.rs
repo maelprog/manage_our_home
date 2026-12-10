@@ -288,10 +288,16 @@ impl<'a> State<'a> {
         self.receipt.unreadable.push(shown(line));
     }
 
+    /// A name left without its price: reported among the articles; before
+    /// them, part of the header and dropped — unless it reads as a
+    /// department title, which only the ticket's total tells from an
+    /// article that lost its price (#1103).
     fn flush_label(&mut self) {
         if let Some(label) = self.pending_label.take() {
             if self.in_articles() {
                 self.report(label);
+            } else if is_department(label) {
+                self.departments.push(label);
             }
         }
     }
@@ -2628,6 +2634,28 @@ Sequence Number: 0001
         let r = parse_receipt(&text.replace("TOTAL 3,45\n", ""));
         assert_eq!(r.items, vec![item("CAFE MOULU", 1.0, None, 345)]);
         assert_eq!(r.unreadable, vec!["FROMAGE RAPE"]);
+    }
+
+    #[test]
+    fn a_name_in_capitals_before_an_article_priced_on_its_line_is_reported_unless_the_total_vouches(
+    ) {
+        // The first article carries its price on its own line: the name
+        // above it is no less a heading or an article that lost its price.
+        let text = "MAXI\nFROMAGE RAPE\nCAFE MOULU 3,45\nTOTAL 3,45\n";
+        let r = parse_receipt(text);
+        assert_eq!(r.items, vec![item("CAFE MOULU", 1.0, None, 345)]);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        for text in [
+            text.replace("TOTAL 3,45\n", ""),
+            text.replace("TOTAL 3,45", "TOTAL 5,45"),
+        ] {
+            let r = parse_receipt(&text);
+            assert_eq!(r.items, vec![item("CAFE MOULU", 1.0, None, 345)], "{text}");
+            assert_eq!(r.unreadable, vec!["FROMAGE RAPE"], "{text}");
+        }
+        // A header line in mixed case is not read as one: it stays dropped.
+        let r = parse_receipt("MAXI\nRue de la Paix\nCAFE MOULU 3,45\n");
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
     }
 
     #[test]
