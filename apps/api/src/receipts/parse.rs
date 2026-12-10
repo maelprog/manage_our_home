@@ -31,9 +31,10 @@ pub struct ParsedReceipt {
     /// The lines that belong to the articles but could not be read whole,
     /// as printed (cut to `SHOWN` characters).
     pub unreadable: Vec<String>,
-    /// The total less the sum of the articles' prices, in cents, when the
-    /// two differ — `None` when they agree or when no total was read. A
-    /// positive gap is money paid for something `items` misses.
+    /// The total less the sum of the articles' prices and of
+    /// `ticket_discount_cents`, in cents, when they differ — `None` when
+    /// they agree or when no total was read. A positive gap is money paid
+    /// for something `items` misses.
     pub total_mismatch: Option<i64>,
     /// The discounts that come off the whole ticket, not off an article
     /// (`REMISE CARTE`), in cents, negative or 0: counted with the
@@ -84,8 +85,9 @@ const SHOWN: usize = 200;
 /// - an `L` spaced after an amount ending a line (`VIN 0,75 L`) is a litre
 ///   if the ticket's total then agrees with the articles, else a VAT code;
 /// - an amount the OCR misread is read back only from the ticket itself:
-///   a unit price and a total that disagree only on digits the OCR makes
-///   of a 0 (`6,89 1 9,89` reads 0,89), a total unreadable after a unit
+///   under a `P.U.`/`Qté` column header, a unit price and a total that
+///   disagree only on digits the OCR makes of a 0 (`6,89 1 9,89` reads
+///   0,89), a total unreadable after a unit
 ///   price and a count, a discount larger than its article whose euro
 ///   digits made 0 fit it; what was read back stands only if the articles
 ///   then give the ticket's total, else its lines are reported;

@@ -59,7 +59,8 @@ pub struct ReceiptAnalysis {
     pub purchased_on: Option<NaiveDate>,
     #[serde(default)]
     pub total_cents: Option<i64>,
-    /// The total less the sum of the lines, in cents, when they differ.
+    /// The total less the sum of the lines and of the discounts off the
+    /// whole ticket, in cents, when they differ.
     #[serde(default)]
     pub total_mismatch: Option<i64>,
     /// Lines of articles the reading could not read whole.

@@ -158,8 +158,9 @@ pub struct ReceiptAnalysisResponse {
     pub purchased_on: Option<NaiveDate>,
     /// The total the ticket prints, in cents.
     pub total_cents: Option<i64>,
-    /// The total less the sum of the lines' prices, in cents, when they
-    /// differ; `null` when they agree or no total was read.
+    /// The total less the sum of the lines' prices and of the discounts off
+    /// the whole ticket (`REMISE CARTE`, which are no line), in cents, when
+    /// they differ; `null` when they agree or no total was read.
     pub total_mismatch: Option<i64>,
     /// How many lines of articles could not be read whole.
     pub unreadable_lines: usize,
