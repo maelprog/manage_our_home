@@ -36,9 +36,9 @@
 //! and within the avatar's bound
 //! (`avatar::DECODE_PEAK_BYTES`; `tests/receipt_ocr_memory.rs` counted
 //! 32.0 MiB at most for a reduction on 2026-11-28, on 28 cores as on one,
-//! a CMYK JPEG of 16 384²; 43.9 MiB for an enlargement on 2026-12-05, on
-//! 7 cores, a progressive CMYK JPEG of 239 × 12 000, its coefficients
-//! just under `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`): a JPEG in
+//! a CMYK JPEG of 16 384²; 39.5 MiB for an enlargement on 2026-12-10, on
+//! 7 cores, a progressive CMYK JPEG of 153 × 16 337 enlarged twice to
+//! `UPSCALED_MAX_PIXELS`): a JPEG in
 //! the inverse DCT to `REDUCED_JPEG_MAX_PIXELS` up to 200 Mpx, to 4.2 Mpx
 //! at most past it (`avatar::decode_jpeg_reduced`), a PNG row by row to
 //! `REDUCED_PNG_MAX_PIXELS` (`reduce_png`), so neither ever exists at full
@@ -99,11 +99,19 @@ pub const UPSCALE_SHORT_SIDE: u32 = 480;
 /// ticket that more pixels would make legible.
 pub const MAX_UPSCALE: u32 = 4;
 
-/// The largest an enlarged picture may be, in pixels of grey: about half
-/// of `MAX_PIXELS`, which Tesseract reads within `TIME_BUDGET`, and what
+/// The largest an enlarged picture may be, in pixels of grey: what
 /// `enlarge` holds within `avatar::DECODE_PEAK_BYTES`
-/// (`tests/receipt_ocr_memory.rs`).
-pub const UPSCALED_MAX_PIXELS: u64 = 12_000_000;
+/// (`tests/receipt_ocr_memory.rs`), and lowered from 12 Mpx for the time
+/// Tesseract takes (#1102). A ticket 119 px wide dense with text, enlarged
+/// four times to this bound, was read with 1.8 to 2.4 s of `TIME_BUDGET`
+/// to spare at 12 Mpx (119 × 6300), 2.7 to 5.5 s at 10 Mpx (119 × 5252):
+/// release builds on development machines, 2026-12-09 and 10, not the
+/// staging node (`tests/receipt_ocr.rs`). This bound does not keep a
+/// reading within `TIME_BUDGET`: Tesseract's time follows the lines of the
+/// ticket rather than the enlarged pixels, and a narrow ticket dense with
+/// text, enlarged three or four times (119 × 9337, 80 × 7812), runs past
+/// it.
+pub const UPSCALED_MAX_PIXELS: u64 = 10_000_000;
 const _: () = assert!(UPSCALED_MAX_PIXELS <= MAX_PIXELS);
 
 /// The most pages a PDF may have (arbitrage of 2026-11-28). A longer one is
@@ -367,11 +375,7 @@ async fn read_picture(
             (enlarge(&bytes, kind, factor, until), bytes)
         })
         .await?;
-        match enlarged {
-            Ok(enlarged) => (Bytes::from(enlarged), permit),
-            Err(ExtractError::ImageTooLarge) => (bytes, permit),
-            Err(e) => return Err(e),
-        }
+        (enlarged_or_as_it_is(enlarged, bytes)?, permit)
     } else if u64::from(width) * u64::from(height) <= MAX_PIXELS {
         (bytes, permit)
     } else {
@@ -386,6 +390,22 @@ async fn read_picture(
         (Bytes::from(reduced?), permit)
     };
     tesseract(picture, deadline).await
+}
+
+/// What goes to Tesseract once `picture`'s enlargement is tried: the
+/// enlargement, or the picture as it is when the readers made here refuse
+/// it (`ImageTooLarge`), as before #1083. Any other failure is the
+/// reading's: a damaged picture (`Unreadable`) is not read, and none is
+/// read past the deadline (`TimedOut`; #1102).
+fn enlarged_or_as_it_is(
+    enlarged: Result<Vec<u8>, ExtractError>,
+    picture: Bytes,
+) -> Result<Bytes, ExtractError> {
+    match enlarged {
+        Ok(enlarged) => Ok(Bytes::from(enlarged)),
+        Err(ExtractError::ImageTooLarge) => Ok(picture),
+        Err(e) => Err(e),
+    }
 }
 
 /// A reading permit of `OCRS`, held.
@@ -1471,6 +1491,60 @@ mod tests {
             enlarged(&grey, 64, 48, 2, past),
             Err(ExtractError::TimedOut)
         );
+    }
+
+    #[test]
+    fn an_enlargement_made_goes_to_tesseract() {
+        let picture = Bytes::from_static(b"as it was");
+        assert_eq!(
+            enlarged_or_as_it_is(Ok(b"enlarged".to_vec()), picture),
+            Ok(Bytes::from_static(b"enlarged"))
+        );
+    }
+
+    /// A picture the readers made here refuse (`ImageTooLarge`) goes to
+    /// Tesseract as it is, as it did before #1083.
+    #[test]
+    fn a_picture_past_the_enlargement_bounds_goes_as_it_is() {
+        let picture = Bytes::from_static(b"as it was");
+        assert_eq!(
+            enlarged_or_as_it_is(Err(ExtractError::ImageTooLarge), picture.clone()),
+            Ok(picture)
+        );
+    }
+
+    /// A damaged picture is refused, not handed to Tesseract (#1102).
+    #[test]
+    fn an_unreadable_enlargement_is_the_reading_s_failure() {
+        let damaged = b"RIFF\x10\0\0\0WEBPVP8 damaged";
+        let outcome = enlarge(damaged, Kind::Webp, 2, far());
+        assert_eq!(outcome, Err(ExtractError::Unreadable));
+        assert_eq!(
+            enlarged_or_as_it_is(outcome, Bytes::from_static(damaged)),
+            Err(ExtractError::Unreadable)
+        );
+    }
+
+    /// An enlargement past the deadline ends the reading: Tesseract is
+    /// not started on the picture as it is past `TIME_BUDGET` (#1102).
+    #[test]
+    fn an_enlargement_timed_out_is_the_reading_s_failure() {
+        let past = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap();
+        for (kind, format) in [
+            (Kind::Jpeg, image::ImageFormat::Jpeg),
+            (Kind::Png, image::ImageFormat::Png),
+        ] {
+            let picture = blank(64, 48, format);
+            let outcome = enlarge(&picture, kind, 2, past);
+            assert_eq!(outcome, Err(ExtractError::TimedOut), "{kind:?}");
+            assert_eq!(
+                enlarged_or_as_it_is(outcome, Bytes::from(picture)),
+                Err(ExtractError::TimedOut),
+                "{kind:?}"
+            );
+        }
     }
 
     /// A blank grey picture of `width` × `height`, as a JPEG or a PNG.

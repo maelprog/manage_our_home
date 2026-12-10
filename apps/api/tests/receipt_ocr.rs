@@ -193,6 +193,68 @@ async fn a_low_resolution_ticket_is_enlarged_and_read_better() {
     assert_printed(&after);
 }
 
+/// The time left of `TIME_BUDGET` on the longest enlargements: a ticket
+/// 119 px wide enlarged four times and one 239 px wide enlarged twice, each
+/// as long as `UPSCALED_MAX_PIXELS` lets it be, dense with text from top to
+/// bottom — `receipt.png` brought to their width, its text 5 or 10 px
+/// high, stacked (#1102). A measure, not a check: its time is the
+/// machine's. Run it with `--release -- --ignored --nocapture`.
+#[tokio::test]
+#[serial]
+#[ignore = "a measure: run with --release -- --ignored --nocapture"]
+async fn the_densest_enlargements_leave_this_much_of_their_budget() {
+    use manage_our_home::receipts::ocr::{upscale_factor, TIME_BUDGET, UPSCALED_MAX_PIXELS};
+
+    if !readers_present("the_densest_enlargements_leave_this_much_of_their_budget") {
+        return;
+    }
+    let ticket = image::load_from_memory(&fixture("receipt.png"))
+        .unwrap()
+        .into_luma8();
+    let lines = |text: &str| text.lines().filter(|line| !line.trim().is_empty()).count();
+    for (width, factor) in [(119, 4), (239, 2)] {
+        let height =
+            u32::try_from(UPSCALED_MAX_PIXELS / u64::from(width * factor * factor)).unwrap();
+        assert_eq!(upscale_factor(width, height), factor);
+        let copy = ticket.height() * width / ticket.width();
+        let narrow =
+            image::imageops::resize(&ticket, width, copy, image::imageops::FilterType::Triangle);
+        let dense = GrayImage::from_fn(width, height, |x, y| *narrow.get_pixel(x, y % copy));
+        let mut png = std::io::Cursor::new(Vec::new());
+        dense.write_to(&mut png, image::ImageFormat::Png).unwrap();
+
+        // Tesseract alone on about the same enlargement, for its share.
+        let big = image::imageops::resize(
+            &dense,
+            width * factor,
+            height * factor,
+            image::imageops::FilterType::CatmullRom,
+        );
+        let mut big_png = std::io::Cursor::new(Vec::new());
+        big.write_to(&mut big_png, image::ImageFormat::Png).unwrap();
+        let start = Instant::now();
+        let alone = read_as_it_is(&big_png.into_inner());
+        let alone_took = start.elapsed();
+
+        let start = Instant::now();
+        let outcome = extract_text(Bytes::from(png.into_inner()), "image/png").await;
+        let took = start.elapsed();
+        eprintln!(
+            "{width}x{height} enlarged x{factor}, {} copies of the ticket: {:?} in {:.2} s, \
+             {:.2} s of {} s left, {} lines of text; Tesseract alone {:.2} s, {} lines",
+            height.div_ceil(copy),
+            outcome.as_ref().map(|_| "read").map_err(|e| e.code()),
+            took.as_secs_f64(),
+            TIME_BUDGET.saturating_sub(took).as_secs_f64(),
+            TIME_BUDGET.as_secs(),
+            lines(outcome.as_deref().unwrap_or_default()),
+            alone_took.as_secs_f64(),
+            lines(&alone),
+        );
+        assert!(outcome.is_ok(), "{width}x{height}: {outcome:?}");
+    }
+}
+
 /// A white JPEG `jpeg-encoder` draws row by row, in grey or CMYK.
 struct White {
     width: u16,
@@ -229,7 +291,8 @@ impl ImageBuffer for White {
 /// A narrow picture past the bounds of the readers made here — a side
 /// past `avatar::MAX_JPEG_SIDE`, progressive coefficients past
 /// `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES` — is not enlarged but
-/// read as it is, as it was before #1083: not refused.
+/// read as it is, as it was before #1083: not refused. Since #1102, the
+/// second is past `UPSCALED_MAX_PIXELS` too, and not even tried.
 #[tokio::test]
 #[serial]
 async fn a_narrow_picture_past_the_enlargement_bounds_is_read_as_it_is() {
