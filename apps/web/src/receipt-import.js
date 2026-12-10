@@ -225,15 +225,43 @@
     return isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
   }
 
+  // Les dépenses qu'apps/api écrit une fois la remise ôtée
+  // (`review::expenses_left`) : au prorata de leurs montants, les centimes
+  // restants aux plus grands restes, le premier des restes égaux d'abord ;
+  // une dépense ramenée à 0 n'est pas écrite. En BigInt : le produit d'un
+  // montant par la remise dépasse les entiers exacts d'un Number.
+  function expensesLeft(amounts, off) {
+    var total = 0n;
+    amounts.forEach(function (a) { total += BigInt(a); });
+    if (!off || total === 0n) return amounts.length;
+    var o = BigInt(-off);
+    var shares = amounts.map(function (a, i) {
+      var p = BigInt(a) * o;
+      return { at: i, share: p / total, rest: p % total };
+    });
+    var left = o;
+    shares.forEach(function (s) { left -= s.share; });
+    shares
+      .slice()
+      .sort(function (x, y) {
+        return x.rest === y.rest ? x.at - y.at : (y.rest > x.rest ? 1 : -1);
+      })
+      .slice(0, Number(left))
+      .forEach(function (s) { s.share += 1n; });
+    return shares.filter(function (s) {
+      return BigInt(amounts[s.at]) - s.share > 0n;
+    }).length;
+  }
+
   function count() {
     var n = 0;
     var merged = 0;
-    var expenses = 0;
+    var amounts = [];
     var spent = 0;
     function priced(field) {
       var c = cents(field);
       if (c > 0) {
-        expenses += 1;
+        amounts.push(c);
         spent += c;
       }
     }
@@ -263,7 +291,7 @@
       if (box && box.checked) {
         // Au plus ce qui est dépensé, comme apps/api l'ôte des dépenses.
         var off = Math.max(discount, -spent);
-        if (off && spent + off === 0) expenses = 0;
+        var expenses = expensesLeft(amounts, off);
         text +=
           " · " + expenses + " dépense" + plural(expenses) + ", " +
           euros(spent + off);

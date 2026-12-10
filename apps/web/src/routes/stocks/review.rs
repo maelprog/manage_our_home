@@ -529,7 +529,8 @@ pub(crate) struct Tally {
     pub articles: usize,
     /// Of the articles, those added to a stock line.
     pub merged: usize,
-    /// Lines priced above zero, to the budget only.
+    /// Lines priced above zero, to the budget only, less those the
+    /// ticket's discount takes to 0 (`expenses_left`).
     pub expenses: usize,
     /// What those lines cost, before the ticket's discount.
     pub spent_cents: i64,
@@ -540,6 +541,7 @@ pub(crate) struct Tally {
 
 pub(crate) fn tally(review: &Review) -> Tally {
     let mut t = Tally::default();
+    let mut amounts = Vec::new();
     for line in review.lines.iter().filter(|l| l.included) {
         t.articles += 1;
         if line.mode == Some(ReceptionMode::Merge) {
@@ -548,7 +550,7 @@ pub(crate) fn tally(review: &Review) -> Tally {
         if review.to_budget {
             if let Ok(Some(cents)) = parse_price(&line.price) {
                 if cents > 0 {
-                    t.expenses += 1;
+                    amounts.push(cents);
                     t.spent_cents += cents;
                 }
             }
@@ -556,12 +558,38 @@ pub(crate) fn tally(review: &Review) -> Tally {
     }
     if review.to_budget {
         t.discount_cents = review.ticket_discount_cents.min(0).max(-t.spent_cents);
-        // Every expense taken to 0 is no expense.
-        if t.discount_cents != 0 && t.spent_cents + t.discount_cents == 0 {
-            t.expenses = 0;
-        }
+        t.expenses = expenses_left(&amounts, t.discount_cents);
     }
     t
+}
+
+/// How many of the expenses `amounts` (in cents, above 0) apps/api writes
+/// once the ticket's discount is taken off them, as
+/// `receipts::import::deduct` takes it: in proportion to their amounts,
+/// the cents the division leaves to the largest remainders, the first of
+/// equal ones first; an expense taken to 0 is not written.
+pub(crate) fn expenses_left(amounts: &[i64], discount_cents: i64) -> usize {
+    let amounts: Vec<i128> = amounts.iter().map(|a| i128::from(*a)).collect();
+    let total: i128 = amounts.iter().sum();
+    if total <= 0 || discount_cents >= 0 {
+        return amounts.iter().filter(|a| **a > 0).count();
+    }
+    let off = i128::from(discount_cents).abs().min(total);
+    let mut shares: Vec<(i128, i128)> = amounts
+        .iter()
+        .map(|a| (a * off / total, a * off % total))
+        .collect();
+    let left = off - shares.iter().map(|(s, _)| s).sum::<i128>();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by(|a, b| shares[*b].1.cmp(&shares[*a].1));
+    for &at in order.iter().take(left as usize) {
+        shares[at].0 += 1;
+    }
+    amounts
+        .iter()
+        .zip(shares)
+        .filter(|(a, (share, _))| **a - share > 0)
+        .count()
 }
 
 /// The sentence under the lines, above « Importer ».
@@ -2266,6 +2294,47 @@ mod tests {
             ..with_unread_and_discount()
         };
         assert_eq!(build_import(&r).unwrap().ticket_discount_cents, None);
+    }
+
+    /// The expenses apps/api writes once the discount is taken off them
+    /// (`receipts::import::deduct`): in proportion to their amounts, the
+    /// cents left to the largest remainders, the first of equal ones first;
+    /// one taken to 0 is not written.
+    #[test]
+    fn the_expenses_left_are_those_apps_api_writes() {
+        // 0,01 € + 10,00 €, 9,99 € off: 0 + 998 floored, the last cent
+        // to the larger remainder, the 0,01 €'s; it goes to 0.
+        assert_eq!(expenses_left(&[1, 1000], -999), 1);
+        // Every one keeps some (the shares of apps/api's own test).
+        assert_eq!(expenses_left(&[594, 129, 1140, 320], -240), 4);
+        // Equal remainders: the first ones take the cents.
+        assert_eq!(expenses_left(&[1, 1, 1], -2), 1);
+        assert_eq!(expenses_left(&[5, 5], -9), 1);
+        // Products past 2^53 (receipt-import.js counts in BigInt).
+        assert_eq!(expenses_left(&[99_999_999, 99_999_999, 3], -99_999_999), 3);
+        assert_eq!(expenses_left(&[99_999_999, 1], -99_999_999), 1);
+        // Past what is spent: none left.
+        assert_eq!(expenses_left(&[100, 50], -1_000), 0);
+        // No discount, or nothing to take it off.
+        assert_eq!(expenses_left(&[189, 0], 0), 1);
+        assert_eq!(expenses_left(&[], -50), 0);
+    }
+
+    /// The count says what apps/api writes: a line the discount takes to
+    /// 0 is no expense.
+    #[test]
+    fn the_count_leaves_out_an_expense_the_discount_takes_to_zero() {
+        let mut r = with_unread_and_discount();
+        r.lines[0].price = "0,01".into();
+        r.lines[1].price = "10,00".into();
+        r.ticket_discount_cents = -999;
+        let t = tally(&r);
+        assert_eq!(
+            (t.expenses, t.spent_cents, t.discount_cents),
+            (1, 1001, -999)
+        );
+        assert!(summary_text(&t, true)
+            .ends_with(" · 1 dépense, 0,02 € (remise carte de 9,99 € déduite)"));
     }
 
     /// The discount comes off what is spent, never below 0 (as apps/api
