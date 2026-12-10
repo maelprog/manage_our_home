@@ -960,7 +960,7 @@ pub(crate) fn page_body(
             ),
             format!(", {unread} non reconnue{s}"),
             format!(
-                r#"<section class="unread" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">{unread}</span></h2>
+                r#"<section class="unread-lines" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">{unread}</span></h2>
 <p class="muted">Ces articles figurent sur le ticket, mais sans prix lisible : ils ne seront pas importés. Ajoutez-les ci-dessous si vous les voulez.</p>
 <ul class="list">
 {rows}</ul></section>
@@ -2312,7 +2312,7 @@ mod tests {
         ), "{html}");
         assert!(html.contains("2 lignes lues, 2 non reconnues. Touchez une ligne"));
         assert!(html.contains(
-            r#"<section class="unread" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">2</span></h2>"#
+            r#"<section class="unread-lines" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">2</span></h2>"#
         ));
         assert_eq!(html.matches(r#"<li class="list-row ur">"#).count(), 2);
         assert!(html.contains("<code>BAGUETTE TRADITION</code>"));
@@ -2320,7 +2320,7 @@ mod tests {
         assert!(!html.contains("<RAPE>"));
         // After the lines, before the one to add.
         let at = |needle: &str| html.find(needle).unwrap();
-        assert!(at("</ul>\n<section class=\"unread\"") < at("Ajouter une ligne manquante"));
+        assert!(at("</ul>\n<section class=\"unread-lines\"") < at("Ajouter une ligne manquante"));
         // One line: in the singular.
         let mut review = with_unread_and_discount();
         review.unreadable.truncate(1);

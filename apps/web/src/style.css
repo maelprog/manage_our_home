@@ -1053,9 +1053,9 @@ input.picked { border-color: var(--accent); background: var(--accent-soft); }
 .qty-sp { flex: none; width: calc(4.25rem + 2 * var(--s3) + 1.25em); }
 /* The lines of the ticket not read whole (#1103), listed under the lines:
    as printed, with the warning's icon; never imported. */
-.unread { margin: var(--s6) 0 var(--s4); }
-.unread h2 { display: flex; align-items: center; gap: var(--s2x); margin: 0 0 var(--s2x); font-size: var(--t-lg); }
-.unread > p { margin: 0 0 var(--s2x); }
+.unread-lines { margin: var(--s6) 0 var(--s4); }
+.unread-lines h2 { display: flex; align-items: center; gap: var(--s2x); margin: 0 0 var(--s2x); font-size: var(--t-lg); }
+.unread-lines > p { margin: 0 0 var(--s2x); }
 .ur { align-items: flex-start; gap: var(--s3); }
 .ur-ic { flex: none; margin-top: var(--s1); color: var(--warning); }
 .ur code { overflow-wrap: anywhere; }
