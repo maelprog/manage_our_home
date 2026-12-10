@@ -997,12 +997,15 @@ pub(crate) fn page_body(
         )
     };
     // The ticket's discount, a row of the budget's (`data-budget-only`):
-    // shown with the prices, taken off what is spent.
+    // shown with the prices, taken off what is spent. An empty quantity
+    // and a hidden chevron hold the lines' columns: its amount sits under
+    // theirs.
     let discount_row = if budget.is_some() && discount != 0 {
         format!(
-            r#"<li class="list-row rl-discount" data-budget-only><span class="rl-discount-sp" aria-hidden="true"></span><span class="what"><span><strong>Remise carte</strong> <span class="badge ok">Remise</span></span><span class="muted">Sur l'ensemble du ticket, déduite de la dépense · non rattachée à un article</span></span><span class="amt" data-discount>−{}</span><span class="qty-sp" aria-hidden="true"></span></li>
+            r#"<li class="list-row rl-discount" data-budget-only><span class="rl-discount-sp" aria-hidden="true"></span><span class="what"><span><strong>Remise carte</strong> <span class="badge ok">Remise</span></span><span class="muted">Sur l'ensemble du ticket, déduite de la dépense · non rattachée à un article</span></span><span class="amt" data-discount>−{}</span><span class="qty" aria-hidden="true"></span>{}</li>
 "#,
-            format_euros(discount.unsigned_abs() as f64 / 100.0)
+            format_euros(discount.unsigned_abs() as f64 / 100.0),
+            icon(Icon::Expand)
         )
     } else {
         String::new()
@@ -2415,7 +2418,11 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("<strong>Remise carte</strong>"));
-        assert!(html.contains(r#"<span class="amt" data-discount>−2,40 €</span>"#));
+        // An empty quantity and the chevron, hidden, after it: the lines'
+        // columns.
+        assert!(html.contains(
+            r#"<span class="amt" data-discount>−2,40 €</span><span class="qty" aria-hidden="true"></span><svg"#
+        ));
         // Without the budget, no row, but the field still rides along.
         let html = body(&with_unread_and_discount(), &[], None);
         assert!(!html.contains("rl-discount"));
