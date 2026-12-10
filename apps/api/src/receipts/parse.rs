@@ -85,9 +85,9 @@ const SHOWN: usize = 200;
 /// - an `L` spaced after an amount ending a line (`VIN 0,75 L`) is a litre
 ///   if the ticket's total then agrees with the articles, else a VAT code;
 /// - an amount the OCR misread is read back only from the ticket itself:
-///   under a `P.U.`/`Qté` column header, a unit price and a total that
-///   disagree only on digits the OCR makes of a 0 (`6,89 1 9,89` reads
-///   0,89), a total unreadable after a unit
+///   a unit price and a total that disagree only on digits the OCR makes
+///   of a 0, under a `P.U.`/`Qté` column header only (`6,89 1 9,89` reads
+///   0,89); with or without a header, a total unreadable after a unit
 ///   price and a count, a discount larger than its article whose euro
 ///   digits made 0 fit it; what was read back stands only if the articles
 ///   then give the ticket's total, else its lines are reported;
