@@ -91,6 +91,12 @@ pub(crate) struct Review {
     /// The total less the sum of the lines read and of the discounts off
     /// the whole ticket, when they differ.
     pub total_mismatch: Option<i64>,
+    /// The discounts off the whole ticket (`REMISE CARTE`), in cents,
+    /// negative or 0: no line, taken off the expenses (#1103).
+    pub ticket_discount_cents: i64,
+    /// The lines of the ticket apps/api could not read whole, as printed:
+    /// listed, never imported (#1103).
+    pub unreadable: Vec<String>,
     pub to_budget: bool,
     /// `None`: « Personne ».
     pub paid_by: Option<Uuid>,
@@ -257,6 +263,8 @@ pub(crate) fn from_analysis(analysis: &ReceiptAnalysis, choices: &BudgetChoices)
         purchased_on: analysis.purchased_on,
         total_cents: analysis.total_cents,
         total_mismatch: analysis.total_mismatch,
+        ticket_discount_cents: analysis.ticket_discount_cents.min(0),
+        unreadable: analysis.unreadable.clone(),
         to_budget: choices.to_budget,
         paid_by: choices.paid_by,
         lines,
@@ -305,7 +313,13 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
     let mut page: BTreeMap<&str, &str> = BTreeMap::new();
     let mut fields: BTreeMap<usize, BTreeMap<&str, &str>> = BTreeMap::new();
     let mut added: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut unreadable = Vec::new();
     for (key, value) in pairs {
+        // The lines not read: one field each, all of them, in order.
+        if key == "unreadable" {
+            unreadable.push(value.clone());
+            continue;
+        }
         let slot = match key.split_once('.') {
             None => page.entry(key.as_str()),
             Some((field, "new")) => added.entry(field),
@@ -365,6 +379,12 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
         total_mismatch: page
             .get("total_mismatch")
             .and_then(|v| v.trim().parse().ok()),
+        ticket_discount_cents: page
+            .get("ticket_discount_cents")
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|d| *d <= 0)
+            .unwrap_or(0),
+        unreadable,
         to_budget: reaches_budget && page.contains_key("to_budget"),
         paid_by: if reaches_budget {
             read_id(page.get("paid_by").copied())
@@ -417,7 +437,8 @@ pub(crate) fn validate_line(
 }
 
 /// The import of the lines ticked, each checked (`validate_line`); the
-/// lines left out are not sent.
+/// lines left out are not sent. The ticket's discount goes with the budget
+/// only.
 pub(crate) fn build_import(review: &Review) -> Result<ReceiptImportRequest, LotError> {
     let mut errors = Vec::with_capacity(review.lines.len());
     let mut lines = Vec::new();
@@ -443,6 +464,8 @@ pub(crate) fn build_import(review: &Review) -> Result<ReceiptImportRequest, LotE
             lines,
             to_budget: review.to_budget,
             paid_by: review.paid_by.filter(|_| review.to_budget),
+            ticket_discount_cents: (review.to_budget && review.ticket_discount_cents != 0)
+                .then_some(review.ticket_discount_cents),
         })
     }
 }
@@ -508,7 +531,11 @@ pub(crate) struct Tally {
     pub merged: usize,
     /// Lines priced above zero, to the budget only.
     pub expenses: usize,
+    /// What those lines cost, before the ticket's discount.
     pub spent_cents: i64,
+    /// The ticket's discount, to the budget only, negative or 0: at most
+    /// what is spent, as apps/api takes it off the expenses (#1103).
+    pub discount_cents: i64,
 }
 
 pub(crate) fn tally(review: &Review) -> Tally {
@@ -525,6 +552,13 @@ pub(crate) fn tally(review: &Review) -> Tally {
                     t.spent_cents += cents;
                 }
             }
+        }
+    }
+    if review.to_budget {
+        t.discount_cents = review.ticket_discount_cents.min(0).max(-t.spent_cents);
+        // Every expense taken to 0 is no expense.
+        if t.discount_cents != 0 && t.spent_cents + t.discount_cents == 0 {
+            t.expenses = 0;
         }
     }
     t
@@ -546,10 +580,17 @@ pub(crate) fn summary_text(tally: &Tally, to_budget: bool) -> String {
     );
     if to_budget {
         let e = tally.expenses;
+        let discount = match tally.discount_cents {
+            0 => String::new(),
+            d => format!(
+                " (remise carte de {} déduite)",
+                format_euros(d.unsigned_abs() as f64 / 100.0)
+            ),
+        };
         format!(
-            "{stock} · {e} dépense{}, {}",
+            "{stock} · {e} dépense{}, {}{discount}",
             s(e),
-            format_euros(tally.spent_cents as f64 / 100.0)
+            format_euros((tally.spent_cents + tally.discount_cents) as f64 / 100.0)
         )
     } else {
         stock
@@ -698,7 +739,9 @@ fn budget_category_select(
 }
 
 /// One line: its box, then its `<details>`, the summary closed, the fields
-/// open. A line in error comes back open, marked « À corriger ».
+/// open. A line in error comes back open, marked « À corriger ». Closed:
+/// the name over the category and the entry, then the price, then the
+/// quantity on the right (#1103).
 fn line_item(
     i: usize,
     line: &ReviewLine,
@@ -792,7 +835,7 @@ fn line_item(
         r#"<li class="list-row rl">
 <label class="field inline inc"><input type="checkbox" name="include.{i}" value="1"{included}/><span class="sr-only">Importer {name}</span></label>
 <details{open}>
-<summary><span class="what"><span><strong>{name}</strong>{badge}</span><span class="muted">{category} · {quantity}</span><span class="muted">{entry}</span></span>{amount}{expand}</summary>
+<summary><span class="what"><span><strong>{name}</strong>{badge}</span><span class="muted">{category}</span><span class="muted">{entry}</span></span>{amount}<span class="qty">{quantity}</span>{expand}</summary>
 <div class="rl-body">{read_as}{hint}
 <input type="hidden" name="label.{i}" value="{label}"/>
 <input type="hidden" name="confidence.{i}" value="{confidence}"/>
@@ -868,17 +911,84 @@ pub(crate) fn page_body(
     budget: Option<&BudgetOptions>,
 ) -> String {
     let count = review.lines.len();
+    let discount = review.ticket_discount_cents;
     let mismatch = match (review.total_cents, review.total_mismatch) {
         (Some(total), Some(gap)) if gap != 0 => format!(
-            r#"<p class="notice warning" role="status">Le total lu sur le ticket ({total}) diffère de {gap} des lignes lues, remises sur le ticket comprises : il manque peut-être un article, ou un prix est mal lu. Vérifiez les lignes ou ajoutez celle qui manque.</p>
+            r#"<p class="notice warning" role="status">Le total lu sur le ticket ({total}) diffère de la somme des lignes ({sum}{less}) : il manque peut-être un article, ou un prix est mal lu. Vérifiez les lignes ou ajoutez celle qui manque.</p>
 "#,
             total = format_euros(total as f64 / 100.0),
-            // The gap counts the ticket's discounts (`REMISE CARTE`), which
-            // are no line: `total - gap` is no sum of the lines shown.
-            gap = format_euros(gap.unsigned_abs() as f64 / 100.0),
+            // The gap counts the ticket's discount (`REMISE CARTE`, no
+            // line): `total - gap` is the lines' sum with it taken off.
+            sum = format_euros(total.saturating_sub(gap) as f64 / 100.0),
+            less = if discount != 0 {
+                ", remise carte déduite"
+            } else {
+                ""
+            },
         ),
         _ => String::new(),
     };
+    // The lines of the ticket not read whole (#1103): told above the
+    // lines, listed under them; never imported.
+    let unread = review.unreadable.len();
+    let (unread_notice, unread_count, unread_section) = if unread == 0 {
+        (String::new(), String::new(), String::new())
+    } else {
+        let (verb, read, imported) = if unread > 1 {
+            ("n'ont", "lues", "ne seront pas importées")
+        } else {
+            ("n'a", "lue", "ne sera pas importée")
+        };
+        let noun = if unread > 1 { "lignes" } else { "ligne" };
+        let s = if unread > 1 { "s" } else { "" };
+        let rows: String = review
+            .unreadable
+            .iter()
+            .map(|line| {
+                format!(
+                    r#"<li class="list-row ur"><span class="ur-ic">{warning}</span><span class="what"><code>{line}</code><span class="muted">Lu sans prix : le prix n'a pas été reconnu.</span></span><span class="badge late">Non reconnu</span></li>
+"#,
+                    warning = icon(Icon::Warning),
+                    line = html_escape(line),
+                )
+            })
+            .collect();
+        (
+            format!(
+                r##"<p class="notice warning" role="status">{unread} {noun} du ticket {verb} pas pu être {read} en entier et {imported}. <a href="#lignes-non-reconnues">Voir les lignes non reconnues</a></p>
+"##
+            ),
+            format!(", {unread} non reconnue{s}"),
+            format!(
+                r#"<section class="unread" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">{unread}</span></h2>
+<p class="muted">Ces articles figurent sur le ticket, mais sans prix lisible : ils ne seront pas importés. Ajoutez-les ci-dessous si vous les voulez.</p>
+<ul class="list">
+{rows}</ul></section>
+"#
+            ),
+        )
+    };
+    // The ticket's discount, a row of the budget's (`data-budget-only`):
+    // shown with the prices, taken off what is spent.
+    let discount_row = if budget.is_some() && discount != 0 {
+        format!(
+            r#"<li class="list-row rl-discount" data-budget-only><span class="rl-discount-sp" aria-hidden="true"></span><span class="what"><span><strong>Remise carte</strong> <span class="badge ok">Remise</span></span><span class="muted">Sur l'ensemble du ticket, déduite de la dépense · non rattachée à un article</span></span><span class="amt" data-discount>−{}</span><span class="qty-sp" aria-hidden="true"></span></li>
+"#,
+            format_euros(discount.unsigned_abs() as f64 / 100.0)
+        )
+    } else {
+        String::new()
+    };
+    let unreadable_fields: String = review
+        .unreadable
+        .iter()
+        .map(|line| {
+            format!(
+                "<input type=\"hidden\" name=\"unreadable\" value=\"{}\"/>\n",
+                html_escape(line)
+            )
+        })
+        .collect();
     let lines: String = review
         .lines
         .iter()
@@ -912,24 +1022,30 @@ pub(crate) fn page_body(
     let opt = |v: Option<String>| v.unwrap_or_default();
     let tally = tally(review);
     // Every line left out: said here, shown or hidden by the script as the
-    // boxes change.
+    // boxes change. No line at all (only lines not read) is no line left
+    // out.
     let none = format!(
         r#"<p class="notice warning" role="status" data-review-none{}>Toutes les lignes sont exclues : il n'y a rien à importer.</p>
 "#,
-        if tally.articles == 0 { "" } else { " hidden" }
+        if tally.articles == 0 && count > 0 {
+            ""
+        } else {
+            " hidden"
+        }
     );
     format!(
         r#"<section class="card sheet">
 <div class="page-header"><hgroup><p class="eyebrow">{eyebrow}</p><h1>Vérifier le ticket</h1></hgroup>{close}</div>
-{banner}{mismatch}{none}<p class="muted">{count} {noun} lue{s}. Touchez une ligne pour la corriger ; décochez celles à laisser de côté.</p>
+{banner}{unread_notice}{mismatch}{none}<p class="muted">{count} {noun} lue{s}{unread_count}. Touchez une ligne pour la corriger ; décochez celles à laisser de côté.</p>
 <form method="post" action="/stocks/receipt/{receipt_id}/import" data-receipt-review data-importing="Import en cours : stock puis budget…">
 <input type="hidden" name="store" value="{store}"/>
 <input type="hidden" name="purchased_on" value="{purchased_on}"/>
 <input type="hidden" name="total_cents" value="{total_cents}"/>
 <input type="hidden" name="total_mismatch" value="{total_mismatch}"/>
-<ul class="list">
-{lines}</ul>
-<details><summary>{plus} Ajouter une ligne manquante</summary>
+<input type="hidden" name="ticket_discount_cents" value="{discount}"/>
+{unreadable_fields}<ul class="list">
+{lines}{discount_row}</ul>
+{unread_section}<details><summary>{plus} Ajouter une ligne manquante</summary>
 <div class="rl-body"><label>Nom<input type="text" name="name.new"/></label><div class="pair"><label>Quantité<input type="number" step="any" name="quantity.new" value="1"/></label><label>Unité<input type="text" name="unit.new" placeholder="unité si vide (ex. kg, L)" list="units"/></label></div>{added_price}</div>
 </details>
 {budget_block}<p class="muted" data-review-summary aria-live="polite">{summary}</p>
@@ -1149,6 +1265,8 @@ mod tests {
             total_cents: Some(1500),
             total_mismatch: Some(72),
             unreadable_lines: 0,
+            unreadable: Vec::new(),
+            ticket_discount_cents: 0,
             lines,
         }
     }
@@ -1177,6 +1295,8 @@ mod tests {
             purchased_on: None,
             total_cents: None,
             total_mismatch: None,
+            ticket_discount_cents: 0,
+            unreadable: Vec::new(),
             to_budget,
             paid_by: None,
             lines,
@@ -1826,7 +1946,8 @@ mod tests {
                 articles: 5,
                 merged: 1,
                 expenses: 2,
-                spent_cents: 500
+                spent_cents: 500,
+                discount_cents: 0,
             }
         );
         let r = Review {
@@ -1839,7 +1960,8 @@ mod tests {
                 articles: 5,
                 merged: 1,
                 expenses: 0,
-                spent_cents: 0
+                spent_cents: 0,
+                discount_cents: 0,
             }
         );
     }
@@ -1851,6 +1973,7 @@ mod tests {
             merged: 10,
             expenses: 13,
             spent_cents: 5976,
+            discount_cents: 0,
         };
         assert_eq!(
             summary_text(&t, true),
@@ -1865,6 +1988,7 @@ mod tests {
             merged: 0,
             expenses: 1,
             spent_cents: 189,
+            discount_cents: 0,
         };
         assert_eq!(
             summary_text(&one, true),
@@ -1959,9 +2083,12 @@ mod tests {
         ));
         // Closed, the line says what it is; open, it is edited.
         assert!(html.contains("<strong>Lait &lt;demi&gt;</strong>"));
-        assert!(html.contains(r#"<span class="muted">Frigo · 6 L</span>"#));
+        assert!(html.contains(r#"<span class="muted">Frigo</span>"#));
         assert!(html.contains("Fusionne avec le stock existant"));
-        assert!(html.contains(r#"<span class="amt" data-budget-only>7,14 €</span>"#));
+        // The price, then the quantity on the right, before the chevron.
+        assert!(html.contains(
+            r#"<span class="amt" data-budget-only>7,14 €</span><span class="qty">6 L</span><svg"#
+        ));
         assert!(html.contains(
             "Lu sur le ticket : <code>LAIT &lt;DEMI&gt;</code>, reconnu comme « Laits »</p>"
         ));
@@ -2081,22 +2208,164 @@ mod tests {
     fn a_total_that_differs_from_the_lines_is_told() {
         let html = body(&read_review(), &[], Some(&options()));
         assert!(html.contains(
-            "Le total lu sur le ticket (15,00 €) diffère de 0,72 € des lignes lues, remises sur le ticket comprises"
-        ));
-        // The gap counts the ticket's discounts, which are no line: what it
-        // tells is the gap, never a sum of the lines it cannot give
-        // (articles 4,30 €, card discount -0,30 €, total 3,90 €).
+            "Le total lu sur le ticket (15,00 €) diffère de la somme des lignes (14,28 €) : il manque peut-être un article"
+        ), "{html}");
+        // The gap counts the ticket's discount: the sum it gives is the
+        // lines' with the discount taken off, and says so (articles
+        // 4,30 €, card discount -0,30 €, total 3,90 €).
         let mut review = read_review();
         review.total_cents = Some(390);
         review.total_mismatch = Some(-10);
+        review.ticket_discount_cents = -30;
         let html = body(&review, &[], None);
         assert!(html.contains(
-            "Le total lu sur le ticket (3,90 €) diffère de 0,10 € des lignes lues, remises sur le ticket comprises"
+            "Le total lu sur le ticket (3,90 €) diffère de la somme des lignes (4,00 €, remise carte déduite)"
         ), "{html}");
-        assert!(!html.contains("4,00 €"), "{html}");
         let mut review = read_review();
         review.total_mismatch = None;
         assert!(!body(&review, &[], None).contains("Le total lu"));
+    }
+
+    // -- the lines not read, the ticket's discount (#1103) -----------------------
+
+    fn with_unread_and_discount() -> Review {
+        let mut a = analysis(vec![
+            read("Lait", ReceiptConfidence::Exact, None),
+            read("Beurre", ReceiptConfidence::Exact, None),
+        ]);
+        a.unreadable = vec!["BAGUETTE TRADITION".into(), "FROMAGE <RAPE>".into()];
+        a.unreadable_lines = 2;
+        a.ticket_discount_cents = -240;
+        from_analysis(
+            &a,
+            &BudgetChoices {
+                to_budget: true,
+                ..BudgetChoices::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_ticket_read_keeps_its_lines_not_read_and_its_discount() {
+        let r = with_unread_and_discount();
+        assert_eq!(r.unreadable, ["BAGUETTE TRADITION", "FROMAGE <RAPE>"]);
+        assert_eq!(r.ticket_discount_cents, -240);
+    }
+
+    #[test]
+    fn the_discount_is_sent_to_the_budget_only() {
+        let r = with_unread_and_discount();
+        assert_eq!(build_import(&r).unwrap().ticket_discount_cents, Some(-240));
+        let r = Review {
+            to_budget: false,
+            ..with_unread_and_discount()
+        };
+        assert_eq!(build_import(&r).unwrap().ticket_discount_cents, None);
+        let r = Review {
+            ticket_discount_cents: 0,
+            ..with_unread_and_discount()
+        };
+        assert_eq!(build_import(&r).unwrap().ticket_discount_cents, None);
+    }
+
+    /// The discount comes off what is spent, never below 0 (as apps/api
+    /// takes it off the expenses); without the budget it is not counted.
+    #[test]
+    fn the_count_takes_the_discount_off_what_is_spent() {
+        let r = with_unread_and_discount();
+        let t = tally(&r);
+        assert_eq!(
+            t,
+            Tally {
+                articles: 2,
+                merged: 0,
+                expenses: 2,
+                spent_cents: 1428,
+                discount_cents: -240,
+            }
+        );
+        assert_eq!(
+            summary_text(&t, true),
+            "2 articles au stock (0 ajouté à une ligne existante, 2 nouvelles) · 2 dépenses, 11,88 € (remise carte de 2,40 € déduite)"
+        );
+        assert_eq!(
+            summary_text(&t, false),
+            "2 articles au stock (0 ajouté à une ligne existante, 2 nouvelles)"
+        );
+        let mut r = with_unread_and_discount();
+        r.ticket_discount_cents = -5_000;
+        let t = tally(&r);
+        assert_eq!((t.expenses, t.discount_cents), (0, -1428));
+        assert_eq!(
+            summary_text(&t, true),
+            "2 articles au stock (0 ajouté à une ligne existante, 2 nouvelles) · 0 dépense, 0,00 € (remise carte de 14,28 € déduite)"
+        );
+        r.to_budget = false;
+        assert_eq!(tally(&r).discount_cents, 0);
+    }
+
+    #[test]
+    fn the_lines_not_read_are_told_above_and_listed_under_the_lines() {
+        let html = body(&with_unread_and_discount(), &[], Some(&options()));
+        assert!(html.contains(
+            r##"<p class="notice warning" role="status">2 lignes du ticket n'ont pas pu être lues en entier et ne seront pas importées. <a href="#lignes-non-reconnues">Voir les lignes non reconnues</a></p>"##
+        ), "{html}");
+        assert!(html.contains("2 lignes lues, 2 non reconnues. Touchez une ligne"));
+        assert!(html.contains(
+            r#"<section class="unread" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">2</span></h2>"#
+        ));
+        assert_eq!(html.matches(r#"<li class="list-row ur">"#).count(), 2);
+        assert!(html.contains("<code>BAGUETTE TRADITION</code>"));
+        assert!(html.contains("<code>FROMAGE &lt;RAPE&gt;</code>"));
+        assert!(!html.contains("<RAPE>"));
+        // After the lines, before the one to add.
+        let at = |needle: &str| html.find(needle).unwrap();
+        assert!(at("</ul>\n<section class=\"unread\"") < at("Ajouter une ligne manquante"));
+        // One line: in the singular.
+        let mut review = with_unread_and_discount();
+        review.unreadable.truncate(1);
+        review.lines.truncate(1);
+        let html = body(&review, &[], None);
+        assert!(html
+            .contains("1 ligne du ticket n'a pas pu être lue en entier et ne sera pas importée."));
+        assert!(html.contains("1 ligne lue, 1 non reconnue. Touchez"));
+        // None: neither the notice nor the section.
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(!html.contains("lignes-non-reconnues"));
+        assert!(!html.contains("non reconnue"));
+    }
+
+    #[test]
+    fn the_discount_is_a_row_of_the_budget_and_rides_in_a_hidden_field() {
+        let html = body(&with_unread_and_discount(), &[], Some(&options()));
+        assert!(
+            html.contains(r#"<input type="hidden" name="ticket_discount_cents" value="-240"/>"#)
+        );
+        assert!(
+            html.contains(r#"<li class="list-row rl-discount" data-budget-only>"#),
+            "{html}"
+        );
+        assert!(html.contains("<strong>Remise carte</strong>"));
+        assert!(html.contains(r#"<span class="amt" data-discount>−2,40 €</span>"#));
+        // Without the budget, no row, but the field still rides along.
+        let html = body(&with_unread_and_discount(), &[], None);
+        assert!(!html.contains("rl-discount"));
+        assert!(html.contains(r#"name="ticket_discount_cents" value="-240""#));
+        // No discount: no row.
+        let html = body(&read_review(), &[], Some(&options()));
+        assert!(!html.contains("rl-discount"));
+    }
+
+    /// Nothing read whole, some lines not read: the review shows them, with
+    /// nothing to import and no « every line left out ».
+    #[test]
+    fn a_ticket_with_only_lines_not_read_is_reviewed() {
+        let mut review = with_unread_and_discount();
+        review.lines.clear();
+        let html = body(&review, &[], Some(&options()));
+        assert!(html.contains("0 ligne lue, 2 non reconnues."), "{html}");
+        assert!(html.contains("data-review-none hidden>"), "{html}");
+        assert!(html.contains(">Rien à importer.</p>"));
     }
 
     #[test]
@@ -2196,6 +2465,47 @@ mod tests {
         }
         let back = parse_review(&pairs, true);
         assert_eq!(back, review);
+        // The lines not read and the discount too.
+        let review = with_unread_and_discount();
+        let html = body(&review, &[], Some(&options()));
+        let mut pairs = Vec::new();
+        for input in html.split("<input type=\"hidden\" ").skip(1) {
+            let input = input.split('>').next().unwrap();
+            let field = |name: &str| {
+                input
+                    .split(&format!("{name}=\""))
+                    .nth(1)
+                    .map(|v| v.split('"').next().unwrap().to_string())
+            };
+            if let (Some(name), Some(value)) = (field("name"), field("value")) {
+                pairs.push((name, value.replace("&lt;", "<").replace("&gt;", ">")));
+            }
+        }
+        let back = parse_review(&pairs, true);
+        assert_eq!(back.unreadable, review.unreadable);
+        assert_eq!(back.ticket_discount_cents, -240);
+    }
+
+    /// The lines not read and the discount come back with the page.
+    #[test]
+    fn the_lines_not_read_and_the_discount_read_back() {
+        let r = parse_review(
+            &pairs(&[
+                ("unreadable", "BAGUETTE"),
+                ("name.0", "Lait"),
+                ("unreadable", "FROMAGE RAPE"),
+                ("ticket_discount_cents", "-240"),
+            ]),
+            true,
+        );
+        assert_eq!(r.unreadable, ["BAGUETTE", "FROMAGE RAPE"]);
+        assert_eq!(r.ticket_discount_cents, -240);
+        assert_eq!(r.lines.len(), 1);
+        // Above 0, or not a number, it is no discount.
+        for v in ["12", "abc"] {
+            let r = parse_review(&pairs(&[("ticket_discount_cents", v)]), true);
+            assert_eq!(r.ticket_discount_cents, 0, "{v}");
+        }
     }
 
     #[test]
@@ -2209,6 +2519,7 @@ mod tests {
             "data-review-budget",
             "data-review-none",
             "data-importing",
+            "ticket_discount_cents",
         ] {
             assert!(html.contains(hook), "{hook} not in the page");
             assert!(script.contains(hook), "{hook} not read by the script");

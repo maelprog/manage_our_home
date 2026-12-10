@@ -549,7 +549,10 @@ pub async fn post(
     let outcome = relay(&state, cookie.as_deref(), fam.gid, filename, kind, bytes).await;
     drop(upload_permit);
     match outcome {
-        Ok(analysis) if analysis.lines.is_empty() => refused(choices, ReadError::NoArticle).await,
+        // Lines not read whole are reviewed, even with no article (#1103).
+        Ok(analysis) if analysis.lines.is_empty() && analysis.unreadable.is_empty() => {
+            refused(choices, ReadError::NoArticle).await
+        }
         Ok(analysis) => {
             let options = if fam.reaches_budget {
                 Some(budget_options(&state, fam.gid, cookie.as_deref()).await)

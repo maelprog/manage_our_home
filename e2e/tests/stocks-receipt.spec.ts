@@ -244,7 +244,9 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
     const lait = reviewLine(page, "Lait demi ecreme");
     await expect(lait.locator("summary")).toContainText("1,15 €");
     // A place proposed, not Open Food Facts' category, kept as a hint.
-    await expect(lait.locator("summary")).toContainText("Frigo · 1 L");
+    await expect(lait.locator("summary")).toContainText("Frigo");
+    // The quantity on the right, after the price (#1103).
+    await expect(lait.locator("summary .qty")).toHaveText("1 L");
     const name = lait.getByRole("textbox", { name: "Nom" });
     await expect(name).toBeHidden();
     await lait.locator("summary").click();

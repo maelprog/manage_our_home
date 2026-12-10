@@ -1039,7 +1039,26 @@ input.picked { border-color: var(--accent); background: var(--accent-soft); }
 .rl summary::-webkit-details-marker { display: none; }
 .rl summary > .icon { flex: none; margin-top: var(--s1); color: var(--muted); }
 .rl details[open] summary > .icon { transform: rotate(180deg); }
-.rl .amt { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rl .amt, .rl-discount .amt { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+/* The quantity, on the right of the price, before the chevron (#1103): a
+   column of its own, so that the prices line up whatever the unit. */
+.rl .qty { flex: none; min-width: 4.25rem; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* The ticket's discount (#1103), a row of the budget's under the lines:
+   no box, no fields; its spacers stand for the box on the left and for the
+   quantity and the chevron on the right, so its amount sits under theirs. */
+.rl-discount { flex-wrap: nowrap; align-items: flex-start; gap: 0; }
+.rl-discount-sp { flex: none; width: var(--s12); }
+.rl-discount .what { padding: var(--s2x) var(--s3) var(--s2x) 0; }
+.rl-discount .amt { padding: var(--s2x) 0; }
+.qty-sp { flex: none; width: calc(4.25rem + 2 * var(--s3) + 1.25em); }
+/* The lines of the ticket not read whole (#1103), listed under the lines:
+   as printed, with the warning's icon; never imported. */
+.unread { margin: var(--s6) 0 var(--s4); }
+.unread h2 { display: flex; align-items: center; gap: var(--s2x); margin: 0 0 var(--s2x); font-size: var(--t-lg); }
+.unread > p { margin: 0 0 var(--s2x); }
+.ur { align-items: flex-start; gap: var(--s3); }
+.ur-ic { flex: none; margin-top: var(--s1); color: var(--warning); }
+.ur code { overflow-wrap: anywhere; }
 .rl:has(.inc input:not(:checked)) strong { color: var(--muted); text-decoration: line-through; }
 .rl-body { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s2x) 0 var(--s4); }
 /* The prices and budget categories show while « Importer aussi dans le
