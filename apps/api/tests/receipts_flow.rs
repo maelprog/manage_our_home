@@ -872,6 +872,53 @@ async fn imported_to_the_budget_each_priced_line_is_an_expense(db: PgPool) {
     assert_eq!(stock_and_budget_rows(&db).await, (4, 2));
 }
 
+/// #1103: the ticket's discount comes off the expenses in proportion to
+/// their amounts, no expense of its own: they add up to what was paid. A
+/// discount above 0 is refused, and nothing is written.
+#[sqlx::test]
+#[serial]
+async fn the_ticket_discount_comes_off_the_expenses(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "remise").await;
+    let (receipt, _) = stored_receipt(&db, &group, "remise", None).await;
+    let lines = json!([
+        {"name": "Lait", "quantity": 1.0, "unit": "L", "price_cents": 115},
+        {"name": "Pommes", "quantity": 1.0, "unit": "kg", "price_cents": 203},
+    ]);
+
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "ticket_discount_cents": 30, "lines": lines}),
+    )
+    .await;
+    assert_status(&res, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(res).await,
+        json!({"error": "ticket_discount_must_be_negative"})
+    );
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "ticket_discount_cents": -30, "lines": lines}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    // 318 cents less 30: 10,85 and 19,15 floored, the last cent to Lait.
+    let amounts: Vec<(String, i64)> = entry_rows(&db)
+        .await
+        .into_iter()
+        .map(|row| (row.0, row.1))
+        .collect();
+    assert_eq!(amounts, [("Lait".into(), 104), ("Pommes".into(), 184)]);
+}
+
 /// #1042: a ticket imported to the budget stays while an expense names it,
 /// however old its import. One imported without a single priced line names
 /// none: the retention purge takes it once its import is past 30 days, not

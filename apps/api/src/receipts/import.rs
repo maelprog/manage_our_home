@@ -13,9 +13,10 @@
 //! (arbitrage of 2026-11-28), dated the day the ticket was read for
 //! (`receipts.purchased_on`, today in Paris when none was read), with
 //! `receipt_id` set, each written as `create_budget_entry` writes one, its
-//! cap alerts included. `to_budget` takes the family's threshold of the
-//! budget (#865); a member under it is refused 403 before anything is
-//! written, the stock included.
+//! cap alerts included; the ticket's discount (`ticket_discount_cents`,
+//! #1103) comes off them, in proportion to their amounts. `to_budget` takes
+//! the family's threshold of the budget (#865); a member under it is
+//! refused 403 before anything is written, the stock included.
 //!
 //! The ticket is kept only as the proof of its expenses: imported with
 //! `to_budget`, its row is marked `imported_at`; without, its object and
@@ -89,8 +90,8 @@ pub struct ReceiptImportResponse {
     ),
     request_body = ImportRequest,
     responses(
-        (status = 200, description = "Lines written to the stock and, with `to_budget`, one expense per priced line; the ticket kept with `to_budget`, deleted without", body = ReceiptImportResponse),
-        (status = 400, description = "`lines_required`, `too_many_lines`, `name_required`, `quantity_must_be_positive`, `quantity_too_large`, `amount_must_be_non_negative`, `amount_too_large` or `paid_by_not_a_member`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 200, description = "Lines written to the stock and, with `to_budget`, one expense per priced line, the ticket's discount taken off them; the ticket kept with `to_budget`, deleted without", body = ReceiptImportResponse),
+        (status = 400, description = "`lines_required`, `too_many_lines`, `name_required`, `quantity_must_be_positive`, `quantity_too_large`, `amount_must_be_non_negative`, `amount_too_large`, `ticket_discount_must_be_negative` or `paid_by_not_a_member`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
         (status = 404, description = "`not_found`: no such receipt in the family (or deleted by an import without `to_budget`), or no such budget category", body = manage_our_home_shared::dto::auth::ErrorResponse),
         (status = 409, description = "`receipt_already_imported`, or `no_stock_to_merge`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
@@ -106,7 +107,10 @@ pub async fn import_receipt(
     let mut tx = scoped_tx(&state.db, group_id, auth.user_id).await?;
     let role = require_role(&mut tx, group_id, auth.user_id).await?;
     let Json(body) = body?;
-    let articles = compose(&body.lines, body.to_budget)?;
+    let mut articles = compose(&body.lines, body.to_budget)?;
+    if body.to_budget {
+        deduct(&mut articles, body.ticket_discount_cents.unwrap_or(0))?;
+    }
     if body.to_budget {
         let min_role = min_role_for(&mut tx, group_id, Feature::Budget).await?;
         if !can_access_budget(&role, &min_role) {
@@ -267,6 +271,11 @@ pub struct ImportRequest {
     pub to_budget: bool,
     /// The member who paid the expenses; read only with `to_budget`.
     pub paid_by: Option<Uuid>,
+    /// The discounts off the whole ticket (`REMISE CARTE`), in cents,
+    /// negative or 0, as `POST /groups/{id}/receipts` answered them: taken
+    /// off the expenses in proportion to their amounts, no expense of its
+    /// own (#1103). Read only with `to_budget`.
+    pub ticket_discount_cents: Option<i64>,
 }
 
 /// One line of the ticket, as corrected by the member.
@@ -367,6 +376,53 @@ pub(crate) fn compose(lines: &[ImportLine], to_budget: bool) -> AppResult<Vec<Ar
         return Err(AppError::BadRequest("lines_required".into()));
     }
     Ok(articles)
+}
+
+/// Takes the ticket's discount (`REMISE CARTE`, #1103), negative or 0,
+/// off the expenses, so that they add up to what the ticket was paid: no
+/// expense of its own, each one lowered in proportion to its amount, the
+/// cents the division leaves going to the largest remainders, the first of
+/// equal ones first. A discount past the expenses (lines left out) takes
+/// them all to 0, and an expense at 0 is not written; above 0,
+/// `ticket_discount_must_be_negative`.
+pub(crate) fn deduct(articles: &mut [Article], discount_cents: i64) -> AppResult<()> {
+    if discount_cents > 0 {
+        return Err(AppError::BadRequest(
+            "ticket_discount_must_be_negative".into(),
+        ));
+    }
+    let amounts: Vec<i128> = articles
+        .iter()
+        .filter_map(|a| a.expense.as_ref().map(|e| i128::from(e.amount_cents)))
+        .collect();
+    let total: i128 = amounts.iter().sum();
+    if total == 0 || discount_cents == 0 {
+        return Ok(());
+    }
+    let off = i128::from(discount_cents).abs().min(total);
+    let mut shares: Vec<(i128, i128)> = amounts
+        .iter()
+        .map(|a| (a * off / total, a * off % total))
+        .collect();
+    let left = off - shares.iter().map(|(s, _)| s).sum::<i128>();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by(|a, b| shares[*b].1.cmp(&shares[*a].1));
+    for &at in order.iter().take(left as usize) {
+        shares[at].0 += 1;
+    }
+    let mut shares = shares.into_iter();
+    for article in articles.iter_mut() {
+        if let Some(expense) = article.expense.take() {
+            let (share, _) = shares.next().unwrap_or_default();
+            // `share` is at most the amount, an `i64` already.
+            let amount_cents = expense.amount_cents - share as i64;
+            article.expense = (amount_cents > 0).then_some(Expense {
+                amount_cents,
+                ..expense
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A line's price as an expense's amount: `>= 0` and at most the budget's
@@ -601,6 +657,70 @@ mod tests {
                 "amount_too_large",
                 "{cents}"
             );
+        }
+    }
+
+    fn amounts(articles: &[Article]) -> Vec<Option<i64>> {
+        articles
+            .iter()
+            .map(|a| a.expense.as_ref().map(|e| e.amount_cents))
+            .collect()
+    }
+
+    /// The ticket's discount (#1103) comes off the expenses in proportion
+    /// to their amounts, the cents left by the division to the largest
+    /// remainders: the expenses then add up to what was paid.
+    #[test]
+    fn the_ticket_discount_comes_off_the_expenses_in_proportion() {
+        let lines = [
+            line("Lait", 1.0, "L", Some(594)),
+            line("Sac", 1.0, "", None),
+            line("Pâtes", 1.0, "", Some(129)),
+            line("Poulet", 1.0, "", Some(1140)),
+            line("Yaourts", 1.0, "", Some(320)),
+        ];
+        let mut articles = compose(&lines, true).unwrap();
+        deduct(&mut articles, -240).unwrap();
+        // 2 183 cents of articles, 240 off: 65,30 + 14,18 + 125,33 + 35,18
+        // floored to 65 + 14 + 125 + 35 = 239; the last cent to the
+        // largest remainder, Poulet's.
+        assert_eq!(
+            amounts(&articles),
+            vec![Some(529), None, Some(115), Some(1014), Some(285)]
+        );
+        let paid: i64 = amounts(&articles).into_iter().flatten().sum();
+        assert_eq!(paid, 2183 - 240);
+    }
+
+    /// No discount, or none to take: the expenses are left as they are.
+    #[test]
+    fn without_a_discount_the_expenses_are_unchanged() {
+        let lines = [line("Pain", 1.0, "", Some(189))];
+        let mut articles = compose(&lines, true).unwrap();
+        deduct(&mut articles, 0).unwrap();
+        assert_eq!(amounts(&articles), vec![Some(189)]);
+        // Without the budget, no expense to take it off.
+        let mut articles = compose(&lines, false).unwrap();
+        deduct(&mut articles, -50).unwrap();
+        assert_eq!(amounts(&articles), vec![None]);
+    }
+
+    /// A discount larger than the expenses left after the lines left out
+    /// takes them all to 0, which writes none; a discount above 0 is no
+    /// discount.
+    #[test]
+    fn a_discount_takes_the_expenses_to_zero_at_most_and_is_never_positive() {
+        let lines = [
+            line("Pain", 1.0, "", Some(100)),
+            line("Lait", 1.0, "", Some(50)),
+        ];
+        let mut articles = compose(&lines, true).unwrap();
+        deduct(&mut articles, -1_000).unwrap();
+        assert_eq!(amounts(&articles), vec![None, None]);
+        let mut articles = compose(&lines, true).unwrap();
+        match deduct(&mut articles, 1) {
+            Err(AppError::BadRequest(code)) => assert_eq!(code, "ticket_discount_must_be_negative"),
+            other => panic!("expected a 400, got {other:?}"),
         }
     }
 
