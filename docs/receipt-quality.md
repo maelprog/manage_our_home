@@ -42,6 +42,7 @@ ne bougent pas :
   nom fictif) ;
 - adresse, ville, code postal, téléphone, SIRET et TVA du magasin : une
   adresse fictive (`Villebourg Est`, `Ville-Est`…) et des `0` ;
+- banque émettrice de la carte : `BANQUE TIERCE` ;
 - restent : l'enseigne, la date et l'heure d'achat, les articles, les codes
   produit (EAN, référence), les montants.
 
