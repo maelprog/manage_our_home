@@ -190,6 +190,7 @@ async fn a_png_and_a_pdf_ticket_give_their_proposed_lines(db: PgPool) {
         assert_eq!(analysis.total_cents, Some(1086));
         assert_eq!(analysis.total_mismatch, None);
         assert_eq!(analysis.unreadable_lines, 0);
+        assert!(analysis.unreadable.is_empty(), "{name}");
         let read: Vec<_> = analysis
             .lines
             .iter()
@@ -247,6 +248,47 @@ async fn a_png_and_a_pdf_ticket_give_their_proposed_lines(db: PgPool) {
     }
     assert_eq!(receipts_rows(&db).await, 2);
     assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+}
+
+/// The lines of a ticket that cannot be read whole come back as printed,
+/// in ticket order, next to their count (#1121); the lines read whole are
+/// proposed as usual.
+#[sqlx::test]
+#[serial]
+async fn the_unreadable_lines_come_back_in_ticket_order(db: PgPool) {
+    let test = "the_unreadable_lines_come_back_in_ticket_order";
+    let Some(router) = router_with_minio(&db, test) else {
+        return;
+    };
+    let (cookie, group) = family(&router, &db, "illisible").await;
+    let name = "receipt-unreadable.pdf";
+    let res = upload(&router, &cookie, &group, name, &fixture(name)).await;
+    assert_status(&res, StatusCode::CREATED);
+    let body = json_body(res).await;
+    // The salad's price misread (`1,1O`), the cheese never priced.
+    assert_eq!(
+        body["unreadable"],
+        json!(["SALADE BATAVIA             1,1O", "FROMAGE RAPE"])
+    );
+    assert_eq!(body["unreadable_lines"], 2);
+    let analysis: ReceiptAnalysis = serde_json::from_value(body).unwrap();
+    assert_eq!(analysis.unreadable_lines, analysis.unreadable.len());
+    let labels: Vec<_> = analysis.lines.iter().map(|l| l.label.as_str()).collect();
+    assert_eq!(labels, ["LAIT DEMI ECREME 1L", "PAIN DE MIE COMPLET"]);
+    assert_eq!(analysis.total_cents, Some(304));
+    assert_eq!(analysis.total_mismatch, None);
+}
+
+/// A client built before `unreadable` (#1121) reads the answer without it.
+#[test]
+fn an_answer_without_the_unreadable_lines_still_reads() {
+    let analysis: ReceiptAnalysis = serde_json::from_value(json!({
+        "receipt_id": Uuid::nil(),
+        "unreadable_lines": 0,
+        "lines": [],
+    }))
+    .unwrap();
+    assert!(analysis.unreadable.is_empty());
 }
 
 /// A ticket's article already in stock under the same name and unit is
@@ -493,14 +535,15 @@ async fn neither_the_text_read_nor_the_file_reach_the_logs(db: PgPool) {
     for (name, expected) in [
         ("receipt.png", StatusCode::CREATED),
         ("receipt-text.pdf", StatusCode::CREATED),
+        ("receipt-unreadable.pdf", StatusCode::CREATED),
         ("receipt-encrypted.pdf", StatusCode::UNPROCESSABLE_ENTITY),
     ] {
         let res = upload(&router, &cookie, &group, name, &fixture(name)).await;
         assert_status(&res, expected);
         answers.push(serde_json::to_string(&json_body(res).await).unwrap());
     }
-    // The two readings are stored; the refused one (422) left no row.
-    assert_eq!(receipts_rows(&db).await, 2);
+    // The three readings are stored; the refused one (422) left no row.
+    assert_eq!(receipts_rows(&db).await, 3);
     let logs = String::from_utf8_lossy(&buffer.0.lock().unwrap()).into_owned();
     assert!(!logs.is_empty(), "the subscriber saw nothing");
     // Words of the ticket's articles, its header and its total, and what a
@@ -511,6 +554,9 @@ async fn neither_the_text_read_nor_the_file_reach_the_logs(db: PgPool) {
         "YAOURT",
         "CAFE",
         "POMMES",
+        // The lines the answer gives back unread (#1121).
+        "SALADE",
+        "FROMAGE",
         "SUPERMARCHE",
         "TOTAL",
         "IHDR",
@@ -519,8 +565,9 @@ async fn neither_the_text_read_nor_the_file_reach_the_logs(db: PgPool) {
     ] {
         assert!(!logs.contains(word), "{word:?} in the logs");
     }
-    // The answer gives the articles' labels and the store, never the
-    // ticket's other lines: its total line is not one of them.
+    // The answer gives the articles' labels, the store and the lines of
+    // articles it could not read, never the ticket's other lines: its total
+    // line is not one of them.
     for answer in &answers {
         assert!(!answer.contains("TOTAL"), "{answer}");
     }
