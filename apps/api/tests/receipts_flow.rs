@@ -22,7 +22,7 @@ use manage_our_home::jobs::retention_purge::{
     purge_receipts, ReceiptPurgeCounts, RetentionCutoffs,
 };
 use manage_our_home::receipts::ocr::{self, MAX_FILE_BYTES};
-use manage_our_home_shared::dto::receipts::ReceiptAnalysis;
+use manage_our_home_shared::dto::receipts::{ReceiptAnalysis, ReceiptLine};
 use serde_json::json;
 use serial_test::serial;
 use sqlx::PgPool;
@@ -277,9 +277,38 @@ async fn the_unreadable_lines_come_back_in_ticket_order(db: PgPool) {
     assert_eq!(labels, ["LAIT DEMI ECREME 1L", "PAIN DE MIE COMPLET"]);
     assert_eq!(analysis.total_cents, Some(304));
     assert_eq!(analysis.total_mismatch, None);
+
+    // A client built before `unreadable` and `ticket_discount_cents`
+    // (#1118) still reads the same answer: the fields it does not know are
+    // ignored.
+    let res = upload(&router, &cookie, &group, name, &fixture(name)).await;
+    assert_status(&res, StatusCode::CREATED);
+    let old: ReceiptAnalysisBefore1118 = serde_json::from_value(json_body(res).await).unwrap();
+    assert_eq!(old.unreadable_lines, 2);
+    assert_eq!(old.total_cents, Some(304));
+    assert_eq!(old.lines.len(), 2);
 }
 
-/// A client built before `unreadable` (#1118, #1103) reads the answer without it.
+/// `ReceiptAnalysis` as the shared DTO declared it before #1118: no
+/// `unreadable`, no `ticket_discount_cents`.
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct ReceiptAnalysisBefore1118 {
+    receipt_id: Uuid,
+    #[serde(default)]
+    store: Option<String>,
+    #[serde(default)]
+    purchased_on: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    total_cents: Option<i64>,
+    #[serde(default)]
+    total_mismatch: Option<i64>,
+    unreadable_lines: usize,
+    lines: Vec<ReceiptLine>,
+}
+
+/// Today's DTO reads an answer that carries no `unreadable` (#1118,
+/// #1103): an API older than the field answers that way.
 #[test]
 fn an_answer_without_the_unreadable_lines_still_reads() {
     let analysis: ReceiptAnalysis = serde_json::from_value(json!({
