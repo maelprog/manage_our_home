@@ -1,0 +1,61 @@
+{
+  "store": "Intermarché",
+  "purchased_on": "2026-12-05",
+  "total_cents": 1935,
+  "items": [
+    {
+      "label": "MERCI FARINE DE BLE",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 96
+    },
+    {
+      "label": "PAT BEURRE MOULE DX",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 501
+    },
+    {
+      "label": "VOLAE 4 OEUFS BIO G/",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 200
+    },
+    {
+      "label": "PYROS B.NRJ POMME CA",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "PYROS B.NRJ POMME CA",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "PYROS B.NRJ POMME CA",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "PYROS B.NRJ POMME CA",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "CHAB.CASSONADE P.CAN",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 157
+    },
+    {
+      "label": "NESTLE DESSERT NOIR",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 585
+    }
+  ]
+}

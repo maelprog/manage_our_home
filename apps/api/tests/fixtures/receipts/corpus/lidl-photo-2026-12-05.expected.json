@@ -1,0 +1,163 @@
+{
+  "store": "Lidl",
+  "purchased_on": "2026-12-05",
+  "total_cents": 9347,
+  "items": [
+    {
+      "label": "Oignon jaune 4 têtes",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 322
+    },
+    {
+      "label": "Dos de cabillaud MSC",
+      "quantity": 3,
+      "unit": null,
+      "price_cents": 1617
+    },
+    {
+      "label": "Saumon fumé Norvège",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 443
+    },
+    {
+      "label": "4 pavés de saumon",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 1149
+    },
+    {
+      "label": "Ravioli Ricotta épin",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 338
+    },
+    {
+      "label": "Poitrine fumée",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 239
+    },
+    {
+      "label": "Jambon de Paris",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 239
+    },
+    {
+      "label": "Crème dessert vanill",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 89
+    },
+    {
+      "label": "Crème dessert choco",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 95
+    },
+    {
+      "label": "Spé. ail & herbes",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 129
+    },
+    {
+      "label": "Crème fraîche fleure",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 172
+    },
+    {
+      "label": "Huile d'olive vierge",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 643
+    },
+    {
+      "label": "Siggi's Nature",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 467
+    },
+    {
+      "label": "Crème UHT 18%",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 209
+    },
+    {
+      "label": "Crème entière liquid",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 261
+    },
+    {
+      "label": "Ananas en tranches",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 159
+    },
+    {
+      "label": "Papier toilette 4 pl",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 599
+    },
+    {
+      "label": "Chocolat lait noiset",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 364
+    },
+    {
+      "label": "Saucisson sec pur po",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 399
+    },
+    {
+      "label": "Croûtons à l'ail pou",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 118
+    },
+    {
+      "label": "Batavia",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 129
+    },
+    {
+      "label": "Papier aluminium",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 299
+    },
+    {
+      "label": "Pdt grenaille",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 249
+    },
+    {
+      "label": "Butternut vrac",
+      "quantity": 1.232,
+      "unit": "kg",
+      "price_cents": 221
+    },
+    {
+      "label": "Mâche",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "Avocat mûr à point",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 299
+    }
+  ]
+}

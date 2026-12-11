@@ -1,0 +1,37 @@
+{
+  "store": "Decathlon",
+  "purchased_on": "2026-05-30",
+  "total_cents": 8395,
+  "items": [
+    {
+      "label": "SHORT PUMA TECH NOI",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 2599
+    },
+    {
+      "label": "PLANCHE D'EQUILIBRE",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 1999
+    },
+    {
+      "label": "LUNETTES SPIRIT NOI",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 1999
+    },
+    {
+      "label": "CEINTURE PORTE DOSS",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 699
+    },
+    {
+      "label": "STRAP NOSE CLIP ARE",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 1099
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "store": "Leroy Merlin",
+  "purchased_on": "2026-09-19",
+  "total_cents": 6208,
+  "items": [
+    {
+      "label": "4+2 PILES BOUTN LITHIUM CR2032 ENERGIZER",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 959
+    },
+    {
+      "label": "COLLE PATE MUR AXT MAX 60X60CM BLANC 6KG",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 3290
+    },
+    {
+      "label": "JOINT FACILE GRIS MOYEN CERMIX 1M2 310ML",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 1690
+    },
+    {
+      "label": "250 CROISILLONS BASIQUE X 5MM DEXTER",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 269
+    }
+  ]
+}

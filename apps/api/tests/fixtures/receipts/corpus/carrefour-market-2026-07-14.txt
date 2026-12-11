@@ -1,0 +1,113 @@
+   Carrefour Market Ville Exemple Ouest
+
+                  Rue Exemple 1
+
+           1000 Ville Exemple Ouest
+
+       +32000000000 - TVA BE0000000000
+
+Magasin        Caissier/ N°       Date        Heure
+
+00.0000/00 00000000        0000 14-07-2026 19:42
+
+Identifiant carte:         0000000000000
+
+                 Ticket de caisse
+
+ Description              Qté. P.pc/kg     Montant
+
+                                     EUR       EUR
+
+------------------------------------------
+
+*** ALIMENTAIRE ***
+
+ FIESTA COLA 1,5L            2      0,79      1,58
+
+ AOP CAR MOZZA.BUFF          1      1,65      1,65
+
+ SIMPL MOZZARE 125G          3      0,69      2,07
+
+ MONSTER WHITE 50CL          1      1,88      1,88
+
+ MONST RUBY R.50CL           1      1,79      1,79
+
+ CAR OLIVES VERTES           2      1,42      2,84
+
+ MELON GALIA (800G)          1      2,49      2,49
+
+*** S/Total ALIMENTAIRE ***                  14,30
+
+*** NON ALIMENTAIRE ***
+
+ CURE-DENTS X600             1      0,99      0,99
+
+*** S/Total NON ALIMENTAIRE ***               0,99
+
+------------------------------------------
+
+       Total                                 15,29
+
+  12 Articles
+
+(6%                   x          13,49 =     0,81 )
+
+(21%                  x           0,82 =     0,17 )
+
+       7 CARREFOUR BONUS
+
+Solde initial:                                  000
+
+Total points épargnés:                            7
+
+Solde nouveaux points:                          000
+
+       Carte Bancaire / Crédit               15,29
+
+------------------------------------------
+
+*** ACTION PYREX***
+
+1.00 Timbres physiques à recevoir sur ce
+
+ticket
+
+*** Action épargne parc attraction ***
+
+1.00 VOUCHERS PAPIER À RECEVOIR
+
+------------------------------------------
+
+------------------------------------------
+
+CARREFOUR BELGIUM
+
+1000 VILLE-EXEMPLE-OUEST
+
+000000000000000
+
+00000001
+
+A0000000031010
+
+VISA DEBIT
+
+XXXXXXXXXXXX0000 00
+
+14/07/2026          19:43:44
+
+MONTANT            15,29 EUR
+
+60/0000000000/00 000000
+
+00000000
+PAIEMENT ACCEPTE
+
+
+
+
+      0000000000000000000000
+
+    N° de cachetage: 00000000
+
+ TOTAL ARTICLES                 12
