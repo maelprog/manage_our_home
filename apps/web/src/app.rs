@@ -3351,6 +3351,10 @@ mod tests {
         worn.extend(class_mentions(crate::routes::stocks::new::LIVE_SCAN_SCRIPT));
         // The window at a timer's end (#1018) is built by its script alone.
         worn.extend(class_mentions(crate::routes::recipes::cook::WATCH_SCRIPT));
+        // A line not read being added (#1122) is marked by its script alone.
+        worn.extend(class_mentions(
+            crate::routes::stocks::receipt::IMPORT_SCRIPT,
+        ));
         for (_, body) in rust_sources() {
             worn.extend(class_mentions(&body));
         }
