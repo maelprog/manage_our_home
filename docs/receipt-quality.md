@@ -64,7 +64,9 @@ Par cas :
   pour `FIESTA COLA 1,5L`), puis même prix (`4 pavés de saunon` pour
   `4 pavés de saumon`). Un article apparié mais inexact n'est ni exact ni
   faux : c'est un article lu de travers. Un sous-total ou une ligne de
-  paiement pris pour un article est faux.
+  paiement pris pour un article est faux, sauf s'il porte le prix d'un
+  article du ticket resté sans lecture : la passe « même prix » l'apparie
+  alors à cet article (lu de travers, non faux).
 - **total**, **date** justes ; **magasin** juste quand le nom lu contient
   l'enseigne attendue normalisée (`CARREFOUR MARKET <ville>` pour
   `Carrefour Market`).
