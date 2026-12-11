@@ -47,8 +47,10 @@ ne bougent pas :
   produit (EAN, référence), les montants.
 
 Chaque cas a été relu ; l'analyseur rend les mêmes articles, total, date et
-lignes illisibles sur le texte anonymisé que sur le texte d'origine (seul le
-magasin lu change quand il contenait la ville).
+nombre de lignes illisibles sur le texte anonymisé que sur le texte
+d'origine. Le texte de certaines lignes illisibles diffère (il porte une
+valeur anonymisée), et le magasin lu change quand il contenait la ville,
+l'adresse ou le n° du magasin.
 
 ## Le score
 
