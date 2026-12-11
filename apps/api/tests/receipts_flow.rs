@@ -279,7 +279,7 @@ async fn the_unreadable_lines_come_back_in_ticket_order(db: PgPool) {
     assert_eq!(analysis.total_mismatch, None);
 }
 
-/// A client built before `unreadable` (#1121) reads the answer without it.
+/// A client built before `unreadable` (#1118, #1103) reads the answer without it.
 #[test]
 fn an_answer_without_the_unreadable_lines_still_reads() {
     let analysis: ReceiptAnalysis = serde_json::from_value(json!({
