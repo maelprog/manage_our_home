@@ -24,3 +24,11 @@ reports unread.
 
 The pictures were drawn with Pillow (Debian bookworm's `python3-pil`), the
 PDFs written byte by byte, then encrypted with bookworm's qpdf.
+
+## `corpus/` (#1123)
+
+Real tickets, unlike the ones above: the text the OCR gave for each,
+anonymised, with what the ticket says, for `tests/receipt_corpus.rs`, which
+scores `receipts::parse` on them against `corpus/baseline.json`. The method,
+the anonymisation and the scores are in `docs/receipt-quality.md`. The
+original PDFs and photos are not in the repository.

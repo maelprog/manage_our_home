@@ -1,0 +1,55 @@
+{
+  "store": "Carrefour Market",
+  "purchased_on": "2026-07-14",
+  "total_cents": 1529,
+  "items": [
+    {
+      "label": "FIESTA COLA 1,5L",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 158
+    },
+    {
+      "label": "AOP CAR MOZZA.BUFF",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 165
+    },
+    {
+      "label": "SIMPL MOZZARE 125G",
+      "quantity": 3,
+      "unit": null,
+      "price_cents": 207
+    },
+    {
+      "label": "MONSTER WHITE 50CL",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 188
+    },
+    {
+      "label": "MONST RUBY R.50CL",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 179
+    },
+    {
+      "label": "CAR OLIVES VERTES",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 284
+    },
+    {
+      "label": "MELON GALIA (800G)",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 249
+    },
+    {
+      "label": "CURE-DENTS X600",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    }
+  ]
+}
