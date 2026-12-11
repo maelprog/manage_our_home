@@ -16,6 +16,12 @@ for `tests/receipt_ocr.rs`, which reads it with `receipts::ocr`:
 - `receipt-owner-locked.pdf`: `receipt-text.pdf` encrypted without one, its
   text extraction forbidden (`qpdf --encrypt "" owner 256 --extract=n`).
 
+`receipt-unreadable.pdf` (#1121) is another made-up ticket of the same
+store, written the same way, for `tests/receipts_flow.rs`: two articles
+read whole, a price misread (`SALADE BATAVIA             1,1O`,
+a letter O) and a name never priced (`FROMAGE RAPE`), which the reading
+reports unread.
+
 The pictures were drawn with Pillow (Debian bookworm's `python3-pil`), the
 PDFs written byte by byte, then encrypted with bookworm's qpdf.
 
