@@ -166,7 +166,7 @@ cas de coupure de courant simultanée de plusieurs nœuds.
 
 La même page de configuration avertit, à `replication_factor` : « `1`:
 data stored on Garage is stored on a single node. There is no
-redundancy, data will be unavailable as soon as one node fails or its
+redundancy, and data will be unavailable as soon as one node fails or its
 network is disconnected. Do not use this for anything else than test
 deployments. »
 
