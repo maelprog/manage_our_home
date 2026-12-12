@@ -222,10 +222,11 @@ pub struct ScanResult {
     /// the taxonomy knows by a French name. `None` otherwise.
     #[serde(default)]
     pub item_type: Option<ScannedType>,
-    /// The most specific Open Food Facts category of `product` as Open Food
-    /// Facts writes it (`fr:pate-de-noisettes`), when none of its categories
-    /// is one the taxonomy knows by a French name and no link gives a type:
-    /// the form says it found no equivalent (#1135).
+    /// The last Open Food Facts category of `product` — Open Food Facts
+    /// lists from the broadest — as it writes it (`fr:pate-de-noisettes`),
+    /// when none of its categories is one the taxonomy knows by a French
+    /// name and no link gives a type: the form says it found no equivalent
+    /// (#1135).
     #[serde(default)]
     pub unmatched_category: Option<String>,
 }
