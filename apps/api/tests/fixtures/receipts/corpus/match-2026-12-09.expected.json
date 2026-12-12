@@ -1,0 +1,43 @@
+{
+  "store": "Match",
+  "purchased_on": "2026-12-09",
+  "total_cents": 1037,
+  "items": [
+    {
+      "label": "ORANGE A JUS I 5/6",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 329
+    },
+    {
+      "label": "BATONN.OUATES PPX",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 42
+    },
+    {
+      "label": "SACHET MAOCROQUI 2",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 199
+    },
+    {
+      "label": "PAIN MIE COMPLET C",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 155
+    },
+    {
+      "label": "PAIN MIE COMPLET C",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 108
+    },
+    {
+      "label": "EAU SOURC.GAZ.6X1L",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 204
+    }
+  ]
+}

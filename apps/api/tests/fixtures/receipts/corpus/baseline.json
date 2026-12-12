@@ -1,0 +1,50 @@
+{
+  "carrefour-market-2026-07-14": {
+    "exact": 0,
+    "expected": 8,
+    "false": 2,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "decathlon-2026-05-30": {
+    "exact": 5,
+    "expected": 5,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "intermarche-2026-12-05": {
+    "exact": 8,
+    "expected": 9,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": false
+  },
+  "leroy-merlin-2026-09-19": {
+    "exact": 4,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "lidl-photo-2026-12-05": {
+    "exact": 23,
+    "expected": 26,
+    "false": 0,
+    "total": true,
+    "date": false,
+    "store": false
+  },
+  "match-2026-12-09": {
+    "exact": 0,
+    "expected": 6,
+    "false": 1,
+    "total": false,
+    "date": true,
+    "store": false
+  }
+}
