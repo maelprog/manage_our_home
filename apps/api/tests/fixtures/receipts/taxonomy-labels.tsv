@@ -1,0 +1,73 @@
+# Receipt labels and the category each one is (#1129), labelled by hand.
+#
+# For tests/receipt_taxonomy.rs and docs/receipt-taxonomy-evaluation.md.
+# One line per distinct label: the label as the ticket prints it, where it
+# comes from (a case of corpus/, or one of the made-up tickets of this
+# directory), and the categories of the embedded taxonomy
+# (data/off-categories-fr.tsv.gz, Open Food Facts', ODbL 1.0) it is,
+# separated by `|`; `-` when it is none of them (not food, or a product the
+# taxonomy does not name). An ancestor of a listed category is right but
+# broader; any other category is wrong.
+#
+# label	source	categories
+FIESTA COLA 1,5L	carrefour-market-2026-07-14	en:colas
+AOP CAR MOZZA.BUFF	carrefour-market-2026-07-14	en:buffalo-mozzarella|en:mozzarella-di-bufala-campana
+SIMPL MOZZARE 125G	carrefour-market-2026-07-14	en:mozzarella
+MONSTER WHITE 50CL	carrefour-market-2026-07-14	en:energy-drinks
+MONST RUBY R.50CL	carrefour-market-2026-07-14	en:energy-drinks
+CAR OLIVES VERTES	carrefour-market-2026-07-14	en:green-olives
+MELON GALIA (800G)	carrefour-market-2026-07-14	en:galia-melons
+CURE-DENTS X600	carrefour-market-2026-07-14	-
+SHORT PUMA TECH NOI	decathlon-2026-05-30	-
+PLANCHE D'EQUILIBRE	decathlon-2026-05-30	-
+LUNETTES SPIRIT NOI	decathlon-2026-05-30	-
+CEINTURE PORTE DOSS	decathlon-2026-05-30	-
+STRAP NOSE CLIP ARE	decathlon-2026-05-30	-
+MERCI FARINE DE BLE	intermarche-2026-12-05	en:wheat-flours
+PAT BEURRE MOULE DX	intermarche-2026-12-05	en:unsalted-butters|en:molded-butters
+VOLAE 4 OEUFS BIO G/	intermarche-2026-12-05	en:chicken-eggs
+PYROS B.NRJ POMME CA	intermarche-2026-12-05	en:energy-drinks
+CHAB.CASSONADE P.CAN	intermarche-2026-12-05	fr:cassonades
+NESTLE DESSERT NOIR	intermarche-2026-12-05	en:dark-chocolate-bars-for-cooking
+4+2 PILES BOUTN LITHIUM CR2032 ENERGIZER	leroy-merlin-2026-09-19	-
+COLLE PATE MUR AXT MAX 60X60CM BLANC 6KG	leroy-merlin-2026-09-19	-
+JOINT FACILE GRIS MOYEN CERMIX 1M2 310ML	leroy-merlin-2026-09-19	-
+250 CROISILLONS BASIQUE X 5MM DEXTER	leroy-merlin-2026-09-19	-
+Oignon jaune 4 têtes	lidl-photo-2026-12-05	en:yellow-onions
+Dos de cabillaud MSC	lidl-photo-2026-12-05	en:cods
+Saumon fumé Norvège	lidl-photo-2026-12-05	en:smoked-salmons
+4 pavés de saumon	lidl-photo-2026-12-05	en:salmon-steaks
+Ravioli Ricotta épin	lidl-photo-2026-12-05	en:ravioli-with-ricotta-and-spinach
+Poitrine fumée	lidl-photo-2026-12-05	en:smoked-bacon|en:pork-belly
+Jambon de Paris	lidl-photo-2026-12-05	en:white-hams
+Crème dessert vanill	lidl-photo-2026-12-05	en:vanilla-creamy-puddings
+Crème dessert choco	lidl-photo-2026-12-05	en:chocolate-creamy-puddings
+Spé. ail & herbes	lidl-photo-2026-12-05	en:flavoured-uncured-soft-cheese-spreadable-with-around-30-40-fat
+Crème fraîche fleure	lidl-photo-2026-12-05	en:unfermented-creams
+Huile d'olive vierge	lidl-photo-2026-12-05	en:virgin-olive-oils|en:extra-virgin-olive-oils
+Siggi's Nature	lidl-photo-2026-12-05	en:plain-skyrs
+Crème UHT 18%	lidl-photo-2026-12-05	en:uht-creams|en:liquid-15-20-fat-light-cream-uht
+Crème entière liquid	lidl-photo-2026-12-05	fr:cremes-entieres|en:unfermented-creams
+Ananas en tranches	lidl-photo-2026-12-05	en:pineapple-slices|en:canned-pineapple-slices
+Papier toilette 4 pl	lidl-photo-2026-12-05	-
+Chocolat lait noiset	lidl-photo-2026-12-05	en:milk-chocolates-with-hazelnuts
+Saucisson sec pur po	lidl-photo-2026-12-05	en:dry-sausage-pure-pork
+Croûtons à l'ail pou	lidl-photo-2026-12-05	en:croutons-with-garlic
+Batavia	lidl-photo-2026-12-05	fr:batavia
+Papier aluminium	lidl-photo-2026-12-05	-
+Pdt grenaille	lidl-photo-2026-12-05	en:grenaille-potatoes
+Butternut vrac	lidl-photo-2026-12-05	en:butternut-squashes
+Mâche	lidl-photo-2026-12-05	en:corn-salad
+Avocat mûr à point	lidl-photo-2026-12-05	en:avocados
+ORANGE A JUS I 5/6	match-2026-12-09	en:oranges
+BATONN.OUATES PPX	match-2026-12-09	-
+SACHET MAOCROQUI 2	match-2026-12-09	-
+PAIN MIE COMPLET C	match-2026-12-09	en:wholemeal-sliced-breads
+EAU SOURC.GAZ.6X1L	match-2026-12-09	en:spring-waters|en:carbonated-waters
+LAIT DEMI ECREME 1L	receipt-text.pdf	en:semi-skimmed-milks
+PAIN DE MIE COMPLET	receipt-text.pdf	en:wholemeal-sliced-breads
+YAOURT NATURE X4	receipt-text.pdf	en:plain-yogurts
+CAFE MOULU 250G	receipt-text.pdf	en:ground-coffees
+POMMES GOLDEN	receipt-text.pdf	en:golden-delicious-apples
+SALADE BATAVIA	receipt-unreadable.pdf	fr:batavia
+FROMAGE RAPE	receipt-unreadable.pdf	en:grated-cheese

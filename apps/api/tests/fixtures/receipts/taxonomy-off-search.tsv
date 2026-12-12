@@ -1,0 +1,129 @@
+# Open Food Facts text search for the labels of taxonomy-labels.tsv (#1129),
+# asked on 2026-12-12 by data/measure_off_search.py: per label and
+# query (printed, or no-quantity: without the words holding a digit), the hit
+# count and the categories_tags of the first of the top 5 hits that has any.
+# Open Food Facts data, Open Database Licence 1.0.
+#
+# label	query	hits	categories_tags
+FIESTA COLA 1,5L	printed	0	-
+FIESTA COLA 1,5L	no-quantity	0	-
+AOP CAR MOZZA.BUFF	printed	0	-
+AOP CAR MOZZA.BUFF	no-quantity	0	-
+SIMPL MOZZARE 125G	printed	0	-
+SIMPL MOZZARE 125G	no-quantity	0	-
+MONSTER WHITE 50CL	printed	0	-
+MONSTER WHITE 50CL	no-quantity	5	en:beverages-and-beverages-preparations,en:beverages,en:energy-drinks
+MONST RUBY R.50CL	printed	0	-
+MONST RUBY R.50CL	no-quantity	0	-
+CAR OLIVES VERTES	printed	0	-
+CAR OLIVES VERTES	no-quantity	0	-
+MELON GALIA (800G)	printed	0	-
+MELON GALIA (800G)	no-quantity	9	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:fruit-based-foods,en:fruits,en:melons,en:muskmelons
+CURE-DENTS X600	printed	0	-
+CURE-DENTS X600	no-quantity	247	en:health-beauty,en:personal-care,en:oral-care,en:toothpicks
+SHORT PUMA TECH NOI	printed	0	-
+SHORT PUMA TECH NOI	no-quantity	0	-
+PLANCHE D'EQUILIBRE	printed	0	-
+PLANCHE D'EQUILIBRE	no-quantity	0	-
+LUNETTES SPIRIT NOI	printed	0	-
+LUNETTES SPIRIT NOI	no-quantity	0	-
+CEINTURE PORTE DOSS	printed	0	-
+CEINTURE PORTE DOSS	no-quantity	0	-
+STRAP NOSE CLIP ARE	printed	0	-
+STRAP NOSE CLIP ARE	no-quantity	0	-
+MERCI FARINE DE BLE	printed	0	-
+MERCI FARINE DE BLE	no-quantity	0	-
+PAT BEURRE MOULE DX	printed	0	-
+PAT BEURRE MOULE DX	no-quantity	0	-
+VOLAE 4 OEUFS BIO G/	printed	0	-
+VOLAE 4 OEUFS BIO G/	no-quantity	0	-
+PYROS B.NRJ POMME CA	printed	0	-
+PYROS B.NRJ POMME CA	no-quantity	0	-
+CHAB.CASSONADE P.CAN	printed	0	-
+CHAB.CASSONADE P.CAN	no-quantity	0	-
+NESTLE DESSERT NOIR	printed	46	en:desserts,en:snacks,en:sweet-snacks,en:cocoa-and-its-products,en:chocolates,en:cooking-helpers,en:chocolate-bars,en:dark-chocolates,en:dark-chocolate-bars-for-cooking,en:shelf-stable-cooking-helpers
+NESTLE DESSERT NOIR	no-quantity	46	en:desserts,en:snacks,en:sweet-snacks,en:cocoa-and-its-products,en:chocolates,en:cooking-helpers,en:chocolate-bars,en:dark-chocolates,en:dark-chocolate-bars-for-cooking,en:shelf-stable-cooking-helpers
+4+2 PILES BOUTN LITHIUM CR2032 ENERGIZER	printed	0	-
+4+2 PILES BOUTN LITHIUM CR2032 ENERGIZER	no-quantity	0	-
+COLLE PATE MUR AXT MAX 60X60CM BLANC 6KG	printed	0	-
+COLLE PATE MUR AXT MAX 60X60CM BLANC 6KG	no-quantity	0	-
+JOINT FACILE GRIS MOYEN CERMIX 1M2 310ML	printed	0	-
+JOINT FACILE GRIS MOYEN CERMIX 1M2 310ML	no-quantity	0	-
+250 CROISILLONS BASIQUE X 5MM DEXTER	printed	0	-
+250 CROISILLONS BASIQUE X 5MM DEXTER	no-quantity	0	-
+Oignon jaune 4 têtes	printed	1	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:condiments,en:vegetables-based-foods,en:culinary-plants,en:onions-and-their-products,en:onions,en:yellow-onions
+Oignon jaune 4 têtes	no-quantity	1	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:condiments,en:vegetables-based-foods,en:culinary-plants,en:onions-and-their-products,en:onions,en:yellow-onions
+Dos de cabillaud MSC	printed	33	en:seafood,en:fishes-and-their-products,en:frozen-foods,en:fishes,en:frozen-seafood,en:lean-fishes,en:cods,en:frozen-fishes,fr:Autres produits
+Dos de cabillaud MSC	no-quantity	33	en:seafood,en:fishes-and-their-products,en:frozen-foods,en:fishes,en:frozen-seafood,en:lean-fishes,en:cods,en:frozen-fishes,fr:Autres produits
+Saumon fumé Norvège	printed	441	en:seafood,en:fishes-and-their-products,en:fishes,en:fatty-fishes,en:salmons,en:smoked-fishes,en:smoked-salmons,en:smoked-salmons-from-farming
+Saumon fumé Norvège	no-quantity	441	en:seafood,en:fishes-and-their-products,en:fishes,en:fatty-fishes,en:salmons,en:smoked-fishes,en:smoked-salmons,en:smoked-salmons-from-farming
+4 pavés de saumon	printed	17	en:seafood,en:fishes-and-their-products,en:fishes,en:fatty-fishes,en:fish-fillets,en:salmons,en:salmon-fillets,en:salmons-from-farming
+4 pavés de saumon	no-quantity	640	en:seafood,en:fishes-and-their-products,en:frozen-foods,en:fishes,en:fatty-fishes,en:salmons,en:salmon-steaks,fr:Saumons surgelés
+Ravioli Ricotta épin	printed	0	-
+Ravioli Ricotta épin	no-quantity	0	-
+Poitrine fumée	printed	720	en:meats-and-their-products,en:meats,en:pork-and-its-products,en:pork,en:pork-belly,en:smoked-pork-belly
+Poitrine fumée	no-quantity	720	en:meats-and-their-products,en:meats,en:pork-and-its-products,en:pork,en:pork-belly,en:smoked-pork-belly
+Jambon de Paris	printed	612	en:meats-and-their-products,en:pork-and-its-products,en:prepared-meats,en:cooked-charcuterie,en:meats,en:prepared-pork-meats,en:cooked-pork-charcuterie,en:hams,en:white-hams
+Jambon de Paris	no-quantity	612	en:meats-and-their-products,en:pork-and-its-products,en:prepared-meats,en:cooked-charcuterie,en:meats,en:prepared-pork-meats,en:cooked-pork-charcuterie,en:hams,en:white-hams
+Crème dessert vanill	printed	413	en:dairies,en:desserts,en:dairy-desserts,en:fresh-foods,en:entremets-mousses-and-creamy-puddings,en:creamy-puddings,en:refrigerated-creamy-puddings,en:vanilla-creamy-puddings,fr:desserts-lactes-a-la-vanille,fr:Desserts vanille
+Crème dessert vanill	no-quantity	413	en:dairies,en:desserts,en:dairy-desserts,en:fresh-foods,en:entremets-mousses-and-creamy-puddings,en:creamy-puddings,en:refrigerated-creamy-puddings,en:vanilla-creamy-puddings,fr:desserts-lactes-a-la-vanille,fr:Desserts vanille
+Crème dessert choco	printed	28	en:dairies,en:desserts,en:dairy-desserts,en:entremets-mousses-and-creamy-puddings,en:refrigerated-foods,en:chocolate-desserts,en:creamy-puddings,en:chocolate-creamy-puddings,en:junkets,en:refrigerated-chocolate-creamy-puddings,en:refrigerated-creamy-puddings,fr:Laits gelifies et liegeois,fr:laits gelifies et liegeois
+Crème dessert choco	no-quantity	28	en:dairies,en:desserts,en:dairy-desserts,en:entremets-mousses-and-creamy-puddings,en:refrigerated-foods,en:chocolate-desserts,en:creamy-puddings,en:chocolate-creamy-puddings,en:junkets,en:refrigerated-chocolate-creamy-puddings,en:refrigerated-creamy-puddings,fr:Laits gelifies et liegeois,fr:laits gelifies et liegeois
+Spé. ail & herbes	printed	0	-
+Spé. ail & herbes	no-quantity	0	-
+Crème fraîche fleure	printed	0	-
+Crème fraîche fleure	no-quantity	0	-
+Huile d'olive vierge	printed	4247	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fats,en:olive-tree-products,en:vegetable-fats,en:vegetable-oils,en:olive-oils,en:virgin-olive-oils,en:extra-virgin-olive-oils
+Huile d'olive vierge	no-quantity	4247	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fats,en:olive-tree-products,en:vegetable-fats,en:vegetable-oils,en:olive-oils,en:virgin-olive-oils,en:extra-virgin-olive-oils
+Siggi's Nature	printed	0	-
+Siggi's Nature	no-quantity	0	-
+Crème UHT 18%	printed	38	en:dairies,en:creams,en:uht-creams,en:unfermented-creams,fr:cremes-legeres
+Crème UHT 18%	no-quantity	395	en:dairies,en:creams,en:uht-creams,en:unfermented-creams
+Crème entière liquid	printed	84	en:dairies,en:creams,en:uht-creams,en:unfermented-creams,fr:cremes-entieres
+Crème entière liquid	no-quantity	84	en:dairies,en:creams,en:uht-creams,en:unfermented-creams,fr:cremes-entieres
+Ananas en tranches	printed	304	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:canned-foods,en:fruit-based-foods,en:canned-plant-based-foods,en:fruits,en:tropical-fruits,en:canned-fruits,en:pineapples,en:canned-fruits-in-juice,en:canned-pineapples,en:canned-pineapples-in-juice
+Ananas en tranches	no-quantity	304	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:canned-foods,en:fruit-based-foods,en:canned-plant-based-foods,en:fruits,en:tropical-fruits,en:canned-fruits,en:pineapples,en:canned-fruits-in-juice,en:canned-pineapples,en:canned-pineapples-in-juice
+Papier toilette 4 pl	printed	0	-
+Papier toilette 4 pl	no-quantity	0	-
+Chocolat lait noiset	printed	1282	en:snacks,en:sweet-snacks,en:biscuits-and-cakes,en:biscuits-and-crackers,en:biscuits,fr:Fruits secs enrobés
+Chocolat lait noiset	no-quantity	1282	en:snacks,en:sweet-snacks,en:biscuits-and-cakes,en:biscuits-and-crackers,en:biscuits,fr:Fruits secs enrobés
+Saucisson sec pur po	printed	0	-
+Saucisson sec pur po	no-quantity	0	-
+Croûtons à l'ail pou	printed	0	-
+Croûtons à l'ail pou	no-quantity	0	-
+Batavia	printed	65	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:vegetables-based-foods,en:fresh-foods,en:vegetables,en:fresh-plant-based-foods,en:leaf-vegetables,en:fresh-vegetables,en:lettuces,en:batavia-lettuces
+Batavia	no-quantity	65	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:vegetables-based-foods,en:fresh-foods,en:vegetables,en:fresh-plant-based-foods,en:leaf-vegetables,en:fresh-vegetables,en:lettuces,en:batavia-lettuces
+Papier aluminium	printed	1	-
+Papier aluminium	no-quantity	1	-
+Pdt grenaille	printed	6	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:potatoes-and-their-products,en:potatoes
+Pdt grenaille	no-quantity	6	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:potatoes-and-their-products,en:potatoes
+Butternut vrac	printed	0	-
+Butternut vrac	no-quantity	0	-
+Mâche	printed	425	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:vegetables-based-foods,en:vegetables,en:leaf-vegetables,en:corn-salad,en:leaf-salads,en:Salads
+Mâche	no-quantity	425	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:vegetables-based-foods,en:vegetables,en:leaf-vegetables,en:corn-salad,en:leaf-salads,en:Salads
+Avocat mûr à point	printed	12	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:fruit-based-foods,en:fruits,en:tropical-fruits,en:avocados
+Avocat mûr à point	no-quantity	12	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:fruit-based-foods,en:fruits,en:tropical-fruits,en:avocados
+ORANGE A JUS I 5/6	printed	0	-
+ORANGE A JUS I 5/6	no-quantity	0	-
+BATONN.OUATES PPX	printed	0	-
+BATONN.OUATES PPX	no-quantity	0	-
+SACHET MAOCROQUI 2	printed	0	-
+SACHET MAOCROQUI 2	no-quantity	0	-
+PAIN MIE COMPLET C	printed	571	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:cereals-and-their-products,en:breads,en:sliced-breads,en:wholemeal-breads,en:wholemeal-sliced-breads
+PAIN MIE COMPLET C	no-quantity	571	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:cereals-and-their-products,en:breads,en:sliced-breads,en:wholemeal-breads,en:wholemeal-sliced-breads
+EAU SOURC.GAZ.6X1L	printed	22	en:beverages-and-beverages-preparations,en:beverages,en:waters,en:spring-waters,en:mineral-waters,en:unsweetened-beverages
+EAU SOURC.GAZ.6X1L	no-quantity	5442	en:beverages,en:waters,en:spring-waters
+LAIT DEMI ECREME 1L	printed	27	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:cereals-and-their-products,en:pastas-and-dumplings,en:pastas,en:cereal-pastas,en:durum-wheat-pasta,en:noodles,en:spaghetti,en:durum-wheat-spaghetti,en:penne,en:durum-wheat-penne,en:penne-rigate
+LAIT DEMI ECREME 1L	no-quantity	1448	en:beverages-and-beverages-preparations,en:beverages,en:dairies,en:milks-liquid-and-powder,en:milks,en:homogenized-milks,en:pasteurised-products,en:semi-skimmed-milks,en:uht-milks
+PAIN DE MIE COMPLET	printed	571	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:cereals-and-their-products,en:breads,en:sliced-breads,en:wholemeal-breads,en:wholemeal-sliced-breads
+PAIN DE MIE COMPLET	no-quantity	571	en:plant-based-foods-and-beverages,en:plant-based-foods,en:cereals-and-potatoes,en:cereals-and-their-products,en:breads,en:sliced-breads,en:wholemeal-breads,en:wholemeal-sliced-breads
+YAOURT NATURE X4	printed	5	en:dairies,en:fermented-foods,en:fermented-milk-products,en:desserts,en:dairy-desserts,en:fermented-dairy-desserts,en:yogurts,en:plain-fermented-dairy-desserts,en:plain-yogurts,en:stirred-yogurts,en:plain-stirred-yogurts
+YAOURT NATURE X4	no-quantity	1814	en:dairies,en:fermented-foods,en:desserts,en:fermented-milk-products,en:dairy-desserts,en:fermented-dairy-desserts,en:yogurts,en:plain-fermented-dairy-desserts,en:plain-yogurts
+CAFE MOULU 250G	printed	18	en:beverages-and-beverages-preparations,en:plant-based-foods-and-beverages,en:plant-based-foods,en:beverage-preparations,en:coffees,en:ground-coffees
+CAFE MOULU 250G	no-quantity	158	en:beverages-and-beverages-preparations,en:plant-based-foods-and-beverages,en:beverages,en:plant-based-foods,en:hot-beverages,en:beverage-preparations,en:coffees,en:unsweetened-beverages,en:ground-coffees
+POMMES GOLDEN	printed	189	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:fruit-based-foods,en:fruits,en:fresh-fruits,en:apples,en:fresh-apples
+POMMES GOLDEN	no-quantity	189	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruit-based-foods-and-beverages,en:fruits-and-vegetables-based-foods,en:fruit-based-foods,en:fruits,en:fresh-fruits,en:apples,en:fresh-apples
+SALADE BATAVIA	printed	18	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:vegetables-based-foods,en:vegetables,en:leaf-vegetables,en:lettuces,en:batavia-lettuces,en:leaf-salads
+SALADE BATAVIA	no-quantity	18	en:plant-based-foods-and-beverages,en:plant-based-foods,en:fruits-and-vegetables-based-foods,en:vegetable-based-foods-and-beverages,en:vegetables-based-foods,en:vegetables,en:leaf-vegetables,en:lettuces,en:batavia-lettuces,en:leaf-salads
+FROMAGE RAPE	printed	65	en:dairies,en:fermented-foods,en:fermented-milk-products,en:cheeses,en:cow-cheeses,en:hard-cheeses,en:emmentaler,en:grated-cheese,en:grated-emmentaler
+FROMAGE RAPE	no-quantity	65	en:dairies,en:fermented-foods,en:fermented-milk-products,en:cheeses,en:cow-cheeses,en:hard-cheeses,en:emmentaler,en:grated-cheese,en:grated-emmentaler
