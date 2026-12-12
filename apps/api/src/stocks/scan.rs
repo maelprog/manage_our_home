@@ -211,10 +211,11 @@ async fn product_for(state: &AppState, code: &str) -> AppResult<Option<ScannedPr
 /// product's name first (a category the taxonomy still has, or
 /// `non-food`) — the article gets it anyway, and proposing another would
 /// replace the family's choice once saved; else the most specific of its
-/// Open Food Facts `categories` the taxonomy knows, the one with the most
-/// ancestors (the later one on a tie: Open Food Facts lists from the
-/// broadest); else no type, and the last category, as Open Food Facts
-/// writes it, for the form to say it has no equivalent.
+/// Open Food Facts `categories` the taxonomy knows by a French name, the
+/// one with the most ancestors (the later one on a tie: Open Food Facts
+/// lists from the broadest) — a nameless one (`en:ales`) would leave the
+/// field empty and write no link; else no type, and the last category, as
+/// Open Food Facts writes it, for the form to say it has no equivalent.
 pub(crate) fn scanned_type(
     taxonomy: &Taxonomy,
     link: Option<&str>,
@@ -232,6 +233,7 @@ pub(crate) fn scanned_type(
     let deepest = categories
         .iter()
         .filter_map(|id| taxonomy.tag(id))
+        .filter(|&tag| !taxonomy.label(tag).is_empty())
         .max_by_key(|&tag| taxonomy.ancestors_or_self(tag).len());
     match deepest {
         Some(tag) => {
@@ -306,6 +308,29 @@ mod tests {
         assert_eq!(
             scanned_type(taxonomy(), Some("en:gone"), &categories),
             (proposed("en:spaghetti", false), None)
+        );
+    }
+
+    #[test]
+    fn a_category_without_a_french_name_is_passed_over() {
+        // `en:ales` is deeper than `en:beers` but has no French name: the
+        // field would show nothing, and saving would write no link.
+        let categories = tags(&[
+            "en:beverages",
+            "en:alcoholic-beverages",
+            "en:beers",
+            "en:ales",
+        ]);
+        assert_eq!(taxonomy().label(taxonomy().tag("en:ales").unwrap()), "");
+        assert_eq!(
+            scanned_type(taxonomy(), None, &categories),
+            (proposed("en:beers", false), None)
+        );
+        // Only nameless ones: no type, and the last is named as unmatched.
+        let categories = tags(&["en:ales"]);
+        assert_eq!(
+            scanned_type(taxonomy(), None, &categories),
+            (None, Some("en:ales".to_string()))
         );
     }
 

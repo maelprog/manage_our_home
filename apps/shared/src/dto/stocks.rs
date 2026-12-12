@@ -219,13 +219,13 @@ pub struct ScanResult {
     /// The article's type the form proposes (#1135), when `product` is
     /// known: the family's link for the product's name (#903, `non-food`
     /// included), else the most specific of its Open Food Facts categories
-    /// the taxonomy knows. `None` otherwise.
+    /// the taxonomy knows by a French name. `None` otherwise.
     #[serde(default)]
     pub item_type: Option<ScannedType>,
     /// The most specific Open Food Facts category of `product` as Open Food
-    /// Facts writes it (`en:sweet-spreads`), when none of its categories is
-    /// one the taxonomy knows and no link gives a type: the form says it
-    /// found no equivalent (#1135).
+    /// Facts writes it (`fr:pate-de-noisettes`), when none of its categories
+    /// is one the taxonomy knows by a French name and no link gives a type:
+    /// the form says it found no equivalent (#1135).
     #[serde(default)]
     pub unmatched_category: Option<String>,
 }
