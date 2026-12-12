@@ -186,14 +186,21 @@
 
 // « Vérifier le ticket » (#1044, `stocks::review::page_body`), après le
 // formulaire des lignes lues. Sans JavaScript, la phrase au-dessus
-// d'« Importer » est celle du serveur, comptée au chargement. Ici :
+// de « Valider » est celle du serveur, comptée au chargement. Ici :
 //
 // - elle se recompte quand une case, un mode, un prix ou la case du budget
 //   change, avec les mots du serveur (`review::summary_text`), la ligne
 //   ajoutée à la main comprise dès qu'elle a un nom, la remise du ticket
 //   ôtée de la dépense (#1103) ;
-// - tant qu'aucune ligne n'est cochée, « Importer » attend et la notice
+// - tant qu'aucune ligne n'est cochée, « Valider » attend et la notice
 //   « Toutes les lignes sont exclues » (`data-review-none`) se montre ;
+// - chaque ligne non reconnue (#1122, `review::unread_row`) devient un
+//   bouton : le toucher ouvre « Ajouter une ligne manquante », prérempli
+//   du nom et du prix que le serveur en a tirés (`review::prefill`), focus
+//   sur « Nom » ; la ligne est « en cours d'ajout », une seule à la fois,
+//   et son « − » vide le formulaire. Envoyée avec un nom, elle devient
+//   « Traitée » ; son index part dans `unreadable_pick`, et la page
+//   revenue en erreur la montre encore traitée ;
 // - à l'envoi, la ligne d'état dit que l'import est en cours.
 (function () {
   "use strict";
@@ -305,6 +312,74 @@
     none.hidden = n > 0 || !boxes.length;
   }
 
+  // Les lignes non reconnues (#1122).
+  var add = form.querySelector("[data-review-add]");
+  var addName = form.querySelector('input[name="name.new"]');
+  var addQuantity = form.querySelector('input[name="quantity.new"]');
+  var addUnit = form.querySelector('input[name="unit.new"]');
+  var addPrice = form.querySelector('input[name="price.new"]');
+  var pickIndex = form.querySelector("[data-ur-index]");
+  var urStatus = form.querySelector("[data-ur-status]");
+  var pending = null;
+
+  function setPending(li, on) {
+    li.classList.toggle("ur-pending", on);
+    li.querySelector("[data-ur-pending]").hidden = !on;
+    li.querySelector(".ur-go").hidden = on;
+    li.querySelector("[data-ur-undo]").hidden = !on;
+    li.querySelector("[data-ur-pick]").setAttribute("aria-disabled", on ? "true" : "false");
+  }
+
+  // La ligne en cours rendue à son état premier, le formulaire vidé.
+  function release() {
+    if (!pending) return;
+    setPending(pending, false);
+    pending = null;
+    pickIndex.value = "";
+    addName.value = "";
+    addQuantity.value = "1";
+    addUnit.value = "";
+    if (addPrice) addPrice.value = "";
+    add.open = false;
+    count();
+  }
+
+  if (pickIndex) {
+    Array.prototype.forEach.call(form.querySelectorAll("[data-ur-js]"), function (el) {
+      el.hidden = false;
+    });
+    Array.prototype.forEach.call(form.querySelectorAll("[data-ur-nojs]"), function (el) {
+      el.hidden = true;
+    });
+    Array.prototype.forEach.call(form.querySelectorAll("li[data-ur]"), function (li) {
+      var pick = li.querySelector("[data-ur-pick]");
+      var undo = li.querySelector("[data-ur-undo]");
+      // Annoncée sans les colonnes du ticket.
+      var raw = li.querySelector(".ur-text").textContent.replace(/\s+/g, " ").trim();
+      li.querySelector(".ur-text").hidden = true;
+      pick.hidden = false;
+      pick.addEventListener("click", function () {
+        if (pending === li || li.classList.contains("ur-done")) return;
+        release();
+        pending = li;
+        setPending(li, true);
+        pickIndex.value = li.getAttribute("data-ur");
+        addName.value = pick.getAttribute("data-name");
+        if (addPrice) addPrice.value = pick.getAttribute("data-price");
+        add.open = true;
+        addName.focus();
+        urStatus.textContent =
+          "Ligne " + raw + " en cours d'ajout : complétez l'article puis validez.";
+        count();
+      });
+      undo.addEventListener("click", function () {
+        release();
+        urStatus.textContent = "Ajout annulé.";
+        pick.focus();
+      });
+    });
+  }
+
   form.addEventListener("change", count);
   form.addEventListener("input", function (event) {
     var name = event.target.name || "";
@@ -316,6 +391,17 @@
     if (form.hasAttribute("data-busy")) return;
     status.classList.remove("sr-only");
     status.textContent = form.getAttribute("data-importing");
+    // La ligne non reconnue en cours part avec l'article : traitée.
+    if (pending && addName.value.trim()) {
+      var li = pending;
+      setPending(li, false);
+      pending = null;
+      li.classList.add("ur-done");
+      li.querySelector("[data-ur-pick]").hidden = true;
+      li.querySelector(".ur-text").hidden = false;
+      li.querySelector("[data-ur-done]").hidden = false;
+      urStatus.textContent = "Ligne traitée : l'article est validé.";
+    }
   });
 
   window.addEventListener("pageshow", function () {

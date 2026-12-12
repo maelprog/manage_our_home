@@ -14,13 +14,16 @@
 //! Each line is a `<details>`: closed, its summary (name, category,
 //! quantity, merge or new line, price); open, its fields. A line in error
 //! comes back open. A box before it, ticked, takes it into the import.
-//! « Ajouter une ligne manquante » adds one, by hand. No JavaScript is
+//! « Ajouter une ligne manquante » adds one, by hand; with the script, a
+//! touch on a line the ticket gave unread fills it (#1122). No JavaScript is
 //! needed; `Script::ReceiptImport` counts again what will be imported as
 //! the boxes and the prices change.
 //!
 //! The lot is all or nothing on apps/api's side: the lines are checked here
 //! first (`build_import`), then their merges against the family's stock
 //! (`unmergeable`), so that the error shows on its line.
+
+use std::collections::BTreeSet;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -97,6 +100,9 @@ pub(crate) struct Review {
     /// The lines of the ticket apps/api could not read whole, as printed:
     /// listed, never imported (#1103).
     pub unreadable: Vec<String>,
+    /// Of `unreadable`, by index, those an article was added for by hand
+    /// and sent with « Valider » (#1122): shown « Traitée ».
+    pub unreadable_done: BTreeSet<usize>,
     pub to_budget: bool,
     /// `None`: « Personne ».
     pub paid_by: Option<Uuid>,
@@ -168,6 +174,42 @@ pub(crate) fn parse_price(s: &str) -> Result<Option<i64>, LineError> {
         Ok(cents) => Ok(Some(cents)),
         Err(EntryFormError::AmountTooLarge) => Err(LineError::PriceTooLarge),
         Err(_) => Err(LineError::PriceInvalid),
+    }
+}
+
+/// What touching a line not read puts in « Ajouter une ligne manquante »
+/// (#1122): its name, and the price for the budget, as typed (`2,35`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Prefill {
+    pub name: String,
+    pub price: String,
+}
+
+/// The `Prefill` of a line not read, as printed. The ticket's columns are runs of spaces: the words are kept, one space
+/// between them. A last word that reads as a price — digits, a comma or a
+/// point, two digits, a euro sign after it or not — is taken off the name
+/// and becomes the price; anything else (a letter O for a zero, a discount
+/// below zero, no cents) leaves the text whole and no price.
+pub(crate) fn prefill(raw: &str) -> Prefill {
+    let mut words: Vec<&str> = raw.split_whitespace().collect();
+    if words.last() == Some(&"€") {
+        words.pop();
+    }
+    let price = words.last().and_then(|w| {
+        let w = w.strip_suffix('€').unwrap_or(w);
+        let (euros, cents) = w.split_once([',', '.'])?;
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(euros) && digits(cents) && cents.len() == 2).then(|| format!("{euros},{cents}"))
+    });
+    match price {
+        Some(price) => Prefill {
+            name: words[..words.len() - 1].join(" "),
+            price,
+        },
+        None => Prefill {
+            name: raw.split_whitespace().collect::<Vec<_>>().join(" "),
+            price: String::new(),
+        },
     }
 }
 
@@ -265,6 +307,7 @@ pub(crate) fn from_analysis(analysis: &ReceiptAnalysis, choices: &BudgetChoices)
         total_mismatch: analysis.total_mismatch,
         ticket_discount_cents: analysis.ticket_discount_cents.min(0),
         unreadable: analysis.unreadable.clone(),
+        unreadable_done: BTreeSet::new(),
         to_budget: choices.to_budget,
         paid_by: choices.paid_by,
         lines,
@@ -314,10 +357,16 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
     let mut fields: BTreeMap<usize, BTreeMap<&str, &str>> = BTreeMap::new();
     let mut added: BTreeMap<&str, &str> = BTreeMap::new();
     let mut unreadable = Vec::new();
+    // The lines not read already added (#1122), by index.
+    let mut done = BTreeSet::new();
     for (key, value) in pairs {
         // The lines not read: one field each, all of them, in order.
         if key == "unreadable" {
             unreadable.push(value.clone());
+            continue;
+        }
+        if key == "unreadable_done" {
+            done.extend(value.trim().parse::<usize>());
             continue;
         }
         let slot = match key.split_once('.') {
@@ -353,7 +402,17 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
             included: f.contains_key("include"),
         })
         .collect();
-    if added.get("name").is_some_and(|n| !n.trim().is_empty()) {
+    let has_added = added.get("name").is_some_and(|n| !n.trim().is_empty());
+    // The line not read the line added by hand was filled from: done once
+    // sent with a name.
+    if has_added {
+        done.extend(
+            page.get("unreadable_pick")
+                .and_then(|v| v.trim().parse::<usize>().ok()),
+        );
+    }
+    done.retain(|i| *i < unreadable.len());
+    if has_added {
         lines.push(ReviewLine {
             label: String::new(),
             confidence: ReceiptConfidence::Exact,
@@ -385,6 +444,7 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
             .filter(|d| *d <= 0)
             .unwrap_or(0),
         unreadable,
+        unreadable_done: done,
         to_budget: reaches_budget && page.contains_key("to_budget"),
         paid_by: if reaches_budget {
             read_id(page.get("paid_by").copied())
@@ -592,7 +652,7 @@ pub(crate) fn expenses_left(amounts: &[i64], discount_cents: i64) -> usize {
         .count()
 }
 
-/// The sentence under the lines, above « Importer ».
+/// The sentence under the lines, above « Valider ».
 pub(crate) fn summary_text(tally: &Tally, to_budget: bool) -> String {
     let n = tally.articles;
     if n == 0 {
@@ -929,6 +989,31 @@ fn payer_select(members: Option<&[GroupMember]>, selected: Option<Uuid>) -> Stri
     format!(r#"<label>Payé par<select name="paid_by">{options}</select></label>"#)
 }
 
+/// One line of the ticket not read (#1122), as printed. Without a script,
+/// its text; `Script::ReceiptImport` shows instead the button that fills
+/// « Ajouter une ligne manquante » from it (`prefill`), and the « − » that
+/// takes that back. A line already added is « Traitée », and says so
+/// through the form.
+fn unread_row(i: usize, line: &str, done: bool) -> String {
+    let text = html_escape(line);
+    let traitee = format!("{} Traitée", icon(Icon::Check));
+    if done {
+        return format!(
+            r#"<li class="ur-done"><span class="ur-text"><code>{text}</code></span><span class="badge ok">{traitee}</span><input type="hidden" name="unreadable_done" value="{i}"/></li>
+"#
+        );
+    }
+    let fill = prefill(line);
+    format!(
+        r#"<li data-ur="{i}"><span class="ur-text"><code>{text}</code></span><span class="badge ok" data-ur-done hidden>{traitee}</span><button type="button" class="ur-pick" hidden aria-label="Ajouter la ligne {text}" data-ur-pick data-name="{name}" data-price="{price}"><span class="ur-raw"><code>{text}</code></span><span class="badge soon" data-ur-pending hidden>En cours d'ajout</span><span class="ur-go">Ajouter {plus}</span></button><button type="button" class="secondary" hidden aria-label="Annuler l'ajout de {text}" data-ur-undo>{minus}</button></li>
+"#,
+        name = html_escape(&fill.name),
+        price = html_escape(&fill.price),
+        plus = icon(Icon::Plus),
+        minus = icon(Icon::Minus),
+    )
+}
+
 /// The page under the header. `budget`: what the budget's fields offer, for
 /// a member who reaches it; `None` draws none of them.
 pub(crate) fn page_body(
@@ -972,15 +1057,24 @@ pub(crate) fn page_body(
         let rows: String = review
             .unreadable
             .iter()
-            .map(|line| {
-                format!(
-                    r#"<li class="list-row ur"><span class="ur-ic">{warning}</span><span class="what"><code>{line}</code><span class="muted">Lu sans prix : le prix n'a pas été reconnu.</span></span><span class="badge late">Non reconnu</span></li>
-"#,
-                    warning = icon(Icon::Warning),
-                    line = html_escape(line),
-                )
-            })
+            .enumerate()
+            .map(|(i, line)| unread_row(i, line, review.unreadable_done.contains(&i)))
             .collect();
+        // The gap of the total, recalled where the lines that may explain
+        // it are (#1122).
+        let gap = match (review.total_cents, review.total_mismatch) {
+            (Some(total), Some(gap)) if gap != 0 => format!(
+                "\n<p class=\"muted\">Écart de total : le ticket indique {}, les lignes lues font {}{}. Ces lignes peuvent l'expliquer.</p>",
+                format_euros(total as f64 / 100.0),
+                format_euros(total.saturating_sub(gap) as f64 / 100.0),
+                if discount != 0 {
+                    ", remise carte déduite"
+                } else {
+                    ""
+                },
+            ),
+            _ => String::new(),
+        };
         (
             format!(
                 r##"<p class="notice warning" role="status">{unread} {noun} du ticket {verb} pas pu être {read} en entier et {imported}. <a href="#lignes-non-reconnues">Voir les lignes non reconnues</a></p>
@@ -988,11 +1082,14 @@ pub(crate) fn page_body(
             ),
             format!(", {unread} non reconnue{s}"),
             format!(
-                r#"<section class="unread-lines" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">{unread}</span></h2>
-<p class="muted">Ces articles figurent sur le ticket, mais sans prix lisible : ils ne seront pas importés. Ajoutez-les ci-dessous si vous les voulez.</p>
-<ul class="list">
-{rows}</ul></section>
-"#
+                r#"<section class="unread-lines" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">{warning} Lignes non reconnues <span class="badge soon">{unread}</span></h2>
+<p class="muted">Ces lignes du ticket n'ont pas pu être lues. <span data-ur-nojs>Elles ne seront pas importées : ajoutez celles que vous voulez ci-dessous.</span><span data-ur-js hidden>Touchez-en une pour l'ajouter à la main.</span></p>{gap}
+<ul>
+{rows}</ul>
+<input type="hidden" name="unreadable_pick" value="" data-ur-index/>
+<p class="sr-only" role="status" aria-live="polite" data-ur-status></p></section>
+"#,
+                warning = icon(Icon::Warning),
             ),
         )
     };
@@ -1076,12 +1173,12 @@ pub(crate) fn page_body(
 <input type="hidden" name="ticket_discount_cents" value="{discount}"/>
 {unreadable_fields}<ul class="list">
 {lines}{discount_row}</ul>
-{unread_section}<details><summary>{plus} Ajouter une ligne manquante</summary>
+{unread_section}<details data-review-add><summary>{plus} Ajouter une ligne manquante</summary>
 <div class="rl-body"><label>Nom<input type="text" name="name.new"/></label><div class="pair"><label>Quantité<input type="number" step="any" name="quantity.new" value="1"/></label><label>Unité<input type="text" name="unit.new" placeholder="unité si vide (ex. kg, L)" list="units"/></label></div>{added_price}</div>
 </details>
 {budget_block}<p class="muted" data-review-summary aria-live="polite">{summary}</p>
 <p class="status sr-only" role="status" aria-live="polite" data-busy-status data-review-status></p>
-<button type="submit" data-busy-label="Importer">Importer</button>
+<button type="submit" data-busy-label="Valider">Valider</button>
 {units}{places}
 </form>
 </section>
@@ -1328,6 +1425,7 @@ mod tests {
             total_mismatch: None,
             ticket_discount_cents: 0,
             unreadable: Vec::new(),
+            unreadable_done: BTreeSet::new(),
             to_budget,
             paid_by: None,
             lines,
@@ -2103,11 +2201,8 @@ mod tests {
         assert!(html.contains("Ticket du 28/11/2026 · SUPER U"));
         assert!(html.contains("3 lignes lues. Touchez une ligne pour la corriger"));
         assert_eq!(html.matches(r#"<li class="list-row rl">"#).count(), 3);
-        assert_eq!(
-            html.matches("<details>").count(),
-            4,
-            "three lines and the one to add"
-        );
+        assert_eq!(html.matches("<details>").count(), 3, "three lines");
+        assert_eq!(html.matches("<details data-review-add>").count(), 1);
         assert!(!html.contains("<details open>"));
         assert!(html.contains(
             r#"<input type="checkbox" name="include.0" value="1" checked/><span class="sr-only">Importer Lait &lt;demi&gt;</span>"#
@@ -2384,9 +2479,9 @@ mod tests {
         ), "{html}");
         assert!(html.contains("2 lignes lues, 2 non reconnues. Touchez une ligne"));
         assert!(html.contains(
-            r#"<section class="unread-lines" id="lignes-non-reconnues" aria-labelledby="ur-h"><h2 id="ur-h">Lignes non reconnues <span class="badge late">2</span></h2>"#
+            r#"<section class="unread-lines" id="lignes-non-reconnues" aria-labelledby="ur-h">"#
         ));
-        assert_eq!(html.matches(r#"<li class="list-row ur">"#).count(), 2);
+        assert_eq!(html.matches(r#"<span class="ur-text">"#).count(), 2);
         assert!(html.contains("<code>BAGUETTE TRADITION</code>"));
         assert!(html.contains("<code>FROMAGE &lt;RAPE&gt;</code>"));
         assert!(!html.contains("<RAPE>"));
@@ -2459,8 +2554,10 @@ mod tests {
         let html = body(&review, &[], Some(&options()));
         let notice = html.find(&format!("{NONE}>{TEXT}")).expect("shown");
         assert!(notice < html.find("3 lignes lues").unwrap());
-        // « Importer » stays a button the form can send without a script.
-        assert!(html.contains(r#"<button type="submit" data-busy-label="Importer">"#));
+        // « Valider » stays a button the form can send without a script.
+        assert!(
+            html.contains(r#"<button type="submit" data-busy-label="Valider">Valider</button>"#)
+        );
     }
 
     #[test]
@@ -2560,6 +2657,195 @@ mod tests {
         let back = parse_review(&pairs, true);
         assert_eq!(back.unreadable, review.unreadable);
         assert_eq!(back.ticket_discount_cents, -240);
+    }
+
+    // -- the lines not read, added by hand (#1122) -------------------------
+
+    fn filled(name: &str, price: &str) -> Prefill {
+        Prefill {
+            name: name.into(),
+            price: price.into(),
+        }
+    }
+
+    #[test]
+    fn a_line_not_read_with_a_price_at_its_end_gives_the_name_and_the_price() {
+        assert_eq!(prefill("PAIN DE MIE 2,35"), filled("PAIN DE MIE", "2,35"));
+        // A point before the cents is written with a comma, as typed.
+        assert_eq!(
+            prefill("YAOURT NAT BIO X8 3.60"),
+            filled("YAOURT NAT BIO X8", "3,60")
+        );
+        assert_eq!(
+            prefill("Prix en baisse 6,02"),
+            filled("Prix en baisse", "6,02")
+        );
+        // The ticket's columns are spaces: the name keeps one between words.
+        assert_eq!(
+            prefill("  CAFE    MOULU        12,89 "),
+            filled("CAFE MOULU", "12,89")
+        );
+        // The euro sign after the price, against it or apart.
+        assert_eq!(prefill("CAFE MOULU 2,89 €"), filled("CAFE MOULU", "2,89"));
+        assert_eq!(prefill("CAFE MOULU 2,89€"), filled("CAFE MOULU", "2,89"));
+        // A price alone leaves the name to type.
+        assert_eq!(prefill("2,35"), filled("", "2,35"));
+    }
+
+    #[test]
+    fn a_line_not_read_without_a_price_to_read_is_the_name_whole() {
+        // A letter O for a zero: no price, the text kept as printed.
+        assert_eq!(
+            prefill("SALADE BATAVIA              1,1O"),
+            filled("SALADE BATAVIA 1,1O", "")
+        );
+        assert_eq!(prefill("FROMAGE RAPE"), filled("FROMAGE RAPE", ""));
+        // A discount is no price of an article.
+        assert_eq!(
+            prefill("REMISE FIDELITE -1,00"),
+            filled("REMISE FIDELITE -1,00", "")
+        );
+        // No cents, three decimals, or glued to the name: no price.
+        assert_eq!(prefill("LOT DE 3"), filled("LOT DE 3", ""));
+        assert_eq!(prefill("FARINE 1,000"), filled("FARINE 1,000", ""));
+        assert_eq!(prefill("FARINE1,05"), filled("FARINE1,05", ""));
+        assert_eq!(prefill("   "), filled("", ""));
+    }
+
+    /// The lines not read an article was added for come back « Traitée »:
+    /// those already marked, and the one being added once it has a name.
+    #[test]
+    fn the_lines_not_read_already_added_read_back() {
+        let posted = |extra: &[(&str, &str)]| {
+            let mut list = vec![
+                ("unreadable", "BAGUETTE"),
+                ("unreadable", "FROMAGE RAPE"),
+                ("unreadable", "PAIN 2,35"),
+                ("unreadable_done", "2"),
+            ];
+            list.extend_from_slice(extra);
+            parse_review(&pairs(&list), true).unreadable_done
+        };
+        assert_eq!(
+            posted(&[("unreadable_pick", "0"), ("name.new", "Baguette")]),
+            BTreeSet::from([0, 2])
+        );
+        // No name: nothing added, the line touched is not done.
+        assert_eq!(
+            posted(&[("unreadable_pick", "0"), ("name.new", " ")]),
+            BTreeSet::from([2])
+        );
+        // Empty, not a number, or past the lines: nothing.
+        for pick in ["", "x", "3"] {
+            assert_eq!(
+                posted(&[("unreadable_pick", pick), ("name.new", "Baguette")]),
+                BTreeSet::from([2]),
+                "{pick}"
+            );
+        }
+        assert_eq!(posted(&[("unreadable_done", "9")]), BTreeSet::from([2]));
+    }
+
+    #[test]
+    fn each_line_not_read_is_a_button_that_fills_the_line_to_add() {
+        let mut review = with_unread_and_discount();
+        review.unreadable = vec!["PAIN DE MIE 2,35".into(), "FROMAGE <RAPE>".into()];
+        let html = body(&review, &[], Some(&options()));
+        // The heading counts them; the gap of the total is recalled.
+        assert!(
+            html.contains(r#"<h2 id="ur-h"><svg class="icon""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"Lignes non reconnues <span class="badge soon">2</span></h2>"#),
+            "{html}"
+        );
+        assert!(html.contains(
+            "<p class=\"muted\">Écart de total : le ticket indique 15,00 €, les lignes lues font 14,28 €, remise carte déduite. Ces lignes peuvent l'expliquer.</p>"
+        ), "{html}");
+        // Without a script, the text alone; the script shows the buttons.
+        assert!(html.contains(r#"<span class="ur-text"><code>PAIN DE MIE 2,35</code></span>"#));
+        assert!(html.contains(
+            r#"<button type="button" class="ur-pick" hidden aria-label="Ajouter la ligne PAIN DE MIE 2,35" data-ur-pick data-name="PAIN DE MIE" data-price="2,35">"#
+        ), "{html}");
+        assert!(html.contains(
+            r#"<button type="button" class="secondary" hidden aria-label="Annuler l'ajout de PAIN DE MIE 2,35" data-ur-undo>"#
+        ), "{html}");
+        // Escaped, in the text as in the attributes.
+        assert!(html.contains(r#"data-name="FROMAGE &lt;RAPE&gt;" data-price="">"#));
+        assert!(!html.contains("<RAPE>"));
+        assert_eq!(html.matches("data-ur-pick ").count(), 2);
+        // The line being added, by its index; « Ajouter une ligne
+        // manquante » found by the script; a status of its own.
+        assert!(html
+            .contains(r#"<input type="hidden" name="unreadable_pick" value="" data-ur-index/>"#));
+        assert!(html.contains("<details data-review-add>"), "{html}");
+        assert!(html.contains(
+            r#"<p class="sr-only" role="status" aria-live="polite" data-ur-status></p>"#
+        ));
+        // After the lines read, before the line to add.
+        let at = |needle: &str| html.find(needle).unwrap();
+        assert!(at("<section class=\"unread-lines\"") < at("Ajouter une ligne manquante"));
+        assert!(at("</ul>\n<section class=\"unread-lines\"") > 0);
+        // Every hook the script reads.
+        let script = super::super::receipt::IMPORT_SCRIPT;
+        for hook in [
+            "data-review-add",
+            "data-ur-index",
+            "data-ur-status",
+            "data-ur-pick",
+            "data-ur-undo",
+            "data-ur-pending",
+            "data-ur-done",
+            "data-ur-js",
+            "data-ur-nojs",
+            "li[data-ur]",
+            "ur-text",
+            "ur-go",
+            "ur-done",
+        ] {
+            let in_page = hook.strip_prefix("li[").map_or(hook.to_string(), |h| {
+                format!("<li {}=", h.trim_end_matches(']'))
+            });
+            assert!(html.contains(&in_page), "{hook} not in the page");
+            assert!(script.contains(hook), "{hook} not read by the script");
+        }
+        // No gap: no word of it.
+        review.total_mismatch = None;
+        let html = body(&review, &[], Some(&options()));
+        assert!(!html.contains("Écart de total"));
+    }
+
+    #[test]
+    fn a_line_not_read_already_added_is_shown_done_and_rides_along() {
+        let mut review = with_unread_and_discount();
+        review.unreadable_done = BTreeSet::from([1]);
+        let html = body(&review, &[], Some(&options()));
+        assert!(html.contains(
+            r#"<li class="ur-done"><span class="ur-text"><code>FROMAGE &lt;RAPE&gt;</code></span><span class="badge ok"><svg"#
+        ), "{html}");
+        assert!(html.contains(r#"<input type="hidden" name="unreadable_done" value="1"/>"#));
+        // Nothing to add any more: no button on it.
+        assert_eq!(html.matches("data-ur-pick ").count(), 1);
+        assert!(!html.contains("Ajouter la ligne FROMAGE"));
+        // Back through the form, still done.
+        let mut pairs = Vec::new();
+        for input in html.split("<input type=\"hidden\" ").skip(1) {
+            let input = input.split('>').next().unwrap();
+            let field = |name: &str| {
+                input
+                    .split(&format!("{name}=\""))
+                    .nth(1)
+                    .map(|v| v.split('"').next().unwrap().to_string())
+            };
+            if let (Some(name), Some(value)) = (field("name"), field("value")) {
+                pairs.push((name, value));
+            }
+        }
+        assert_eq!(
+            parse_review(&pairs, true).unreadable_done,
+            BTreeSet::from([1])
+        );
     }
 
     /// The lines not read and the discount come back with the page.
