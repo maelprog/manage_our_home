@@ -1067,7 +1067,7 @@ input.picked { border-color: var(--accent); background: var(--accent-soft); }
 .unread-lines li { display: flex; align-items: center; gap: var(--s2x); min-height: var(--s12); }
 .unread-lines li + li { border-top: 1px solid var(--line); }
 .ur-text, .ur-raw { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.ur-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); padding: var(--s2x) 0; border: 0; background: none; color: var(--fg); font-weight: 400; text-align: left; }
+.ur-pick { flex: 1; min-width: 0; min-height: var(--s12); display: flex; align-items: center; gap: var(--s3); padding: var(--s2x) 0; border: 0; background: none; color: var(--fg); font-weight: 400; text-align: left; }
 .ur-pick:hover { background: var(--hover); }
 .ur-go { display: inline-flex; align-items: center; gap: var(--s1); color: var(--accent); font-size: var(--t-sm); font-weight: 600; white-space: nowrap; }
 li.ur-pending .ur-pick { padding-inline: var(--s2x); background: var(--accent-soft); cursor: default; }
