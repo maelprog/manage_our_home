@@ -1245,6 +1245,7 @@ textarea[data-count] { resize: vertical; }
 .tbox .end { position: absolute; inset-block: 0; right: 0; width: var(--s12); padding: 0; border: 0; background: none; color: var(--muted); }
 .tbox .end:hover { background: none; color: var(--fg); }
 .tbox [aria-expanded="true"] svg { transform: rotate(180deg); }
+.tbox .picked { font-weight: 600; }
 .tbox [aria-invalid="true"] { border-color: var(--error); }
 .combo-list .sep { min-height: 0; height: 1px; padding: 0; background: var(--line); cursor: default; }
 .combo-list .msg { cursor: default; color: var(--muted); font-size: var(--t-sm); }

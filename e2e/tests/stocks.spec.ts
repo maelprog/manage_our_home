@@ -770,7 +770,7 @@ test.describe("Stocks — type d'article (#1135)", () => {
     await registerAndLogin(page, "e2e-sttypenojs", "Type Without Script");
     await createGroup(page, "Famille Types Sans Script");
     await page.goto("/stocks/new");
-    const field = page.getByLabel("Type d'article");
+    const field = page.getByLabel("Type d'article", { exact: true });
     await expect(field).toHaveAttribute("list", "types");
     await expect(page.locator("#types option").first()).toHaveAttribute("value", "Non alimentaire");
 
