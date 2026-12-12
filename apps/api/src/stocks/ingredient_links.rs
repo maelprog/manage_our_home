@@ -32,11 +32,22 @@ use crate::recipes::taxonomy::{normalize, taxonomy, TagId, Taxonomy};
 use crate::stocks::can_modify;
 use crate::AppState;
 
-/// The most links a family holds. A link is only needed for an article no
-/// category recognizes, and a household's stock counts on the order of a
-/// hundred distinct articles: 200 leaves room for every one of them and
-/// bounds what one family stores. Replacing a link never counts.
-pub const LINKS_MAX: i64 = 200;
+/// The most links a family holds. Since #1135 every article added or
+/// edited with a type writes the link of its name, the scan's proposal
+/// included, and a link outlives its article: the links count the distinct
+/// names a family ever typed, where its stock holds on the order of a
+/// hundred at a time. 1 000 leaves years of that; the bound itself is set
+/// by memory. Every display of `/stocks/new` and `/stocks/:id/edit` reads
+/// the whole list (`GET …/ingredient-links`, for the datalist), and the
+/// stock loaders hold every key ([`family_links`]). A link weighs at most
+/// about 1.6 KB in that answer (a name of [`LINK_NAME_MAX`] characters each
+/// escaped to 6 bytes, the taxonomy's longest id, 127 bytes, and French
+/// name, 144 bytes): 1 000 make an answer of about 1.6 MB, a few MiB once
+/// parsed, against the tens of MiB the api (256 Mi) and web (448 Mi) pods
+/// keep beyond the worst cases their limits count
+/// (`apps/manage-our-home/base/{api,web}.yaml`, branch `deploy`). Replacing
+/// a link never counts.
+pub const LINKS_MAX: i64 = 1000;
 
 /// The link that says an article is no food (#1134): lessive, piles. Not
 /// an Open Food Facts id — those all read `en:…` — so never mistaken for a
