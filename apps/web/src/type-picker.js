@@ -10,7 +10,10 @@
 //   répond ;
 // - ↓ ouvre et descend, ↑ monte, Début et Fin, Entrée choisit, Échap ferme
 //   et rend la valeur d'avant la frappe ; le focus reste dans le champ
-//   (`aria-activedescendant`) ;
+//   (`aria-activedescendant`). Après une frappe, l'option active est le
+//   premier type trouvé : Entrée le choisit, « Non alimentaire » ne se
+//   choisit qu'aux flèches ou au pointeur ; tant que rien n'est trouvé,
+//   Entrée n'envoie pas le formulaire ;
 // - le choix remplit le champ et l'id caché `item_type_tag` ; ✕ vide les
 //   deux, ▾ ouvre la liste ; quitter le champ garde le type choisi, ou
 //   celui dont le nom a été tapé en entier ;
@@ -41,6 +44,7 @@
   var query = "";
   var open = false;
   var cur = -1;
+  var moved = false; // les flèches ont déplacé l'option active depuis la frappe
   var phase = "idle"; // idle | loading | ok | error
   var results = [];
   var timer = 0;
@@ -252,7 +256,8 @@
         if (mine !== asked) return;
         results = (body && body.results) || [];
         phase = "ok";
-        if (cur >= options().length) cur = 0;
+        if (!moved) cur = results.length ? 1 : -1;
+        else if (cur >= options().length) cur = 0;
         render();
         var n = results.length;
         say(n === 0 ? "Aucun résultat pour « " + term + " »" : n + (n > 1 ? " résultats" : " résultat"));
@@ -270,7 +275,8 @@
     query = input.value;
     hidden.value = "";
     open = true;
-    cur = 0;
+    cur = query.trim() ? -1 : 0;
+    moved = false;
     settled();
     ends();
     full();
@@ -284,6 +290,7 @@
 
   input.addEventListener("keydown", function (event) {
     var n = options().length;
+    if (/^(Arrow(Down|Up)|Home|End)$/.test(event.key)) moved = true;
     if (event.key === "ArrowDown") {
       if (!open) {
         open = true;
@@ -295,6 +302,10 @@
     else if (event.key === "Enter" && open && cur >= 0) {
       event.preventDefault();
       choose(cur);
+      return;
+    } else if (event.key === "Enter" && open && query.trim()) {
+      // La recherche n'a encore rien trouvé : pas d'envoi à moitié tapé.
+      event.preventDefault();
       return;
     } else if (event.key === "Escape" && open) {
       event.preventDefault();

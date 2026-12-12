@@ -755,11 +755,42 @@ test.describe("Stocks — type d'article (#1135)", () => {
       ),
     ).toBeVisible();
 
-    // Nothing found is said, and the form stays sendable without a type.
+    // Typed text: Entrée takes the first type found, not « Non alimentaire »,
+    // which the arrows still reach.
+    await page.goto("/stocks/new");
+    await field.fill("crèmes épai");
+    await expect(page.locator("#item-type-live")).toHaveText(/résultats?$/);
+    await expect(field).toHaveAttribute("aria-activedescendant", "types-list-o1");
+    const first = (await list.getByRole("option").nth(1).innerText()).trim();
+    await page.keyboard.press("Enter");
+    await expect(list).toBeHidden();
+    await expect(field).toHaveValue(first);
+    await expect(field).toHaveClass(/picked/);
+    await field.fill("crèmes épai");
+    await expect(page.locator("#item-type-live")).toHaveText(/résultats?$/);
+    await page.keyboard.press("ArrowUp");
+    await expect(field).toHaveAttribute("aria-activedescendant", "types-list-o0");
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue("Non alimentaire");
+
+    // Nothing found is said, Entrée sends nothing, and the form stays
+    // sendable without a type.
     await page.goto("/stocks/new");
     await field.fill("xyzzy");
     await expect(list.getByText("Aucun type pour « xyzzy »")).toBeVisible();
     await expect(page.locator("#item-type-live")).toHaveText("Aucun résultat pour « xyzzy »");
+    await expect(field).not.toHaveAttribute("aria-activedescendant", /.*/);
+    const posted = page
+      .waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/stocks/new", {
+        timeout: 1000,
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    await page.keyboard.press("Enter");
+    expect(await posted).toBe(false);
+    await expect(field).toHaveValue("xyzzy");
   });
 
   test("without JavaScript, the datalist suggests and a name no type bears is refused", async ({
