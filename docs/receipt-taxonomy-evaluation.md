@@ -26,8 +26,10 @@ distincts**, étiquetés à la main.
 Chaque libellé porte la ou les catégories de la taxonomie embarquée
 (`data/off-categories-fr.tsv.gz`, Open Food Facts) qu'il désigne, ou `-` :
 **47 libellés alimentaires, 14 « aucune »** (bricolage, sport, hygiène,
-papier, un sachet à TVA 20 % non identifié). Aucune donnée personnelle :
-le libellé seul, ni magasin ni prix.
+papier, un sachet à TVA 20 % non identifié). Chaque ligne donne le
+libellé et sa source — le cas du corpus (enseigne et date d'achat, déjà
+dans `corpus/`) ou le ticket inventé — ; ni prix, ni donnée qui désigne le
+client.
 
 Étiquetage tranché par moi, à vérifier : `PYROS B.NRJ POMME CA` lu comme une
 boisson énergisante (TVA 5,5 %, 0,99 €) ; `SACHET MAOCROQUI 2` (TVA 20 %)
