@@ -758,6 +758,15 @@ en:grenaille-potatoes\ten:potatoes\tPomme de terre Grenaille
         );
         // A word is used once.
         assert_eq!(names.suggest(&t, &words("pomme"), false), None);
+        // `lai`, read as a truncation, stands for `lait` and for `laitier`,
+        // never for both: one word of the label covers one word of a name.
+        let tsv = format!("{FIXTURE}en:whey-drinks\t\tLait laitier\n");
+        let wide = Taxonomy::parse(&tsv);
+        let wide_names = Names::new(&wide, &tsv, "");
+        assert_eq!(
+            wide_names.suggest(&wide, &words("lai"), true),
+            Some(tag(&wide, "en:milks"))
+        );
         // A truncation, a typo: only when fuzzy.
         assert_eq!(
             names.suggest(&t, &words("lait demi ecr"), false),
