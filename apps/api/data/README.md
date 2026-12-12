@@ -57,3 +57,12 @@ printed), stands for itself, or stands for a word the taxonomy's names do
 not use.
 
 **Origin.** Written for manage_our_home, not taken from Open Food Facts.
+
+## `measure_off_search.py`
+
+Not embedded: a measurement script for `docs/receipt-taxonomy-evaluation.md`
+(#1129). Run by hand, it asks Open Food Facts' text search for each label of
+`tests/fixtures/receipts/taxonomy-labels.tsv` (10 requests a minute, the
+label alone) and writes `tests/fixtures/receipts/taxonomy-off-search.tsv`,
+which `tests/receipt_taxonomy.rs` scores offline: no test calls Open Food
+Facts.
