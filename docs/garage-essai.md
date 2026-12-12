@@ -67,9 +67,9 @@ docker run -d --name garage --read-only --cap-drop ALL \
 ```
 
 Le volume doit appartenir à l'uid 1000. Au premier démarrage, les journaux
-disent `Creating default access key` puis `Creating default bucket
-`manage-our-home``. Un redémarrage, y compris après un `docker kill`
-(SIGKILL), rouvre la base sans rien recréer, et un objet posé avant reste
+disent `Creating default access key` puis
+`` Creating default bucket `manage-our-home` ``. Un redémarrage, y compris
+après un `docker kill` (SIGKILL), rouvre la base sans rien recréer, et un objet posé avant reste
 listé.
 
 Les contraintes du pod MinIO sont reprises : racine en lecture seule,
