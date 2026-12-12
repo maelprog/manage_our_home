@@ -34,7 +34,9 @@ client.
 Étiquetage tranché par moi, à vérifier : `PYROS B.NRJ POMME CA` lu comme une
 boisson énergisante (TVA 5,5 %, 0,99 €) ; `SACHET MAOCROQUI 2` (TVA 20 %)
 compté « aucune » ; `Crème fraîche fleure` (fleurette, liquide) rangé en
-`en:unfermented-creams`, pas en crème épaisse.
+`en:unfermented-creams` ou `fr:cremes-fleurettes`, pas en crème épaisse ;
+`Poitrine fumée` accepte `en:smoked-bacon`, `en:pork-belly` et
+`en:smoked-pork-belly`.
 
 ### Score
 
@@ -65,9 +67,9 @@ figées.
 | 2a mots en désordre | 42 (68,9 %) | 29 | 6 | 7 (11,5 %) | 7 | 12 |
 | 2b 2a + troncature / 1 faute | 42 (68,9 %) | 30 | 5 | 7 (11,5 %) | 7 | 12 |
 | 2c 2b + abréviations in-sample | 41 (67,2 %) | 31 | 3 | 7 (11,5 %) | 8 | 12 |
-| 4a OFF, libellé imprimé | 27 (44,3 %) | 10 | 2 | 15 (24,6 %) | 20 | 14 |
-| 4a OFF, sans quantité | 29 (47,5 %) | 14 | 3 | 12 (19,7 %) | 18 | 14 |
-| 4a base, sinon OFF | 32 (52,5 %) | 24 | 3 | 5 (8,2 %) | 15 | 14 |
+| 4a OFF, libellé imprimé | 27 (44,3 %) | 11 | 2 | 14 (23,0 %) | 20 | 14 |
+| 4a OFF, sans quantité | 29 (47,5 %) | 15 | 3 | 11 (18,0 %) | 18 | 14 |
+| 4a base, sinon OFF | 32 (52,5 %) | 25 | 3 | 4 (6,6 %) | 15 | 14 |
 | plafond (étalon) | 47 (77,0 %) | 47 | 0 | 0 | 0 | 14 |
 
 Le plafond est 77,0 % : 14 libellés sur 61 ne sont pas des aliments.
@@ -186,18 +188,18 @@ Search-a-licious. Constat du 2026-12-12 : `/cgi/search.pl` répond **503,
 anonyme ; la mesure a donc utilisé `search.openfoodfacts.org` (Search-a-
 licious), dont la page de l'API ne donne pas de limite propre.
 
-Résultats (sans quantité) : 29 rattachés (47,5 %), **12 faux (19,7 %)**.
-Le libellé imprimé fait pire (15 faux) : `LAIT DEMI ECREME 1L` y donne des
+Résultats (sans quantité) : 29 rattachés (47,5 %), **11 faux (18,0 %)**.
+Le libellé imprimé fait pire (14 faux) : `LAIT DEMI ECREME 1L` y donne des
 penne. La recherche est un ET de tous les mots : **33 des 61 libellés
 imprimés n'ont aucun résultat** (30 sans leurs quantités) (abréviations, marques de distributeur,
 troncatures : `CAR OLIVES VERTES`, `Saucisson sec pur po`,
 `Butternut vrac`).
 
-Les 12 faux se répartissent ainsi (lecture de ma part) :
+Les 11 faux se répartissent ainsi (lecture de ma part) :
 
-- 4 catégories **plus précises** que l'étalon, probablement justes mais
+- 3 catégories **plus précises** que l'étalon, probablement justes mais
   non vérifiables sur le libellé (`en:smoked-salmons-from-farming`,
-  `en:smoked-pork-belly`, `en:refrigerated-chocolate-creamy-puddings`,
+  `en:refrigerated-chocolate-creamy-puddings`,
   `en:grated-emmentaler`) ;
 - 7 catégories d'un **autre axe** — mode de conservation ou de vente —
   qui ne sont pas des ancêtres de la catégorie juste dans la taxonomie
@@ -210,8 +212,8 @@ Le premier produit trouvé n'est pas le produit acheté : ses catégories
 portent ses particularités (élevage, UHT, surgelé), que le libellé n'affirme
 pas.
 
-**Combinée** (base, sinon OFF) : 32 rattachés (52,5 %), 5 faux (8,2 %),
-11 libellés de plus que la base pour 4 faux de plus.
+**Combinée** (base, sinon OFF) : 32 rattachés (52,5 %), 4 faux (6,6 %),
+11 libellés de plus que la base pour 3 faux de plus.
 
 **Débit** : 10 requêtes/min par IP pour tout le serveur. Un ticket de
 30 articles dont 20 sans catégorie, c'est 2 minutes d'attente pour un seul
@@ -280,7 +282,7 @@ Conditions pour limiter les faux, à intégrer à l'implémentation :
 
 - 2c, étendre la table d'abréviations depuis les libellés observés : rien
   gagné sur ce jeu, même mesuré in-sample ;
-- 4a, recherche OFF : 19,7 % de faux seule, 8,2 % en complément pour 11
+- 4a, recherche OFF : 18,0 % de faux seule, 6,6 % en complément pour 11
   libellés de plus, un débit de 10/min incompatible avec un import, et un
   transfert de données à un tiers ;
 - 4b, export OFF : plusieurs Go, même défaut que 4a ;
