@@ -714,6 +714,47 @@ async fn a_non_food_product_gets_no_category_date(db: PgPool) {
     assert_eq!(body["expires_on_category"], "Yaourts", "{body}");
 }
 
+/// Issue #1135: a known product comes with the type the form proposes —
+/// its most specific category the taxonomy knows, or the family's link for
+/// its name, which comes first; a product whose categories the taxonomy
+/// does not know names the last one; no product, no type.
+#[sqlx::test]
+async fn a_known_product_comes_with_the_type_to_propose(db: PgPool) {
+    let (router, _) = router_with_off(db.clone()).await;
+    let cookie = register_verify_login(&router, &db, "scan-type@example.test").await;
+    let group_id = create_group(&router, &cookie).await;
+
+    let body = json_body(scan(&router, &cookie, &group_id, YOGURT).await).await;
+    assert_eq!(body["item_type"]["tag"], "en:yogurts", "{body}");
+    assert_eq!(body["item_type"]["label"], "Yaourts", "{body}");
+    assert_eq!(body["item_type"]["from_link"], false, "{body}");
+    assert!(body["unmatched_category"].is_null(), "{body}");
+
+    let link = format!("/groups/{group_id}/ingredient-links/Yaourt%20nature");
+    let res = call(
+        &router,
+        Method::PUT,
+        &link,
+        Some(&cookie),
+        Some(serde_json::json!({"tag": "non-food"})),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let body = json_body(scan(&router, &cookie, &group_id, YOGURT).await).await;
+    assert_eq!(body["item_type"]["tag"], "non-food", "{body}");
+    assert_eq!(body["item_type"]["label"], "Non alimentaire", "{body}");
+    assert_eq!(body["item_type"]["from_link"], true, "{body}");
+
+    // « Mouchoirs » has no category at all: neither a type nor a name.
+    let body = json_body(scan(&router, &cookie, &group_id, "0036000291452").await).await;
+    assert!(body["item_type"].is_null(), "{body}");
+    assert!(body["unmatched_category"].is_null(), "{body}");
+    // An unknown code has no product, hence no type.
+    let body = json_body(scan(&router, &cookie, &group_id, UNKNOWN).await).await;
+    assert!(body["product"].is_null(), "{body}");
+    assert!(body["item_type"].is_null(), "{body}");
+}
+
 #[sqlx::test]
 async fn a_code_already_in_stock_brings_its_cached_pack_size(db: PgPool) {
     let (router, hits) = router_with_off(db.clone()).await;

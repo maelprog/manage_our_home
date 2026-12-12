@@ -13,19 +13,22 @@
 //! `expires_on`, for the page to pre-fill — never written here. Without
 //! such a date, a known product's category may give one (#404,
 //! `shelf_life`), proposed the same way — unless the family linked the
-//! product's name to `non-food` (#1134, `ingredient_links`).
+//! product's name to `non-food` (#1134, `ingredient_links`). A known
+//! product also comes with the type the form proposes for the article
+//! (#1135, `scanned_type`).
 
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::Utc;
-use manage_our_home_shared::dto::stocks::{ScanRequest, ScanResult, ScannedProduct};
+use manage_our_home_shared::dto::stocks::{ScanRequest, ScanResult, ScannedProduct, ScannedType};
 use manage_our_home_shared::validation::auth::paris_day;
 use uuid::Uuid;
 
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::groups::require_role;
-use crate::stocks::ingredient_links::{family_links, link_key, NON_FOOD};
+use crate::recipes::taxonomy::{taxonomy, Taxonomy};
+use crate::stocks::ingredient_links::{family_links, link_key, LinkTag, NON_FOOD};
 use crate::stocks::{barcode, gs1, openfoodfacts, shelf_life};
 use crate::AppState;
 
@@ -104,6 +107,14 @@ pub async fn scan_stock_item(
         .map(|p| p.categories_tags.as_slice())
         .unwrap_or_default();
     let proposed = shelf_life::proposed_expiry(gs1_date, categories_tags, today);
+    let (item_type, unmatched_category) = match &product {
+        Some(p) => scanned_type(
+            taxonomy(),
+            links.get(&link_key(&p.name)).map(String::as_str),
+            &p.categories_tags,
+        ),
+        None => (None, None),
+    };
 
     Ok(Json(ScanResult {
         code: Some(code),
@@ -114,6 +125,8 @@ pub async fn scan_stock_item(
         expires_on: proposed.as_ref().map(|p| p.on),
         expires_on_source: proposed.as_ref().map(|p| p.source),
         expires_on_category: proposed.and_then(|p| p.category).map(str::to_string),
+        item_type,
+        unmatched_category,
     }))
 }
 
@@ -190,5 +203,119 @@ async fn product_for(state: &AppState, code: &str) -> AppResult<Option<ScannedPr
         }
         // An expired record still beats no record at all.
         Err(_) => Ok(stale),
+    }
+}
+
+/// The type the form proposes for a scanned product (#1135), and the
+/// category it names when it finds none: the family's `link` for the
+/// product's name first (a category the taxonomy still has, or
+/// `non-food`) — the article gets it anyway, and proposing another would
+/// replace the family's choice once saved; else the most specific of its
+/// Open Food Facts `categories` the taxonomy knows, the one with the most
+/// ancestors (the later one on a tie: Open Food Facts lists from the
+/// broadest); else no type, and the last category, as Open Food Facts
+/// writes it, for the form to say it has no equivalent.
+pub(crate) fn scanned_type(
+    taxonomy: &Taxonomy,
+    link: Option<&str>,
+    categories: &[String],
+) -> (Option<ScannedType>, Option<String>) {
+    if let Some(tag) = link.and_then(|id| LinkTag::parse(taxonomy, id)) {
+        let proposed = ScannedType {
+            tag: tag.id(taxonomy).to_string(),
+            label: tag.label(taxonomy).to_string(),
+            from_link: true,
+        };
+        return (Some(proposed), None);
+    }
+    // `max_by_key` keeps the last of the deepest.
+    let deepest = categories
+        .iter()
+        .filter_map(|id| taxonomy.tag(id))
+        .max_by_key(|&tag| taxonomy.ancestors_or_self(tag).len());
+    match deepest {
+        Some(tag) => {
+            let proposed = ScannedType {
+                tag: taxonomy.id(tag).to_string(),
+                label: taxonomy.label(tag).to_string(),
+                from_link: false,
+            };
+            (Some(proposed), None)
+        }
+        None => (None, categories.last().cloned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn proposed(tag: &str, from_link: bool) -> Option<ScannedType> {
+        let t = taxonomy();
+        let label = match t.tag(tag) {
+            Some(id) => t.label(id).to_string(),
+            None => "Non alimentaire".to_string(),
+        };
+        Some(ScannedType {
+            tag: tag.to_string(),
+            label,
+            from_link,
+        })
+    }
+
+    #[test]
+    fn the_most_specific_known_category_is_proposed() {
+        let categories = tags(&[
+            "en:plant-based-foods-and-beverages",
+            "en:plant-based-foods",
+            "en:spaghetti",
+            "en:pastas",
+            "en:not-in-the-taxonomy",
+        ]);
+        assert_eq!(
+            scanned_type(taxonomy(), None, &categories),
+            (proposed("en:spaghetti", false), None)
+        );
+    }
+
+    #[test]
+    fn on_a_tie_the_later_category_wins() {
+        let categories = tags(&["en:spreads", "en:pastas-and-dumplings"]);
+        assert_eq!(
+            scanned_type(taxonomy(), None, &categories),
+            (proposed("en:pastas-and-dumplings", false), None)
+        );
+    }
+
+    #[test]
+    fn the_family_s_link_comes_before_the_categories() {
+        let categories = tags(&["en:spaghetti"]);
+        assert_eq!(
+            scanned_type(taxonomy(), Some("en:sweet-spreads"), &categories),
+            (proposed("en:sweet-spreads", true), None)
+        );
+        assert_eq!(
+            scanned_type(taxonomy(), Some(NON_FOOD), &categories),
+            (proposed(NON_FOOD, true), None)
+        );
+        // A link to a category the taxonomy no longer has is no link.
+        assert_eq!(
+            scanned_type(taxonomy(), Some("en:gone"), &categories),
+            (proposed("en:spaghetti", false), None)
+        );
+    }
+
+    #[test]
+    fn without_a_known_category_the_last_one_is_named() {
+        let categories = tags(&["en:foo", "fr:pate-de-noisettes"]);
+        assert_eq!(
+            scanned_type(taxonomy(), None, &categories),
+            (None, Some("fr:pate-de-noisettes".to_string()))
+        );
+        assert_eq!(scanned_type(taxonomy(), None, &[]), (None, None));
     }
 }
