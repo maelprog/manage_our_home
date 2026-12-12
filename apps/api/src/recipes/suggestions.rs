@@ -16,7 +16,7 @@ use crate::recipes::dietary_filter::{
 };
 use crate::recipes::taste::{taste_score, Rated, Taste};
 use crate::recipes::taxonomy::{same_ingredient_name, taxonomy, TagId, Taxonomy};
-use crate::stocks::ingredient_links::{family_links, link_key};
+use crate::stocks::ingredient_links::{family_links, link_key, NON_FOOD};
 use crate::stocks::items::today;
 use crate::AppState;
 
@@ -363,19 +363,30 @@ pub(crate) async fn score_recipes(
 pub(crate) struct StockEntry {
     pub(crate) name: String,
     pub(crate) tags: HashSet<TagId>,
+    /// The family's link for its name says it is no food (#1134): it
+    /// covers nothing, not even by its name.
+    pub(crate) non_food: bool,
 }
 
 /// The categories come first from the family's link for the article's name
 /// (`linked`, #903, `stocks::ingredient_links`), when the taxonomy knows
 /// its category; otherwise from Open Food Facts' `categories_tags` of a
 /// scanned article (#402), the ones the taxonomy knows; otherwise from the
-/// article's name.
+/// article's name. A link to `non-food` (#1134) gives none at all, and the
+/// article covers nothing ([`StockEntry::covers`]).
 pub(crate) fn stock_entry(
     taxonomy: &Taxonomy,
     name: &str,
     linked: Option<&str>,
     off_categories: &[String],
 ) -> StockEntry {
+    if linked == Some(NON_FOOD) {
+        return StockEntry {
+            name: name.trim().to_lowercase(),
+            tags: HashSet::new(),
+            non_food: true,
+        };
+    }
     let mut direct: Vec<TagId> = match linked.and_then(|id| taxonomy.tag(id)) {
         Some(tag) => vec![tag],
         None => off_categories
@@ -392,6 +403,7 @@ pub(crate) fn stock_entry(
             .into_iter()
             .flat_map(|tag| taxonomy.ancestors_or_self(tag))
             .collect(),
+        non_food: false,
     }
 }
 
@@ -407,7 +419,9 @@ pub(crate) struct StockArticle {
 
 /// Every stock line of the group, empty ones included, with its categories:
 /// those of the family's link for its name (#903), else those of its
-/// scanned product, else those of its name ([`stock_entry`]).
+/// scanned product, else those of its name ([`stock_entry`]). A line its
+/// name's link says is no food (#1134) is left out: it is matched to no
+/// recipe, by category or by name.
 /// Shared by the suggestions and what the planned recipes lack
 /// (`availability::planned_availability`, #900).
 pub(crate) async fn tagged_stock(
@@ -445,6 +459,7 @@ pub(crate) async fn tagged_stock(
         quantity: r.quantity,
         expires_on: r.expires_on,
     })
+    .filter(|a| !a.entry.non_food)
     .collect())
 }
 
@@ -453,8 +468,12 @@ impl StockEntry {
     /// tag: by category when both sides have one ([`Taxonomy::satisfies`]);
     /// by the same name, trimmed and case-insensitive, always; and, when
     /// one side has no category, by the same name normalized without its
-    /// accents (#1023, [`same_ingredient_name`]).
+    /// accents (#1023, [`same_ingredient_name`]). An article that is no
+    /// food (#1134) covers none.
     pub(crate) fn covers(&self, ingredient_name: &str, ingredient_tag: Option<TagId>) -> bool {
+        if self.non_food {
+            return false;
+        }
         ingredient_tag.is_some_and(|tag| self.tags.contains(&tag))
             || same_ingredient_name(
                 ingredient_name,
@@ -636,6 +655,26 @@ mod tests {
         assert!(!covered("lait demi-écrémé", &stock));
         // The same name still matches by name, link or not.
         assert!(covered("lait", &stock));
+    }
+
+    #[test]
+    fn a_non_food_link_covers_nothing_not_even_by_name() {
+        // #1134: « Vinaigre blanc » for the cleaning, scanned as a vinegar.
+        let vinaigre = linked_entry(
+            "Vinaigre blanc",
+            Some(crate::stocks::ingredient_links::NON_FOOD),
+            &["en:vinegars"],
+        );
+        assert!(vinaigre.non_food);
+        assert!(vinaigre.tags.is_empty());
+        let stock = [vinaigre];
+        assert!(!covered("vinaigre blanc", &stock));
+        assert!(!covered("Vinaigre Blanc", &stock));
+        assert!(!covered("vinaigre", &stock));
+        // Without the link, the same article covers both.
+        let stock = [entry("Vinaigre blanc", &["en:vinegars"])];
+        assert!(covered("vinaigre blanc", &stock));
+        assert!(covered("vinaigre", &stock));
     }
 
     #[test]

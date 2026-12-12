@@ -1531,6 +1531,93 @@ async fn a_link_covers_the_recipes_needing_its_category(db: PgPool) {
     assert_eq!(tart_missing(&router, &member, &group_id).await.0, lacking);
 }
 
+/// Issue #1134: `non-food` is set, read back and deleted like a category,
+/// and an article so linked covers no recipe — not even one needing an
+/// ingredient of its very name — for the suggestions, for what a planned
+/// recipe lacks and for the grocery list; its page says it is settled.
+/// Written otherwise, the value is refused.
+#[sqlx::test]
+async fn a_non_food_article_covers_no_recipe(db: PgPool) {
+    let router = test_router(db.clone());
+    let (owner, member, group_id) = family_with_member(&router, &db, "link-non-food").await;
+    let item_id = stock_plaisir(&router, &owner, &group_id, "Crème fraîche").await;
+    planned_tart(&router, &owner, &group_id).await;
+    let lacking = serde_json::json!([{"name": "Crème fraîche", "quantity": null, "unit": null}]);
+    let covered = (serde_json::json!([]), serde_json::json!([]));
+    assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
+
+    for tag in ["Non-Food", "non_food", "en:non-food", "Non alimentaire"] {
+        let res = put_link(
+            &router,
+            &member,
+            &group_id,
+            "Cr%C3%A8me%20fra%C3%AEche",
+            tag,
+        )
+        .await;
+        assert_status(&res, StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(res).await["error"], "unknown_tag", "{tag}");
+    }
+    assert!(links(&router, &owner, &group_id).await.is_empty());
+
+    let res = put_link(
+        &router,
+        &member,
+        &group_id,
+        "Cr%C3%A8me%20fra%C3%AEche",
+        "non-food",
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let set = json_body(res).await;
+    assert_eq!(set["tag"], "non-food");
+    assert_eq!(set["label"], "Non alimentaire");
+    assert_eq!(
+        links(&router, &owner, &group_id).await,
+        vec![("Crème fraîche".to_string(), "non-food".to_string())]
+    );
+    let res = item_ingredient(&router, &owner, &group_id, &item_id).await;
+    assert_status(&res, StatusCode::OK);
+    assert_eq!(
+        json_body(res).await,
+        serde_json::json!({
+            "recognized": true,
+            "link": {
+                "tag": "non-food",
+                "label": "Non alimentaire",
+                "created_by": set["created_by"],
+            },
+            "non_food": {"tag": "non-food", "label": "Non alimentaire"},
+        })
+    );
+
+    let (suggested, planned) = tart_missing(&router, &member, &group_id).await;
+    assert_eq!(suggested, lacking);
+    assert_eq!(planned.as_array().unwrap().len(), 1, "{planned}");
+    let res = call(
+        &router,
+        Method::POST,
+        &format!("/groups/{group_id}/grocery-items/generate"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::CREATED);
+    let names: Vec<String> = json_body(res).await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["Crème fraîche"]);
+
+    // Deleted, the article covers the tart again by its name.
+    let res = delete_link(&router, &member, &group_id, "Cr%C3%A8me%20fra%C3%AEche").await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    assert!(links(&router, &owner, &group_id).await.is_empty());
+    assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
+}
+
 /// Issue #903: another family neither sees nor applies a link — its own
 /// line of the same name stays uncovered, its list stays empty, and it
 /// reaches the first family's links through no path.
@@ -1632,7 +1719,11 @@ async fn an_article_s_page_reads_its_category_and_its_link(db: PgPool) {
         assert_status(&res, StatusCode::OK);
         assert_eq!(
             json_body(res).await,
-            serde_json::json!({"recognized": recognized, "link": null}),
+            serde_json::json!({
+                "recognized": recognized,
+                "link": null,
+                "non_food": {"tag": "non-food", "label": "Non alimentaire"},
+            }),
             "{item}"
         );
     }
@@ -1651,6 +1742,7 @@ async fn an_article_s_page_reads_its_category_and_its_link(db: PgPool) {
                 "label": set["label"],
                 "created_by": set["created_by"],
             },
+            "non_food": {"tag": "non-food", "label": "Non alimentaire"},
         })
     );
 

@@ -12,7 +12,8 @@
 //! (#39); deleting one is for its creator, or an admin or the owner. A
 //! family holds at most [`LINKS_MAX`] links. The candidates for the
 //! category are those `POST /taxonomy/search` answers (#819): the French
-//! names, by prefix, accents folded.
+//! names, by prefix, accents folded. One more value, outside the taxonomy,
+//! says an article is no food: [`NON_FOOD`] (#1134).
 
 use std::collections::HashMap;
 
@@ -37,6 +38,52 @@ use crate::AppState;
 /// bounds what one family stores. Replacing a link never counts.
 pub const LINKS_MAX: i64 = 200;
 
+/// The link that says an article is no food (#1134): lessive, piles. Not
+/// an Open Food Facts id — those all read `en:…` — so never mistaken for a
+/// category, and `POST /taxonomy/search` never answers it: the caller adds
+/// it to the candidates, as [`ItemIngredient::non_food`] gives it. An
+/// article so linked has no category, covers no recipe, not even by its
+/// name (`suggestions::stock_entry`), and is settled: its page no longer
+/// asks which ingredient it is.
+pub const NON_FOOD: &str = "non-food";
+
+/// [`NON_FOOD`]'s label.
+pub const NON_FOOD_LABEL: &str = "Non alimentaire";
+
+/// What a link points to: a category of the taxonomy, or [`NON_FOOD`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LinkTag {
+    NonFood,
+    Category(TagId),
+}
+
+impl LinkTag {
+    /// The link's value as stored, read as written: [`NON_FOOD`] exactly,
+    /// or a category id the taxonomy has. `None` for anything else.
+    pub(crate) fn parse(taxonomy: &Taxonomy, id: &str) -> Option<Self> {
+        if id == NON_FOOD {
+            return Some(LinkTag::NonFood);
+        }
+        taxonomy.tag(id).map(LinkTag::Category)
+    }
+
+    /// The value stored.
+    pub(crate) fn id(self, taxonomy: &Taxonomy) -> &str {
+        match self {
+            LinkTag::NonFood => NON_FOOD,
+            LinkTag::Category(tag) => taxonomy.id(tag),
+        }
+    }
+
+    /// The French name shown.
+    pub(crate) fn label(self, taxonomy: &Taxonomy) -> &str {
+        match self {
+            LinkTag::NonFood => NON_FOOD_LABEL,
+            LinkTag::Category(tag) => taxonomy.label(tag),
+        }
+    }
+}
+
 /// The longest article name a link takes, in characters (the column's
 /// `CHECK`, migration 0064).
 pub const LINK_NAME_MAX: usize = 200;
@@ -57,14 +104,14 @@ pub(crate) fn link_key(name: &str) -> String {
 }
 
 /// A link's name and category, checked: the name trimmed, its key, and
-/// the category's tag. Codes: `name_required` (no word in the name),
-/// `name_too_long` (over [`LINK_NAME_MAX`] characters), `unknown_tag` (a
-/// category the taxonomy does not have).
+/// what it points to. Codes: `name_required` (no word in the name),
+/// `name_too_long` (over [`LINK_NAME_MAX`] characters), `unknown_tag`
+/// (neither [`NON_FOOD`] nor a category the taxonomy has).
 pub(crate) fn validate_link<'a>(
     taxonomy: &Taxonomy,
     name: &'a str,
     tag: &str,
-) -> Result<(&'a str, String, TagId), &'static str> {
+) -> Result<(&'a str, String, LinkTag), &'static str> {
     let name = name.trim();
     let key = link_key(name);
     if key.is_empty() {
@@ -73,7 +120,7 @@ pub(crate) fn validate_link<'a>(
     if name.chars().count() > LINK_NAME_MAX {
         return Err("name_too_long");
     }
-    let tag = taxonomy.tag(tag).ok_or("unknown_tag")?;
+    let tag = LinkTag::parse(taxonomy, tag).ok_or("unknown_tag")?;
     Ok((name, key, tag))
 }
 
@@ -98,7 +145,8 @@ pub(crate) async fn family_links(
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct PutIngredientLinkRequest {
     /// An Open Food Facts category id the taxonomy has (`en:fermented-creams`),
-    /// as `POST /taxonomy/search` answers it.
+    /// as `POST /taxonomy/search` answers it, or `non-food` (#1134): the
+    /// article is no food.
     pub tag: String,
 }
 
@@ -107,10 +155,11 @@ pub struct PutIngredientLinkRequest {
 pub struct IngredientLink {
     /// The article's name, as the last link set for it wrote it.
     pub name: String,
-    /// The category id.
+    /// The category id, or `non-food` (#1134).
     pub tag: String,
-    /// The category's French name; empty when the taxonomy no longer has
-    /// it (the link then gives no category).
+    /// The category's French name, « Non alimentaire » for `non-food`;
+    /// empty when the taxonomy no longer has the category (the link then
+    /// gives no category).
     pub label: String,
     /// Who set the link last: the one who, with admins and the owner, may
     /// delete it.
@@ -129,21 +178,44 @@ pub struct IngredientLinkList {
 /// it has a category at all, and the family's link for its name.
 #[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct ItemIngredient {
-    /// Whether the article has a category, through the family's link for
-    /// its name, its scanned product's or its name's
-    /// (`suggestions::stock_entry`). Without one it covers no recipe by
-    /// category: the page offers to link it.
+    /// Whether the article is settled: it has a category, through the
+    /// family's link for its name, its scanned product's or its name's
+    /// (`suggestions::stock_entry`), or its name's link says it is no food
+    /// (`non-food`, #1134). Otherwise it covers no recipe by category: the
+    /// page offers to link it.
     pub recognized: bool,
     /// The family's link for the article's name, when the taxonomy knows
-    /// its category.
+    /// its category, or when it is `non-food`.
     pub link: Option<ItemLink>,
+    /// The value that says the article is no food, for the page to offer
+    /// beside what `POST /taxonomy/search` finds, which never answers it
+    /// (#1134). The same for every article.
+    pub non_food: LinkChoice,
+}
+
+/// A value a link may take, and its label.
+#[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct LinkChoice {
+    pub tag: String,
+    pub label: String,
+}
+
+impl LinkChoice {
+    /// [`NON_FOOD`] and its label.
+    pub(crate) fn non_food() -> Self {
+        LinkChoice {
+            tag: NON_FOOD.to_string(),
+            label: NON_FOOD_LABEL.to_string(),
+        }
+    }
 }
 
 /// The link an article's name has, as its page shows it.
 #[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct ItemLink {
+    /// The category id, or `non-food`.
     pub tag: String,
-    /// The category's French name.
+    /// The category's French name, « Non alimentaire » for `non-food`.
     pub label: String,
     /// Who set the link last: with admins and the owner, the one who may
     /// delete it.
@@ -152,7 +224,8 @@ pub struct ItemLink {
 
 /// An article's [`ItemIngredient`], from its name, the family's link for
 /// that name (category id and author) and its scanned product's
-/// categories. A link to a category the taxonomy no longer has is no link.
+/// categories. A link to a category the taxonomy no longer has is no link;
+/// a `non-food` one settles the article without a category.
 pub(crate) fn item_ingredient(
     taxonomy: &Taxonomy,
     name: &str,
@@ -160,10 +233,10 @@ pub(crate) fn item_ingredient(
     off_categories: &[String],
 ) -> ItemIngredient {
     let link = link.and_then(|(id, created_by)| {
-        let tag = taxonomy.tag(id)?;
+        let tag = LinkTag::parse(taxonomy, id)?;
         Some(ItemLink {
-            tag: taxonomy.id(tag).to_string(),
-            label: taxonomy.label(tag).to_string(),
+            tag: tag.id(taxonomy).to_string(),
+            label: tag.label(taxonomy).to_string(),
             created_by,
         })
     });
@@ -174,8 +247,9 @@ pub(crate) fn item_ingredient(
         off_categories,
     );
     ItemIngredient {
-        recognized: !entry.tags.is_empty(),
+        recognized: entry.non_food || !entry.tags.is_empty(),
         link,
+        non_food: LinkChoice::non_food(),
     }
 }
 
@@ -248,9 +322,8 @@ impl From<LinkRow> for IngredientLink {
     fn from(r: LinkRow) -> Self {
         let taxonomy = taxonomy();
         IngredientLink {
-            label: taxonomy
-                .tag(&r.tag)
-                .map(|t| taxonomy.label(t).to_string())
+            label: LinkTag::parse(taxonomy, &r.tag)
+                .map(|t| t.label(taxonomy).to_string())
                 .unwrap_or_default(),
             name: r.name,
             tag: r.tag,
@@ -357,7 +430,7 @@ pub async fn put_ingredient_link(
         group_id,
         key,
         name,
-        taxonomy.id(tag),
+        tag.id(taxonomy),
         auth.user_id,
     )
     .fetch_one(&mut *tx)
@@ -464,7 +537,8 @@ mod tests {
             item_ingredient(taxonomy(), "Mon p'tit plaisir", None, &[]),
             ItemIngredient {
                 recognized: false,
-                link: None
+                link: None,
+                non_food: LinkChoice::non_food(),
             }
         );
     }
@@ -475,7 +549,8 @@ mod tests {
             item_ingredient(taxonomy(), "Lait demi-écrémé", None, &[]),
             ItemIngredient {
                 recognized: true,
-                link: None
+                link: None,
+                non_food: LinkChoice::non_food(),
             }
         );
     }
@@ -507,6 +582,7 @@ mod tests {
                     label,
                     created_by: uid(),
                 }),
+                non_food: LinkChoice::non_food(),
             }
         );
     }
@@ -522,7 +598,8 @@ mod tests {
             ),
             ItemIngredient {
                 recognized: false,
-                link: None
+                link: None,
+                non_food: LinkChoice::non_food(),
             }
         );
         // The name's own category still counts.
@@ -532,7 +609,85 @@ mod tests {
 
     fn checked(name: &str, tag: &str) -> Result<(String, String, String), &'static str> {
         let t = taxonomy();
-        validate_link(t, name, tag).map(|(n, k, tag)| (n.to_string(), k, t.id(tag).to_string()))
+        validate_link(t, name, tag).map(|(n, k, tag)| (n.to_string(), k, tag.id(t).to_string()))
+    }
+
+    // -- non-food (#1134) -------------------------------------------------
+
+    #[test]
+    fn non_food_is_a_valid_link_outside_the_taxonomy() {
+        assert_eq!(NON_FOOD, "non-food");
+        // Never one of the taxonomy's ids, so never mistaken for a category.
+        assert!(taxonomy().tag(NON_FOOD).is_none());
+        assert_eq!(
+            checked(" Lessive ", "non-food"),
+            Ok((
+                "Lessive".to_string(),
+                "lessive".to_string(),
+                "non-food".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn non_food_is_taken_as_written_only() {
+        for tag in [
+            "Non-Food",
+            "NON-FOOD",
+            "non_food",
+            " non-food",
+            "non-food ",
+            "en:non-food",
+            "Non alimentaire",
+        ] {
+            assert_eq!(checked("Lessive", tag), Err("unknown_tag"), "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn a_non_food_link_reads_back_with_its_label() {
+        let link = IngredientLink::from(LinkRow {
+            name: "Lessive".to_string(),
+            tag: NON_FOOD.to_string(),
+            created_by: uid(),
+            updated_at: Utc::now(),
+        });
+        assert_eq!(link.tag, "non-food");
+        assert_eq!(link.label, "Non alimentaire");
+    }
+
+    #[test]
+    fn a_non_food_article_is_settled_and_counts_as_no_ingredient() {
+        // Even a name, or a scanned category, the taxonomy reads as food:
+        // the link says otherwise (« Vinaigre blanc » for the cleaning).
+        let off = ["en:vinegars".to_string()];
+        for (name, off) in [("Lessive", &[][..]), ("Vinaigre blanc", &off[..])] {
+            assert_eq!(
+                item_ingredient(taxonomy(), name, Some((NON_FOOD, uid())), off),
+                ItemIngredient {
+                    recognized: true,
+                    link: Some(ItemLink {
+                        tag: "non-food".to_string(),
+                        label: "Non alimentaire".to_string(),
+                        created_by: uid(),
+                    }),
+                    non_food: LinkChoice::non_food(),
+                },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_article_page_offers_non_food() {
+        let page = item_ingredient(taxonomy(), "Mon p'tit plaisir", None, &[]);
+        assert_eq!(
+            page.non_food,
+            LinkChoice {
+                tag: "non-food".to_string(),
+                label: "Non alimentaire".to_string()
+            }
+        );
     }
 
     #[test]

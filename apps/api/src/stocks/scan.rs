@@ -12,7 +12,8 @@
 //! takes the EAN/UPC path, and the date it carries comes back in
 //! `expires_on`, for the page to pre-fill — never written here. Without
 //! such a date, a known product's category may give one (#404,
-//! `shelf_life`), proposed the same way.
+//! `shelf_life`), proposed the same way — unless the family linked the
+//! product's name to `non-food` (#1134, `ingredient_links`).
 
 use axum::extract::{Path, State};
 use axum::Json;
@@ -24,6 +25,7 @@ use uuid::Uuid;
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::groups::require_role;
+use crate::stocks::ingredient_links::{family_links, link_key, NON_FOOD};
 use crate::stocks::{barcode, gs1, openfoodfacts, shelf_life};
 use crate::AppState;
 
@@ -68,11 +70,19 @@ pub async fn scan_stock_item(
     )
     .fetch_optional(&mut *tx)
     .await?;
+    // The family's links, for a product its name's link says is no food
+    // (#1134): only when a product record is to be read.
+    let asks_product = !weighed && existing_item_id.is_none();
+    let links = if asks_product {
+        family_links(&mut tx, group_id).await?
+    } else {
+        Default::default()
+    };
     tx.commit().await?;
 
     // An article already carrying the code needs no product record: the page
     // offers to add one to it. A weighing label has no record anywhere.
-    let product = if weighed || existing_item_id.is_some() {
+    let product = if !asks_product {
         None
     } else {
         product_for(&state, &code).await?
@@ -86,8 +96,11 @@ pub async fn scan_stock_item(
         None => None,
     };
 
+    // A product its name's link says is no food gets no date from its
+    // category; a GS1 date is its own and stays.
     let categories_tags = product
         .as_ref()
+        .filter(|p| links.get(&link_key(&p.name)).map(String::as_str) != Some(NON_FOOD))
         .map(|p| p.categories_tags.as_slice())
         .unwrap_or_default();
     let proposed = shelf_life::proposed_expiry(gs1_date, categories_tags, today);

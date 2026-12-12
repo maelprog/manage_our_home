@@ -670,6 +670,50 @@ async fn an_article_already_in_stock_gets_no_category_date(db: PgPool) {
     assert!(body["expires_on_source"].is_null(), "{body}");
 }
 
+/// Issue #1134: a product whose name the family linked to « Non
+/// alimentaire » gets no date from its category; the date its GS1 code
+/// carries, its own, still comes back. Deleting the link restores the
+/// category's.
+#[sqlx::test]
+async fn a_non_food_product_gets_no_category_date(db: PgPool) {
+    let (router, _) = router_with_off(db.clone()).await;
+    let cookie = register_verify_login(&router, &db, "scan-non-food@example.test").await;
+    let group_id = create_group(&router, &cookie).await;
+    let link = format!("/groups/{group_id}/ingredient-links/Yaourt%20nature");
+    let res = call(
+        &router,
+        Method::PUT,
+        &link,
+        Some(&cookie),
+        Some(serde_json::json!({"tag": "non-food"})),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+
+    let body = json_body(scan(&router, &cookie, &group_id, YOGURT).await).await;
+    assert_eq!(body["product"]["name"], "Yaourt nature", "{body}");
+    assert!(body["expires_on"].is_null(), "{body}");
+    assert!(body["expires_on_source"].is_null(), "{body}");
+    assert!(body["expires_on_category"].is_null(), "{body}");
+
+    // (01) YOGURT as a GTIN-14, (17) 2027-01-31.
+    let dated =
+        json_body(scan(&router, &cookie, &group_id, "010303349000106317270131").await).await;
+    assert_eq!(dated["expires_on"], "2027-01-31", "{dated}");
+    assert_eq!(dated["expires_on_source"], "gs1", "{dated}");
+
+    // Another family, without the link, gets the category's date.
+    let other = create_group(&router, &cookie).await;
+    let elsewhere = json_body(scan(&router, &cookie, &other, YOGURT).await).await;
+    assert_eq!(elsewhere["expires_on_category"], "Yaourts", "{elsewhere}");
+
+    let res = call(&router, Method::DELETE, &link, Some(&cookie), None).await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    let body = json_body(scan(&router, &cookie, &group_id, YOGURT).await).await;
+    assert_eq!(body["expires_on_source"], "category", "{body}");
+    assert_eq!(body["expires_on_category"], "Yaourts", "{body}");
+}
+
 #[sqlx::test]
 async fn a_code_already_in_stock_brings_its_cached_pack_size(db: PgPool) {
     let (router, hits) = router_with_off(db.clone()).await;
