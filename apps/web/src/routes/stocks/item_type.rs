@@ -88,7 +88,8 @@ pub(crate) fn type_field(f: &TypeField) -> String {
     let error_html = match error {
         Some(text) => {
             described.push("item-type-err");
-            format!("\n<p class=\"field-error\" id=\"item-type-err\">{text}</p>")
+            // A span, as the note: a `<p>` would bring its default margins.
+            format!("\n<span class=\"field-error\" id=\"item-type-err\">{text}</span>")
         }
         None => String::new(),
     };
@@ -596,7 +597,7 @@ mod tests {
         assert!(html
             .contains(r#"aria-describedby="item-type-hint item-type-err" aria-invalid="true"/>"#));
         assert!(!html.contains("picked"));
-        assert!(html.contains(r#"<p class="field-error" id="item-type-err">Ce type n'existe pas. Choisissez-en un dans la liste, ou videz le champ.</p>"#));
+        assert!(html.contains(r#"<span class="field-error" id="item-type-err">Ce type n'existe pas. Choisissez-en un dans la liste, ou videz le champ.</span>"#));
         let html = type_field(&TypeField {
             label: "Lait".into(),
             error: Some(TypeError::Unavailable),
