@@ -1053,20 +1053,32 @@ input.picked { border-color: var(--accent); background: var(--accent-soft); }
 .rl-discount .amt { padding: var(--s2x) 0; }
 .rl-discount > .qty, .rl-discount > .icon { flex: none; margin-left: var(--s3); }
 .rl-discount > .icon { visibility: hidden; }
-/* The lines of the ticket not read whole (#1103), listed under the lines:
-   as printed, with the warning's icon; never imported. */
-.unread-lines { margin: var(--s6) 0 var(--s4); }
-.unread-lines h2 { display: flex; align-items: center; gap: var(--s2x); margin: 0 0 var(--s2x); font-size: var(--t-lg); }
-.unread-lines > p { margin: 0 0 var(--s2x); }
-.ur { align-items: flex-start; gap: var(--s3); }
-.ur-ic { flex: none; margin-top: var(--s1); color: var(--warning); }
-.ur code { overflow-wrap: anywhere; }
+/* The lines of the ticket not read whole (#1103), under the lines: a
+   quiet block, dashed, as printed. Each is a button once the script runs
+   (#1122): « Ajouter » fills the line to add; being added, the accent's
+   tint and a « − » beside it; sent, « Traitée », struck through. A long
+   line wraps, never spills. */
+.unread-lines { margin: var(--s4) 0 var(--s2x); padding: var(--s3) var(--s4); border: 1px dashed var(--border); border-radius: var(--r-md); background: var(--surface); }
+.unread-lines h2 { display: flex; align-items: center; gap: var(--s2x); margin: 0; font-size: var(--t-base); }
+.unread-lines h2 > .icon { color: var(--warning); }
+.unread-lines h2 .badge { margin-left: auto; }
+.unread-lines > p { margin: var(--s1) 0 0; }
+.unread-lines ul { margin: var(--s2x) 0 0; padding: 0; list-style: none; }
+.unread-lines li { display: flex; align-items: center; gap: var(--s2x); min-height: var(--s12); }
+.unread-lines li + li { border-top: 1px solid var(--line); }
+.ur-text, .ur-raw { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ur-pick { flex: 1; min-width: 0; min-height: var(--s12); display: flex; align-items: center; gap: var(--s3); padding: var(--s2x) 0; border: 0; background: none; color: var(--fg); font-weight: 400; text-align: left; }
+.ur-pick:hover { background: var(--hover); }
+.ur-go { display: inline-flex; align-items: center; gap: var(--s1); color: var(--accent); font-size: var(--t-sm); font-weight: 600; white-space: nowrap; }
+li.ur-pending .ur-pick { padding-inline: var(--s2x); background: var(--accent-soft); cursor: default; }
+.ur-pending .ur-raw { font-weight: 600; }
+.ur-done .ur-text { color: var(--muted); text-decoration: line-through; }
 .rl:has(.inc input:not(:checked)) strong { color: var(--muted); text-decoration: line-through; }
 .rl-body { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s2x) 0 var(--s4); }
 /* The prices and budget categories show while « Importer aussi dans le
    budget » is ticked, without a script. */
 form:has([data-review-budget]:not(:checked)) [data-budget-only] { display: none; }
-/* « Importer » while every line is left out (receipt-import.js): greyed,
+/* « Valider » while every line is left out (receipt-import.js): greyed,
    as the crop's buttons; not while an import is on its way. */
 [data-receipt-review] > button:disabled:not([aria-busy="true"]) { border-color: var(--line); background: var(--hover); color: var(--muted); cursor: not-allowed; }
 /* "Assigné à" as a row of pills (#525): the checkbox, the member's

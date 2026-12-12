@@ -261,10 +261,10 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
     await page.keyboard.press("Tab");
     await expect(reviewLine(page, "Pain de mie complet").locator("summary")).toBeFocused();
 
-    // Every line left out: told, and « Importer » waits.
+    // Every line left out: told, and « Valider » waits.
     const boxes = page.locator('input[name^="include."]');
     const none = page.getByText("Toutes les lignes sont exclues : il n'y a rien à importer.");
-    const importer = page.getByRole("button", { name: "Importer" });
+    const importer = page.getByRole("button", { name: "Valider", exact: true });
     await expect(none).toBeHidden();
     for (const box of await boxes.all()) await box.uncheck();
     await expect(none).toBeVisible();
@@ -280,7 +280,7 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
       "4 articles au stock (0 ajouté à une ligne existante, 4 nouvelles) · 4 dépenses, 8,52 €",
     );
 
-    await page.getByRole("button", { name: "Importer" }).click();
+    await page.getByRole("button", { name: "Valider", exact: true }).click();
     await expect(page).toHaveURL(
       /\/stocks\?notice=receipt_imported&added=4&merged=0&expenses=4$/,
     );
@@ -319,14 +319,14 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
     const pommes = reviewLine(noJs, "Pommes golden");
     await pommes.locator("summary").click();
     await pommes.getByRole("spinbutton", { name: "Quantité" }).fill("0");
-    await noJs.getByRole("button", { name: "Importer" }).click();
+    await noJs.getByRole("button", { name: "Valider", exact: true }).click();
 
     await expect(noJs.getByRole("alert")).toContainText("corrigez les lignes signalées");
     const again = reviewLine(noJs, "Pommes golden");
     await expect(again.locator("summary")).toContainText("À corriger");
     await expect(again.getByText("La quantité doit être supérieure à zéro.")).toBeVisible();
     await again.getByRole("spinbutton", { name: "Quantité" }).fill("1");
-    await noJs.getByRole("button", { name: "Importer" }).click();
+    await noJs.getByRole("button", { name: "Valider", exact: true }).click();
 
     await expect(noJs).toHaveURL(/\/stocks\?notice=receipt_imported&added=5&merged=0$/);
     await expect(noJs.locator(".notice.success")).toHaveText(
@@ -341,12 +341,129 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
   });
 });
 
+test.describe("Stocks — les lignes non reconnues du ticket (#1122)", () => {
+  /** Reads the ticket with two lines not read (apps/api's fixture,
+   *  #1121), the budget's box ticked or not, up to the review. */
+  async function readUnreadable(page: Page, toBudget: boolean): Promise<void> {
+    await page.goto("/stocks/receipt");
+    if (toBudget) await page.getByLabel("Importer aussi dans le budget").check();
+    await page.getByLabel("Choisir un fichier").setInputFiles({
+      name: "ticket.pdf",
+      mimeType: "application/pdf",
+      buffer: fixture("receipt-unreadable.pdf"),
+    });
+    await page.getByRole("button", { name: "Lire le ticket" }).click();
+    await expect(page.getByRole("heading", { name: "Vérifier le ticket" })).toBeVisible(READ);
+    await expect(page.getByText("2 lignes lues, 2 non reconnues.", { exact: false })).toBeVisible();
+  }
+
+  test("a line not read, touched, fills the line to add, then is imported", async ({ page }) => {
+    await registerAndLogin(page, "e2e-unread");
+    await createGroup(page, "Foyer Lignes Illisibles");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await readUnreadable(page, true);
+
+    const block = page.getByRole("region", { name: /Lignes non reconnues/ });
+    await expect(block.locator(".badge.soon").first()).toHaveText("2");
+    // On a phone, the block holds within the page.
+    expect(
+      await block.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+
+    // From the page, not the block: a `has` filter reads them inside a row.
+    const salade = page.getByRole("button", { name: "Ajouter la ligne SALADE BATAVIA" });
+    const fromage = page.getByRole("button", { name: "Ajouter la ligne FROMAGE RAPE" });
+    const name = page.locator('input[name="name.new"]');
+    const price = page.locator('input[name="price.new"]');
+    const status = block.locator("[data-ur-status]");
+    const add = page.locator("details[data-review-add]");
+
+    // Touched: the line to add opens, filled, its name focused. The price
+    // misread (`1,1O`) is no price: the text whole, no price.
+    await expect(add).not.toHaveAttribute("open", "");
+    await salade.click();
+    await expect(add).toHaveAttribute("open", "");
+    await expect(name).toHaveValue("SALADE BATAVIA 1,1O");
+    await expect(name).toBeFocused();
+    await expect(price).toHaveValue("");
+    const saladeRow = block.locator("li", { has: salade });
+    await expect(saladeRow.getByText("En cours d'ajout")).toBeVisible();
+    await expect(status).toHaveText(
+      "Ligne SALADE BATAVIA 1,1O en cours d'ajout : complétez l'article puis validez.",
+    );
+
+    // « − » takes it back: the form emptied and closed, the focus on the line.
+    const undo = block.getByRole("button", { name: "Annuler l'ajout de SALADE BATAVIA" });
+    await undo.click();
+    await expect(name).toHaveValue("");
+    await expect(add).not.toHaveAttribute("open", "");
+    await expect(saladeRow.getByText("En cours d'ajout")).toBeHidden();
+    await expect(undo).toBeHidden();
+    await expect(salade).toBeFocused();
+    await expect(status).toHaveText("Ajout annulé.");
+
+    // One at a time: touching another replaces the first.
+    await salade.click();
+    await fromage.click();
+    await expect(name).toHaveValue("FROMAGE RAPE");
+    await expect(saladeRow.getByText("En cours d'ajout")).toBeHidden();
+    const fromageRow = block.locator("li", { has: fromage });
+    await expect(fromageRow.getByText("En cours d'ajout")).toBeVisible();
+
+    // Completed, a quantity of 0 sent: the page comes back in error, the
+    // line not read « Traitée », the article a line of its own.
+    await name.fill("Fromage râpé");
+    await page.locator('input[name="quantity.new"]').fill("0");
+    await price.fill("1,80");
+    await expect(page.locator("[data-review-summary]")).toHaveText(
+      "3 articles au stock (0 ajouté à une ligne existante, 3 nouvelles) · 3 dépenses, 4,84 €",
+    );
+    await page.getByRole("button", { name: "Valider", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("corrigez les lignes signalées");
+    const done = page.locator(".unread-lines li.ur-done");
+    await expect(done).toHaveCount(1);
+    await expect(done).toContainText("FROMAGE RAPE");
+    await expect(done.getByText("Traitée")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Ajouter la ligne FROMAGE RAPE" })).toHaveCount(0);
+    const added = reviewLine(page, "Fromage râpé");
+    await expect(added.getByText("La quantité doit être supérieure à zéro.")).toBeVisible();
+    await added.getByRole("spinbutton", { name: "Quantité" }).fill("1");
+    await page.getByRole("button", { name: "Valider", exact: true }).click();
+
+    await expect(page).toHaveURL(
+      /\/stocks\?notice=receipt_imported&added=3&merged=0&expenses=3$/,
+    );
+    await expect(page.locator("ul.stock li", { hasText: "Fromage râpé" })).toBeVisible();
+  });
+
+  test("without JavaScript, the lines not read are listed as text", async ({ page, browser }) => {
+    await registerAndLogin(page, "e2e-unread-nojs");
+    await createGroup(page, "Foyer Illisible Sans Script");
+    const context = await browser.newContext({
+      javaScriptEnabled: false,
+      storageState: await page.context().storageState(),
+    });
+    const noJs = await context.newPage();
+    await readUnreadable(noJs, false);
+    const block = noJs.getByRole("region", { name: /Lignes non reconnues/ });
+    await expect(block.locator(".ur-text", { hasText: "FROMAGE RAPE" })).toBeVisible();
+    await expect(block.getByRole("button")).toHaveCount(0);
+    await expect(block.getByText("ajoutez celles que vous voulez ci-dessous")).toBeVisible();
+    // The line to add, by hand.
+    await noJs.getByText("Ajouter une ligne manquante").click();
+    await noJs.locator('input[name="name.new"]').fill("Fromage râpé");
+    await noJs.getByRole("button", { name: "Valider", exact: true }).click();
+    await expect(noJs).toHaveURL(/\/stocks\?notice=receipt_imported&added=3&merged=0$/);
+    await context.close();
+  });
+});
+
 test.describe("Budget — le ticket comme justificatif (#1045)", () => {
   test("an expense imported from a ticket opens the ticket's file", async ({ page }) => {
     await registerAndLogin(page, "e2e-receipt-proof");
     await createGroup(page, "Foyer Justificatif");
     await readTicket(page, "receipt.png", true);
-    await page.getByRole("button", { name: "Importer" }).click();
+    await page.getByRole("button", { name: "Valider", exact: true }).click();
     await expect(page).toHaveURL(/\/stocks\?notice=receipt_imported/);
 
     // In the budget, each expense of the ticket says so.
