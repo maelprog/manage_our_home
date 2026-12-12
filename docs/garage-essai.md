@@ -73,8 +73,9 @@ disent `Creating default access key` puis `Creating default bucket
 listé.
 
 Les contraintes du pod MinIO sont reprises : racine en lecture seule,
-capacités retirées, uid 1000, limite de 384 Mi sans swap. Garage écrit
-seulement dans `/var/lib/garage`.
+capacités retirées, utilisateur non root, limite de 384 Mi sans swap.
+Garage tourne ici sous l'uid 1000 ; le pod MinIO, lui, tourne sous
+`runAsUser: 1001`. Garage écrit seulement dans `/var/lib/garage`.
 
 ## Tests `*_flow.rs` contre Garage
 
@@ -161,10 +162,32 @@ montre seulement que le cas courant passe. `data_fsync`, désactivé par
 défaut, est laissé tel quel : la documentation ne lui prête un effet qu'en
 cas de coupure de courant simultanée de plusieurs nœuds.
 
+### Un seul nœud, `replication_factor = 1`
+
+La même page de configuration avertit, à `replication_factor` : « `1`:
+data stored on Garage is stored on a single node. There is no
+redundancy, data will be unavailable as soon as one node fails or its
+network is disconnected. Do not use this for anything else than test
+deployments. »
+
+Le GO s'en accommode pour deux raisons :
+
+- le MinIO actuel n'est pas plus redondant. Son StatefulSet sur `deploy`
+  compte `replicas: 1`, sur un seul volume : perdre le nœud ou le volume
+  rend déjà les pièces jointes indisponibles, ou les perd.
+- la perte de la base de métadonnées est couverte par l'instantané
+  automatique, et celle du volume entier par une sauvegarde hors du nœud.
+  Cette sauvegarde (données et `snapshots/`) reste à prévoir dans l'issue
+  du cluster ; cet essai ne l'a pas mise en place.
+
+Ce que Garage ajoute avec un seul nœud, c'est l'avertissement explicite de
+sa documentation. La situation de fond est celle d'aujourd'hui.
+
 ## Mémoire
 
 Même protocole que le commentaire de `base/minio/statefulset.yaml` sur
-`deploy` : limite de 384 Mi sans swap, racine en lecture seule, uid 1000.
+`deploy` : limite de 384 Mi sans swap, racine en lecture seule,
+utilisateur non root (uid 1000 pour Garage ici, 1001 pour le pod MinIO).
 Chaque salve envoie 16 objets de 20 Mio à la fois (`curl --aws-sigv4`,
 16 processus en parallèle), et 5 salves s'enchaînent. Les échantillons
 sont lus dans le cgroup du conteneur (`memory.stat` `anon`,
