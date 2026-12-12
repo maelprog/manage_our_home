@@ -93,7 +93,7 @@
 
   function message(text, kind) {
     var li = document.createElement("li");
-    li.className = kind ? "msg " + kind : "msg";
+    li.className = kind ? "combo-msg " + kind : "combo-msg";
     li.setAttribute("role", "presentation");
     if (phase === "loading") {
       var spin = document.createElement("span");
