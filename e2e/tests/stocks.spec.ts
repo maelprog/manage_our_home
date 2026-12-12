@@ -80,7 +80,7 @@ async function createItem(page: Page, opts: ItemOpts): Promise<void> {
   await page.getByLabel("Nom").fill(opts.name);
   await page.getByLabel("Quantité").fill(opts.quantity);
   await page.getByLabel("Unité", { exact: true }).fill(opts.unit);
-  if (opts.category) await page.getByLabel("Catégorie", { exact: true }).fill(opts.category);
+  if (opts.category) await page.getByLabel("Lieu", { exact: true }).fill(opts.category);
   if (opts.threshold !== undefined) await page.getByLabel("Seuil de réappro").fill(opts.threshold);
   if (opts.expiresOn !== undefined) await page.getByLabel(/^Date de péremption/).fill(opts.expiresOn);
   await page.getByRole("button", { name: "Ajouter l'article" }).click();
@@ -203,11 +203,11 @@ test.describe("Stocks — list & create", () => {
     await createGroup(page, "Famille Placards");
     await page.goto("/stocks/new");
     const unit = page.getByLabel("Unité", { exact: true });
-    const place = page.getByLabel("Catégorie", { exact: true });
+    const place = page.getByLabel("Lieu", { exact: true });
     const units = page.getByRole("button", { name: "Voir les unités" });
-    const places = page.getByRole("button", { name: "Voir les catégories" });
+    const places = page.getByRole("button", { name: "Voir les lieux" });
     const unitList = page.getByRole("listbox", { name: "Unités" });
-    const placeList = page.getByRole("listbox", { name: "Catégories" });
+    const placeList = page.getByRole("listbox", { name: "Lieux" });
     await expect(units).toHaveAttribute("aria-expanded", "false");
     await expect(unitList).toBeHidden();
     // With the button shown, the field opens onto it.
@@ -266,9 +266,9 @@ test.describe("Stocks — list & create", () => {
     // The edit form carries the same ▾.
     await openItemDetail(page, "Confiture");
     await page.getByRole("link", { name: "Modifier l'article" }).click();
-    await expect(page.getByLabel("Catégorie", { exact: true })).toHaveValue("Cave");
-    await page.getByRole("button", { name: "Voir les catégories" }).click();
-    await expect(page.getByRole("listbox", { name: "Catégories" })).toBeVisible();
+    await expect(page.getByLabel("Lieu", { exact: true })).toHaveValue("Cave");
+    await page.getByRole("button", { name: "Voir les lieux" }).click();
+    await expect(page.getByRole("listbox", { name: "Lieux" })).toBeVisible();
   });
 
   test("unknown item id shows the not-found page", async ({ page }) => {
@@ -287,14 +287,14 @@ test.describe("Stocks — sans JavaScript (#803)", () => {
     await createGroup(page, "Famille Sans Script");
     await page.goto("/stocks/new");
     await expect(page.getByLabel("Unité", { exact: true })).toHaveAttribute("list", "units");
-    await expect(page.getByLabel("Catégorie", { exact: true })).toHaveAttribute("list", "places");
+    await expect(page.getByLabel("Lieu", { exact: true })).toHaveAttribute("list", "places");
     const buttons = page.locator("button[data-combo]");
     await expect(buttons).toHaveCount(2);
     await expect(buttons.first()).toBeHidden();
     await expect(buttons.last()).toBeHidden();
     // Each field keeps its whole border: no open right edge for a button
     // that is not there.
-    for (const name of ["Unité", "Catégorie"]) {
+    for (const name of ["Unité", "Lieu"]) {
       const field = page.getByLabel(name, { exact: true });
       await expect(field).toHaveCSS("border-right-width", "1px");
       await expect(field).toHaveCSS("border-top-right-radius", "12px");
@@ -687,6 +687,137 @@ test.describe("Stocks — rattacher un article à un ingrédient (#904)", () => 
     await expect(page).toHaveURL(/\?notice=ingredient_linked$/);
     await expect(page.getByText(`Ingrédient : ${CREAMS}`)).toBeVisible();
     await possibles(page, 1);
+    await context.close();
+  });
+});
+
+// #1135: the article's type, a field of its own beside the name, on the
+// add and edit forms: one choice among the taxonomy and « Non alimentaire »,
+// written as the link of the article's name (#903) along with the article.
+test.describe("Stocks — type d'article (#1135)", () => {
+  const CREAMS = "Crèmes épaisses";
+
+  test("choose « Non alimentaire » or a category, save, read it back, then empty it", async ({ page }) => {
+    await registerAndLogin(page, "e2e-sttype", "Type User");
+    await createGroup(page, "Famille Types");
+
+    // « Non alimentaire », first in the list, by the keyboard.
+    await page.goto("/stocks/new");
+    await page.getByLabel("Nom").fill("Lessive");
+    const field = page.getByRole("combobox", { name: "Type d'article" });
+    const list = page.getByRole("listbox", { name: "Types d'article" });
+    await expect(field).toHaveAttribute("aria-expanded", "false");
+    await expect(field).not.toHaveAttribute("list", /.*/);
+    await field.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(list).toBeVisible();
+    await expect(list.getByRole("option").first()).toHaveText(/^Non alimentaire/);
+    await expect(field).toHaveAttribute("aria-activedescendant", "types-list-o0");
+    // Échap closes the list and gives back the value of before.
+    await page.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    await expect(field).toHaveValue("");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(list).toBeHidden();
+    await expect(field).toHaveValue("Non alimentaire");
+    await expect(page.locator("#item-type-live")).toHaveText("Type choisi : Non alimentaire");
+    await page.getByRole("button", { name: "Ajouter l'article" }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=item_created$/);
+    await openItemDetail(page, "Lessive");
+    await expect(page.getByText("Ingrédient : Non alimentaire")).toBeVisible();
+
+    // A category, searched as one types, by the pointer.
+    await page.goto("/stocks/new");
+    await page.getByLabel("Nom").fill("Mon p'tit plaisir");
+    await field.fill("crèmes épai");
+    await expect(page.locator("#item-type-live")).toHaveText(/résultats?$/);
+    await expect(list.getByRole("option").first()).toHaveText(/^Non alimentaire/);
+    await list.getByRole("option", { name: CREAMS, exact: true }).click();
+    await expect(field).toHaveValue(CREAMS);
+    await expect(field).toHaveClass(/picked/);
+    await page.getByRole("button", { name: "Ajouter l'article" }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=item_created$/);
+    await openItemDetail(page, "Mon p'tit plaisir");
+    await expect(page.getByText(`Ingrédient : ${CREAMS}`)).toBeVisible();
+
+    // The edit form opens with it; ✕ empties it, and saving removes the link.
+    await page.getByRole("link", { name: "Modifier l'article" }).click();
+    await expect(field).toHaveValue(CREAMS);
+    await page.getByRole("button", { name: "Effacer le type d'article" }).click();
+    await expect(field).toHaveValue("");
+    await expect(field).toBeFocused();
+    await page.getByRole("button", { name: "Enregistrer" }).click();
+    await expect(page).toHaveURL(/\?notice=item_updated$/);
+    await expect(
+      page.getByRole("region", { name: "Rattacher à un ingrédient" }).getByText(
+        "Cet article ne compte pour aucune recette.",
+      ),
+    ).toBeVisible();
+
+    // Typed text: Entrée takes the first type found, not « Non alimentaire »,
+    // which the arrows still reach.
+    await page.goto("/stocks/new");
+    await field.fill("crèmes épai");
+    await expect(page.locator("#item-type-live")).toHaveText(/résultats?$/);
+    await expect(field).toHaveAttribute("aria-activedescendant", "types-list-o1");
+    const first = (await list.getByRole("option").nth(1).innerText()).trim();
+    await page.keyboard.press("Enter");
+    await expect(list).toBeHidden();
+    await expect(field).toHaveValue(first);
+    await expect(field).toHaveClass(/picked/);
+    await field.fill("crèmes épai");
+    await expect(page.locator("#item-type-live")).toHaveText(/résultats?$/);
+    await page.keyboard.press("ArrowUp");
+    await expect(field).toHaveAttribute("aria-activedescendant", "types-list-o0");
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue("Non alimentaire");
+
+    // Nothing found is said, Entrée sends nothing, and the form stays
+    // sendable without a type.
+    await page.goto("/stocks/new");
+    await field.fill("xyzzy");
+    await expect(list.getByText("Aucun type pour « xyzzy »")).toBeVisible();
+    await expect(page.locator("#item-type-live")).toHaveText("Aucun résultat pour « xyzzy »");
+    await expect(field).not.toHaveAttribute("aria-activedescendant", /.*/);
+    const posted = page
+      .waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/stocks/new", {
+        timeout: 1000,
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    await page.keyboard.press("Enter");
+    expect(await posted).toBe(false);
+    await expect(field).toHaveValue("xyzzy");
+  });
+
+  test("without JavaScript, the datalist suggests and a name no type bears is refused", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await registerAndLogin(page, "e2e-sttypenojs", "Type Without Script");
+    await createGroup(page, "Famille Types Sans Script");
+    await page.goto("/stocks/new");
+    const field = page.getByLabel("Type d'article", { exact: true });
+    await expect(field).toHaveAttribute("list", "types");
+    await expect(page.locator("#types option").first()).toHaveAttribute("value", "Non alimentaire");
+
+    // A name no type bears: nothing is written, the field says why.
+    await page.getByLabel("Nom").fill("Piles AA");
+    await field.fill("Pâtes aliment");
+    await page.getByRole("button", { name: "Ajouter l'article" }).click();
+    await expect(page.getByText("Ce type n'existe pas.")).toBeVisible();
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await expect(field).toHaveValue("Pâtes aliment");
+
+    await field.fill("non alimentaire");
+    await page.getByRole("button", { name: "Ajouter l'article" }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=item_created$/);
+    await openItemDetail(page, "Piles AA");
+    await expect(page.getByText("Ingrédient : Non alimentaire")).toBeVisible();
     await context.close();
   });
 });

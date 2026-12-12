@@ -10,6 +10,12 @@
 //! A blank category, threshold or expiry date *clears* it (sent as `Some(None)` per the
 //! backend's double-`Option` PATCH contract). Success (200) → PRG
 //! `/stocks/:id?notice=item_updated`.
+//!
+//! « Type d'article » (#1135, `item_type`) opens with the link the
+//! article's name has. Saved, a new type is put as the link of the
+//! (new) name; an emptied field removes the link of an unchanged name
+//! (`item_type::link_op`). A link refused once the article is saved lands
+//! on its page with the reason (`?error=`).
 
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -21,8 +27,16 @@ use manage_our_home_shared::validation::stocks::{normalize_unit, validate_item_f
 use uuid::Uuid;
 
 use crate::app::{html_escape, shell_with_header, Width};
+use crate::assets::Script;
 use crate::layout::CurrentUser;
+use crate::routes::account::allergies::Found;
 use crate::state::{api_request_auth, AppState};
+
+use super::detail::fetch_ingredient;
+use super::item_type::{
+    apply as apply_link, family_types, link_op, linked_field, read as read_type, type_field,
+    TypeField,
+};
 
 use super::new::{
     chosen_expires_on, error_message, form_error_code, form_fields, parse_expires_on,
@@ -33,12 +47,20 @@ use super::{
     stocks_cookie,
 };
 
-fn page(header: &str, id: Uuid, name: &str, form: &ItemForm, error: Option<&str>) -> String {
+fn page(
+    header: &str,
+    id: Uuid,
+    name: &str,
+    form: &ItemForm,
+    item_type: &TypeField,
+    error: Option<&str>,
+) -> String {
     let error_html = error
         .map(|e| format!(r#"<p class="notice error">{}</p>"#, html_escape(e)))
         .unwrap_or_default();
     let fields = form_fields(
         &form.name,
+        &type_field(item_type),
         &form.category,
         &form.quantity,
         &form.unit,
@@ -54,8 +76,10 @@ fn page(header: &str, id: Uuid, name: &str, form: &ItemForm, error: Option<&str>
 {fields}
 <button type="submit">Enregistrer</button>
 </form>
+{picker}
 <div class="links"><a href="/stocks/{id}">Retour au détail</a></div>"#,
         name_esc = html_escape(name),
+        picker = Script::TypePicker.tag(),
     );
     shell_with_header(Width::Form, "Modifier l'article", header, &body)
 }
@@ -88,7 +112,7 @@ async fn fetch_item(
 }
 
 /// The edit form of `item`, with the date a scan proposes (`proposed`) in
-/// place of its own.
+/// place of its own. The type field is apart (`item_type::linked_field`).
 fn edit_form(item: &StockItemResponse, proposed: Option<NaiveDate>) -> ItemForm {
     ItemForm {
         name: item.name.clone(),
@@ -114,6 +138,19 @@ fn edit_form(item: &StockItemResponse, proposed: Option<NaiveDate>) -> ItemForm 
         // An article without a date opens with "Pas de date de péremption"
         // checked (#804), unless a scan proposes one.
         no_expiry: (proposed.is_none() && item.expires_on.is_none()).then(|| "1".to_string()),
+        item_type: String::new(),
+        item_type_tag: String::new(),
+    }
+}
+
+/// The type field of a form sent back: what it held, the family's types
+/// as its suggestions.
+fn typed(form: &ItemForm, types: Vec<Found>) -> TypeField {
+    TypeField {
+        label: form.item_type.clone(),
+        tag: form.item_type_tag.clone(),
+        suggestions: types,
+        ..TypeField::default()
     }
 }
 
@@ -151,8 +188,23 @@ pub async fn get(
         .expires_on
         .as_deref()
         .and_then(|d| parse_expires_on(d).ok().flatten());
-    let form = edit_form(&item, proposed);
-    Html(page(&fam.header, item_id, &item.name, &form, None)).into_response()
+    let mut form = edit_form(&item, proposed);
+    let ingredient = fetch_ingredient(&state, fam.gid, item_id, cookie.as_deref()).await;
+    let item_type = TypeField {
+        suggestions: family_types(&state, fam.gid, cookie.as_deref()).await,
+        ..linked_field(ingredient.as_ref())
+    };
+    form.item_type = item_type.label.clone();
+    form.item_type_tag = item_type.tag.clone();
+    Html(page(
+        &fam.header,
+        item_id,
+        &item.name,
+        &form,
+        &item_type,
+        None,
+    ))
+    .into_response()
 }
 
 pub async fn post(
@@ -167,12 +219,15 @@ pub async fn post(
         return Redirect::to("/groups/new").into_response();
     };
 
+    let cookie = stocks_cookie(&headers);
+    let types = family_types(&state, fam.gid, cookie.as_deref()).await;
     let render_error = |code: &str| {
         Html(page(
             &fam.header,
             item_id,
             &form.name,
             &form,
+            &typed(&form, types.clone()),
             Some(error_message(code)),
         ))
         .into_response()
@@ -190,6 +245,45 @@ pub async fn post(
     if let Err(e) = validate_item_form(&form.name, quantity, reorder_threshold) {
         return render_error(form_error_code(e));
     }
+    // The type is checked before anything is written (#1135).
+    let item_tag = match read_type(
+        &state,
+        cookie.as_deref(),
+        &form.item_type,
+        &form.item_type_tag,
+    )
+    .await
+    {
+        Ok(tag) => tag,
+        Err((error, found)) => {
+            let mut suggestions = found;
+            suggestions.extend(types.iter().cloned());
+            // The id sent with a name no type bears is no longer its own.
+            let item_type = TypeField {
+                error: Some(error),
+                tag: String::new(),
+                ..typed(&form, suggestions)
+            };
+            return Html(page(
+                &fam.header,
+                item_id,
+                &form.name,
+                &form,
+                &item_type,
+                None,
+            ))
+            .into_response();
+        }
+    };
+    // The name and its link as they were, before the PATCH renames it.
+    let before = match fetch_item(&state, fam.gid, item_id, cookie.as_deref()).await {
+        Ok(item) => item,
+        Err(resp) => return *resp,
+    };
+    let was = fetch_ingredient(&state, fam.gid, item_id, cookie.as_deref())
+        .await
+        .and_then(|i| i.link)
+        .map(|l| l.tag);
 
     // A blank category clears it (`Some(None)`); the edit form always sends
     // every field, so each is `Some(...)` (never "leave untouched").
@@ -206,7 +300,6 @@ pub async fn post(
         expires_on: Some(expires_on),
     };
 
-    let cookie = stocks_cookie(&headers);
     let result = api_request_auth(
         &state,
         reqwest::Method::PATCH,
@@ -218,7 +311,16 @@ pub async fn post(
 
     match result {
         Ok(resp) if resp.status == reqwest::StatusCode::OK => {
-            Redirect::to(&format!("/stocks/{item_id}?notice=item_updated")).into_response()
+            let name = form.name.trim();
+            let op = link_op(item_tag.as_deref(), was.as_deref(), name != before.name);
+            match apply_link(&state, fam.gid, cookie.as_deref(), name, &op).await {
+                Ok(()) => {
+                    Redirect::to(&format!("/stocks/{item_id}?notice=item_updated")).into_response()
+                }
+                Err(code) => {
+                    Redirect::to(&format!("/stocks/{item_id}?error={code}")).into_response()
+                }
+            }
         }
         Ok(resp) if resp.status == reqwest::StatusCode::FORBIDDEN => {
             Redirect::to(&format!("/stocks/{item_id}?error=forbidden")).into_response()

@@ -1057,7 +1057,8 @@ fn scripts_not_loaded_counts_tag_calls_in_production_code_only() {
             Script::LiveScan,
             Script::AvatarCrop,
             Script::CookWatch,
-            Script::ReceiptImport
+            Script::ReceiptImport,
+            Script::TypePicker
         ]
     );
     // A call commented out at the end of a line or inside a block comment
@@ -1076,7 +1077,8 @@ fn scripts_not_loaded_counts_tag_calls_in_production_code_only() {
             Script::LiveScan,
             Script::AvatarCrop,
             Script::CookWatch,
-            Script::ReceiptImport
+            Script::ReceiptImport,
+            Script::TypePicker
         ]
     );
     // A block comment spanning lines, nested block comments (Rust's nest)
@@ -1100,6 +1102,7 @@ let e = '\''; let u = "https://x"; Script::MessagerieLive.tag();
 let b = b"/*"; Script::Push.tag(); let c = "*/";
 Script::LocalReminders.tag(); Script::GoogleSignIn.tag(); Script::LiveScan.tag();
 Script::AvatarCrop.tag(); Script::CookWatch.tag(); Script::ReceiptImport.tag();
+Script::TypePicker.tag();
 "###;
     assert_eq!(
         scripts_not_loaded(&[("src/page.rs".to_string(), page.to_string())]),

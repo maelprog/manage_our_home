@@ -2,7 +2,7 @@
 //! reception of the groceries (`grocery_list::reception`, #472) and the
 //! review of a till receipt (`stocks::review`, #1044): the wording of the
 //! « add to the existing stock » choice, the choice itself, and the expiry
-//! date with its shortcuts. The unit and the category's suggestions are
+//! date with its shortcuts. The unit and the place's suggestions are
 //! `stocks::new`'s (`combo_control`, `datalist`).
 //!
 //! Every field is numbered by its line (`mode.0`, `expires_on.0`…): one form

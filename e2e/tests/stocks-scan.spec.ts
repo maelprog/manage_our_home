@@ -23,6 +23,7 @@ import { fetchVerificationToken } from "../lib/db";
 // Issue #807: « Scanner en direct » reads the camera's preview in the page.
 // Chromium's fake camera plays a video of a code drawn here; the headless
 // Linux build has no `BarcodeDetector`, so the vendored zxing-wasm reads it.
+// Issue #1135: a known product pre-fills the article's type.
 
 function uniqueEmail(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.test`;
@@ -292,6 +293,9 @@ test.describe("Stocks — barcode scan", () => {
     await expect(page.getByLabel("Nom")).toHaveValue("Yaourt nature");
     await expect(page.getByLabel(/^Date de péremption/)).toHaveValue(parisDay(21));
     await expect(page.getByText("Proposée d'après la catégorie « Yaourts »")).toBeVisible();
+    // #1135: the type, pre-filled with the category recognized.
+    await expect(page.getByRole("combobox", { name: "Type d'article" })).toHaveValue("Yaourts");
+    await expect(page.getByText("Reconnu d'après le code-barres")).toBeVisible();
 
     // "+1 sem." counts from the browser's own day.
     const inAWeek = await page.evaluate(() => {

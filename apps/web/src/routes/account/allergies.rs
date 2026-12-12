@@ -77,7 +77,7 @@ struct DislikeList {
 }
 
 /// A category `POST /taxonomy/search` found.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Found {
     pub tag: String,
     pub label: String,

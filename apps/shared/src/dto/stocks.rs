@@ -216,6 +216,32 @@ pub struct ScanResult {
     /// The French name of the category that gave `expires_on`, `Some`
     /// exactly when `expires_on_source` is `Category`.
     pub expires_on_category: Option<String>,
+    /// The article's type the form proposes (#1135), when `product` is
+    /// known: the family's link for the product's name (#903, `non-food`
+    /// included), else the most specific of its Open Food Facts categories
+    /// the taxonomy knows by a French name. `None` otherwise.
+    #[serde(default)]
+    pub item_type: Option<ScannedType>,
+    /// The last Open Food Facts category of `product` — Open Food Facts
+    /// lists from the broadest — as it writes it (`fr:pate-de-noisettes`),
+    /// when none of its categories is one the taxonomy knows by a French
+    /// name and no link gives a type: the form says it found no equivalent
+    /// (#1135).
+    #[serde(default)]
+    pub unmatched_category: Option<String>,
+}
+
+/// A type proposed for a scanned article (#1135): a value
+/// `PUT …/ingredient-links/{name}` takes, its French name, and whether it
+/// is the family's link for the product's name rather than a category of
+/// the product.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScannedType {
+    pub tag: String,
+    pub label: String,
+    #[serde(default)]
+    pub from_link: bool,
 }
 
 /// One article of `POST /groups/:id/stock-items/reception` (#471). Mirrors
