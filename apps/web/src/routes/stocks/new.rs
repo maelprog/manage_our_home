@@ -44,6 +44,11 @@
 //! `app::ENHANCE_SCRIPT` empties and disables the field and its shortcuts
 //! (unchecked, the field gets back the date it held). Without JavaScript
 //! the box works the same, the server ignoring the field.
+//!
+//! « Type d'article » (#1135, `item_type`), under the name: written as the
+//! family's link for the article's name once the article is created; a
+//! scan pre-fills it with the type apps/api proposes. A name no type
+//! bears sends the form back, nothing written.
 
 use axum::extract::{Multipart, Query, State};
 use axum::http::HeaderMap;
@@ -66,6 +71,12 @@ use crate::icons::{icon, icon_link, Icon};
 use crate::layout::CurrentUser;
 use crate::state::{api_request_auth, AppState};
 
+use crate::routes::account::allergies::Found;
+
+use super::item_type::{
+    apply as apply_link, family_types, read as read_type, scanned_field, type_field, LinkOp,
+    TypeField,
+};
 use super::photo::{decode_photo, PhotoError, DECODES, MAX_PHOTO_BYTES};
 use super::{
     can_modify, family_context, fmt_date, fmt_num, forbidden_page, service_unavailable_page,
@@ -96,6 +107,12 @@ pub struct ItemForm {
     /// `expires_on` is ignored (`chosen_expires_on`).
     #[serde(default)]
     pub no_expiry: Option<String>,
+    /// The article's type as typed or chosen (#1135, `item_type::choose`).
+    #[serde(default)]
+    pub item_type: String,
+    /// The id of the type chosen in the list, put there by the script.
+    #[serde(default)]
+    pub item_type_tag: String,
     /// Where `expires_on` comes from when the member did not type it: the
     /// field says so. Never sent by the browser.
     #[serde(skip)]
@@ -217,7 +234,7 @@ pub(crate) const UNITS: [&str; 10] = [
     "tranche",
 ];
 
-/// The places the category field suggests (#527).
+/// The places the place field suggests (#527).
 pub(crate) const PLACES: [&str; 3] = ["Frigo", "Placard", "Congélateur"];
 
 /// A `<datalist>` of `values`, in their order: what the browser suggests
@@ -266,14 +283,16 @@ pub(crate) const UNIT_COMBO: Combo = Combo {
     two: true,
 };
 
+/// The place, stored as the article's `category`: labelled « Lieu »
+/// (#1135) since « Type d'article » stands beside it.
 pub(crate) const PLACE_COMBO: Combo = Combo {
     name: "category",
-    label: "Catégorie",
+    label: "Lieu",
     placeholder: "Optionnel (ex. Frigo, Placard)",
     list: "places",
     values: &PLACES,
-    button: "Voir les catégories",
-    listbox: "Catégories",
+    button: "Voir les lieux",
+    listbox: "Lieux",
     two: false,
 };
 
@@ -320,6 +339,7 @@ pub(crate) fn combo_control(c: &Combo, value: &str, index: Option<usize>) -> Str
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn form_fields(
     name: &str,
+    item_type: &str,
     category: &str,
     quantity: &str,
     unit: &str,
@@ -347,12 +367,14 @@ pub(crate) fn form_fields(
             format!("\n<span class=\"muted\" data-expiry-note>Proposée d'après la catégorie {category} : vérifiez-la, vous pouvez la corriger.</span>")
         }
     };
-    // The mock-up's order (#527): name, quantity and unit side by side, the
+    // The mock-up's order (#527): name, the article's type (#1135, rendered
+    // by `item_type::type_field`), quantity and unit side by side, the
     // place, the date, the threshold. The unit and the place stay free
     // text; the `<datalist>`s suggest the mock-up's values, and a ▾ opens
     // them all (#803).
     format!(
         r#"<label>Nom <input type="text" name="name" required value="{name}"/></label>
+{item_type}
 <div class="pair">
 <label>Quantité <input type="number" name="quantity" step="any" min="0" value="{quantity}"/></label>
 {unit}
@@ -559,6 +581,7 @@ struct Intro {
 fn page(
     fam: &FamilyContext,
     form: &ItemForm,
+    item_type: &TypeField,
     error: Option<&str>,
     scan_value: &str,
     intro: &Intro,
@@ -577,6 +600,7 @@ fn page(
     };
     let fields = form_fields(
         &form.name,
+        &type_field(item_type),
         &form.category,
         &form.quantity,
         &form.unit,
@@ -609,11 +633,13 @@ fn page(
 {barcode_html}
 <button type="submit">Ajouter l'article</button>
 </form>
+{picker}
 {attribution}
 </section>"#,
         family = html_escape(&fam.name),
         close = icon_link("btn secondary", "/stocks", "Fermer", Icon::Close),
         scan = scan_block(scan_value),
+        picker = Script::TypePicker.tag(),
     );
     shell_with_header(Width::Form, "Ajouter un produit", &fam.header, &body)
 }
@@ -740,17 +766,33 @@ pub async fn get(
     if let Some(code) = query.photo.as_deref() {
         return Html(photo_retry_page(&fam.header, code)).into_response();
     }
-    Html(empty_page(&fam, &query.scan)).into_response()
+    let types = family_types(&state, fam.gid, stocks_cookie(&headers).as_deref()).await;
+    Html(empty_page(&fam, &query.scan, types)).into_response()
 }
 
 /// The article form, fresh (quantity 0), under the barcode block holding
-/// `scan_value`.
-fn empty_page(fam: &FamilyContext, scan_value: &str) -> String {
+/// `scan_value`; `types`, the type field's suggestions (`family_types`).
+fn empty_page(fam: &FamilyContext, scan_value: &str, types: Vec<Found>) -> String {
     let form = ItemForm {
         quantity: "0".to_string(),
         ..Default::default()
     };
-    page(fam, &form, None, scan_value, &Intro::default())
+    let item_type = TypeField {
+        suggestions: types,
+        ..TypeField::default()
+    };
+    page(fam, &form, &item_type, None, scan_value, &Intro::default())
+}
+
+/// The type field of a form sent back: what it held, the family's types
+/// as its suggestions.
+fn typed(form: &ItemForm, types: Vec<Found>) -> TypeField {
+    TypeField {
+        label: form.item_type.clone(),
+        tag: form.item_type_tag.clone(),
+        suggestions: types,
+        ..TypeField::default()
+    }
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -775,7 +817,8 @@ pub async fn scan(
         return Redirect::to("/groups/new").into_response();
     };
     if form.scan.trim().is_empty() {
-        return Html(empty_page(&fam, "")).into_response();
+        let types = family_types(&state, fam.gid, stocks_cookie(&headers).as_deref()).await;
+        return Html(empty_page(&fam, "", types)).into_response();
     }
     scanned(
         &state,
@@ -810,6 +853,7 @@ async fn scanned(
         Some(serde_json::to_value(&body).unwrap()),
     )
     .await;
+    let types = family_types(state, fam.gid, cookie.as_deref()).await;
     let manual = |error: &str| {
         let form = ItemForm {
             quantity: "0".to_string(),
@@ -818,6 +862,7 @@ async fn scanned(
         Html(page(
             fam,
             &form,
+            &typed(&form, types.clone()),
             Some(error_message(error)),
             raw,
             &Intro::default(),
@@ -887,7 +932,11 @@ async fn scanned(
         notice: Some(notice),
         attribution: scan.product.is_some(),
     };
-    Html(page(fam, &form, None, code, &intro)).into_response()
+    let item_type = TypeField {
+        suggestions: types.clone(),
+        ..scanned_field(&scan)
+    };
+    Html(page(fam, &form, &item_type, None, code, &intro)).into_response()
 }
 
 async fn fetch_item(
@@ -1008,10 +1057,13 @@ pub async fn post(
         return Redirect::to("/groups/new").into_response();
     };
 
+    let cookie = stocks_cookie(&headers);
+    let types = family_types(&state, fam.gid, cookie.as_deref()).await;
     let render_error = |code: &str| {
         Html(page(
             &fam,
             &form,
+            &typed(&form, types.clone()),
             Some(error_message(code)),
             "",
             &Intro::default(),
@@ -1032,6 +1084,30 @@ pub async fn post(
     if let Err(e) = validate_item_form(&form.name, quantity, reorder_threshold) {
         return render_error(form_error_code(e));
     }
+    // The type is checked before anything is written (#1135): a name no
+    // type bears comes back in error, with what a search for it found.
+    let item_tag = match read_type(
+        &state,
+        cookie.as_deref(),
+        &form.item_type,
+        &form.item_type_tag,
+    )
+    .await
+    {
+        Ok(tag) => tag,
+        Err((error, found)) => {
+            let mut suggestions = found;
+            suggestions.extend(types.iter().cloned());
+            // The id sent with a name no type bears is no longer its own.
+            let item_type = TypeField {
+                error: Some(error),
+                tag: String::new(),
+                ..typed(&form, suggestions)
+            };
+            return Html(page(&fam, &form, &item_type, None, "", &Intro::default()))
+                .into_response();
+        }
+    };
 
     let category = {
         let c = form.category.trim();
@@ -1050,7 +1126,6 @@ pub async fn post(
         },
     };
 
-    let cookie = stocks_cookie(&headers);
     let result = api_request_auth(
         &state,
         reqwest::Method::POST,
@@ -1067,6 +1142,17 @@ pub async fn post(
                 .get("id")
                 .and_then(|id| id.as_str())
                 .and_then(|id| id.parse::<Uuid>().ok());
+            // The type, written as the link of the article's name (#903)
+            // once the article exists; a link refused lands on the
+            // article's page, which says why and offers to link it again.
+            if let (Some(id), Some(tag)) = (created, item_tag) {
+                let put = LinkOp::Put(tag);
+                if let Err(code) =
+                    apply_link(&state, fam.gid, cookie.as_deref(), &req.name, &put).await
+                {
+                    return Redirect::to(&format!("/stocks/{id}?error={code}")).into_response();
+                }
+            }
             let scanned = req.barcode.is_some();
             let recognized = match created {
                 Some(id) if scanned => {
@@ -1099,6 +1185,7 @@ pub async fn post(
             Html(page(
                 &fam,
                 &form,
+                &typed(&form, types),
                 Some(error_message("barcode_already_in_stock")),
                 "",
                 &Intro::default(),
@@ -1190,6 +1277,7 @@ mod tests {
     fn the_unit_and_the_place_each_get_a_button_that_opens_their_list() {
         let html = form_fields(
             "Riz",
+            "",
             "Placard",
             "2",
             "kg",
@@ -1212,8 +1300,8 @@ mod tests {
                 "item-category",
                 "places",
                 "places-list",
-                "Voir les catégories",
-                "Catégories",
+                "Voir les lieux",
+                "Lieux",
             ),
         ] {
             let combo = combo_of(&html, name);
@@ -1346,6 +1434,8 @@ mod tests {
             expires_on,
             expires_on_source: source,
             expires_on_category: category.map(Into::into),
+            item_type: None,
+            unmatched_category: None,
         }
     }
 
@@ -1384,6 +1474,7 @@ mod tests {
             "",
             "",
             "",
+            "",
             &form.expires_on,
             &form.expires_on_origin,
             false,
@@ -1398,6 +1489,7 @@ mod tests {
         assert!(!label.contains("Lue sur le code"), "{label}");
         // A missing name still says where the date comes from.
         let unnamed = form_fields(
+            "",
             "",
             "",
             "",
@@ -1418,6 +1510,7 @@ mod tests {
             "",
             "",
             "",
+            "",
             "2026-10-29",
             &DateOrigin::Category("<b>".into()),
             false,
@@ -1427,7 +1520,7 @@ mod tests {
 
     #[test]
     fn the_date_field_asks_for_its_shortcuts_without_carrying_them() {
-        let html = form_fields("", "", "", "", "", "", &DateOrigin::Member, false);
+        let html = form_fields("", "", "", "", "", "", "", &DateOrigin::Member, false);
         assert!(
             html.contains(
                 r#"<input type="date" name="expires_on" value="" data-expiry-shortcuts/>"#
@@ -1452,6 +1545,7 @@ mod tests {
         let read = form_fields(
             "Nutella",
             "",
+            "",
             "1",
             "unité",
             "",
@@ -1466,6 +1560,7 @@ mod tests {
         assert!(label.contains("Lue sur le code"), "{label}");
         let typed = form_fields(
             "Nutella",
+            "",
             "",
             "1",
             "unité",
@@ -1504,7 +1599,7 @@ mod tests {
 
     #[test]
     fn the_no_expiry_box_sits_between_the_date_and_the_threshold() {
-        let html = form_fields("", "", "", "", "", "", &DateOrigin::Member, false);
+        let html = form_fields("", "", "", "", "", "", "", &DateOrigin::Member, false);
         let at = html.find(NO_EXPIRY_BOX).expect(&html);
         assert!(
             html[..at].contains("Date de péremption"),
@@ -1525,6 +1620,7 @@ mod tests {
     #[test]
     fn a_checked_box_comes_back_checked_with_the_field_still_usable() {
         let html = form_fields(
+            "",
             "",
             "",
             "",
@@ -1552,7 +1648,7 @@ mod tests {
     #[test]
     fn the_script_can_hide_the_origin_of_the_date() {
         for origin in [DateOrigin::Code, DateOrigin::Category("Yaourts".into())] {
-            let html = form_fields("", "", "", "", "", "2026-10-29", &origin, false);
+            let html = form_fields("", "", "", "", "", "", "2026-10-29", &origin, false);
             assert!(
                 date_label(&html).contains(r#"<span class="muted" data-expiry-note>"#),
                 "{html}"
@@ -1937,6 +2033,7 @@ mod tests {
             // The fields stay editable: the values go into the form.
             let html = form_fields(
                 &form.name,
+                "",
                 &form.category,
                 &form.quantity,
                 &form.unit,

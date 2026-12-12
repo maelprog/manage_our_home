@@ -379,6 +379,12 @@ fn build_router(state: AppState) -> Router {
                     manage_our_home_http_guard::MAX_UPLOAD_BODY_BYTES,
                 )),
         )
+        // The article's type, searched as one types (#1135): a POST, so
+        // that the term stays out of the address.
+        .route(
+            "/stocks/types",
+            post(routes::stocks::item_type::search_types),
+        )
         // The review of a ticket read, imported (#1044).
         .route(
             "/stocks/receipt/{receipt_id}/import",

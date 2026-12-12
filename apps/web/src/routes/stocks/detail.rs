@@ -118,6 +118,10 @@ pub(crate) struct ItemIngredient {
 /// name, and who may delete it with admins and the owner.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct ItemLink {
+    /// The category id, or `non-food` (#1134): what the edit form's type
+    /// field carries (#1135).
+    #[serde(default)]
+    pub(crate) tag: String,
     pub(crate) label: String,
     pub(crate) created_by: Uuid,
 }
@@ -968,6 +972,7 @@ mod tests {
         ItemIngredient {
             recognized: true,
             link: Some(ItemLink {
+                tag: "en:fermented-creams".to_string(),
                 label: "Crèmes épaisses".to_string(),
                 created_by,
             }),

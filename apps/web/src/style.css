@@ -1180,7 +1180,7 @@ textarea[data-count] { resize: vertical; }
 /* Up to twenty suggestions: five and a half options shown, the half one
    saying that the rest scrolls, rather than a list running over the
    phone's navigation bar. */
-.ing .combo-list { max-height: calc(5.5 * var(--s12)); overflow-y: auto; overscroll-behavior: contain; }
+.ing .combo-list, .tbox .combo-list { max-height: calc(5.5 * var(--s12)); overflow-y: auto; overscroll-behavior: contain; }
 /* « Retirer » keeps only its --error text: `button.secondary.danger`
    draws a box (0,2,1), so the type is named to outweigh it; its hover,
    later and as heavy, still lays --error-soft. */
@@ -1233,6 +1233,24 @@ textarea[data-count] { resize: vertical; }
 .combo-list [aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .combo-list .cur { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--s2)); }
 .combo-list .muted { margin-left: auto; font-weight: 400; }
+/* The article's type (#1135, maquette validée le 2026-12-12,
+   `stocks::item_type`): the field keeps its whole border, and its ▾ — ✕
+   once it holds a value — sits inside its right end, --s12 wide and as
+   tall as it; type-picker.js shows the one that fits. The list is the
+   unit's, scrolling as the ingredient's does: « Non alimentaire » first,
+   a fine line, then the types, the part found underlined, or a message
+   saying what to do. Without JavaScript, the datalist alone. */
+.tbox { position: relative; display: flex; }
+.tbox input { flex: 1; min-width: 0; padding-right: var(--s12); text-overflow: ellipsis; }
+.tbox .end { position: absolute; inset-block: 0; right: 0; width: var(--s12); padding: 0; border: 0; background: none; color: var(--muted); }
+.tbox .end:hover { background: none; color: var(--fg); }
+.tbox [aria-expanded="true"] svg { transform: rotate(180deg); }
+.tbox [aria-invalid="true"] { border-color: var(--error); }
+.combo-list .sep { min-height: 0; height: 1px; padding: 0; background: var(--line); cursor: default; }
+.combo-list .msg { cursor: default; color: var(--muted); font-size: var(--t-sm); }
+.combo-list .msg:hover { background: none; }
+.combo-list .err { color: var(--error); }
+.combo-list mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px var(--accent); text-underline-offset: 3px; }
 /* The recipe form (#539): its ingredient lines and its steps, one under
    the other. The list draws no number: each field's label says its own. An
    ingredient line is quantity, unit, the name taking what is left, the

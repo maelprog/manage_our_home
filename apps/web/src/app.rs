@@ -3355,6 +3355,10 @@ mod tests {
         worn.extend(class_mentions(
             crate::routes::stocks::receipt::IMPORT_SCRIPT,
         ));
+        // The article type's list (#1135) is built by its script alone.
+        worn.extend(class_mentions(
+            crate::routes::stocks::item_type::TYPE_PICKER_SCRIPT,
+        ));
         for (_, body) in rust_sources() {
             worn.extend(class_mentions(&body));
         }

@@ -205,6 +205,9 @@ async fn serve_stylesheet() -> Response {
 ///   after it (#1043): the file checked and previewed on the device; and
 ///   after the review of the lines read (#1044), which it counts again as
 ///   they change.
+/// - `TypePicker`: the article forms of `/stocks/new` and
+///   `/stocks/:id/edit`, right after them (#1135): the « Type d'article »
+///   field searched as one types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
     Enhance,
@@ -217,10 +220,11 @@ pub enum Script {
     AvatarCrop,
     CookWatch,
     ReceiptImport,
+    TypePicker,
 }
 
 impl Script {
-    pub const ALL: [Script; 10] = [
+    pub const ALL: [Script; 11] = [
         Script::Enhance,
         Script::ResetPassword,
         Script::MessagerieLive,
@@ -231,6 +235,7 @@ impl Script {
         Script::AvatarCrop,
         Script::CookWatch,
         Script::ReceiptImport,
+        Script::TypePicker,
     ];
 
     fn stem(self) -> &'static str {
@@ -245,6 +250,7 @@ impl Script {
             Script::AvatarCrop => "avatar-crop",
             Script::CookWatch => "cook-watch",
             Script::ReceiptImport => "receipt-import",
+            Script::TypePicker => "type-picker",
         }
     }
 
@@ -261,6 +267,7 @@ impl Script {
             Script::AvatarCrop => crate::routes::account::avatar::CROP_SCRIPT,
             Script::CookWatch => crate::routes::recipes::cook::WATCH_SCRIPT,
             Script::ReceiptImport => crate::routes::stocks::receipt::IMPORT_SCRIPT,
+            Script::TypePicker => crate::routes::stocks::item_type::TYPE_PICKER_SCRIPT,
         }
     }
 

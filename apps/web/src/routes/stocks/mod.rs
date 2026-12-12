@@ -25,6 +25,7 @@
 pub mod detail;
 pub mod edit;
 pub(crate) mod fields;
+pub mod item_type;
 pub mod list;
 pub mod new;
 pub mod photo;
