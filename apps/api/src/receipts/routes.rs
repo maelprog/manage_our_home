@@ -23,12 +23,14 @@
 //!    is refused (422) and nothing is stored;
 //! 8. one transaction: the `receipts` row (`imported_at` NULL) with the
 //!    store and the date read, the object, the stock lines the proposal is
-//!    planned against.
+//!    planned against, and the family's links, which give each line the
+//!    type its review proposes (#1136).
 //!
 //! The text read is never logged nor returned whole: only what the parse
 //! drew from it — the articles' labels as it cut them, the store, the date
 //! and the total — and how many lines it could not read, not those lines.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::extract::{Multipart, Path, State};
@@ -36,6 +38,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::NaiveDate;
+use manage_our_home_shared::dto::stocks::ScannedType;
 use manage_our_home_shared::validation::stocks::ReceptionMode;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -50,9 +53,11 @@ use crate::receipts::analysis::{entry_name, entry_quantity};
 use crate::receipts::ocr::{self, ExtractError, Reading};
 use crate::receipts::parse::parse_receipt;
 use crate::receipts::recognise::{recognise, Confidence};
-use crate::recipes::taxonomy::taxonomy;
+use crate::recipes::taxonomy::{taxonomy, TagId, Taxonomy};
+use crate::stocks::ingredient_links::{family_links, link_key};
 use crate::stocks::items::{today, StockItemResponse, StockItemRow};
 use crate::stocks::reception::{candidates, in_scanned_unit, plan, Line, Target};
+use crate::stocks::scan::scanned_type;
 use crate::AppState;
 
 /// `rate_limit_log.kind` of the readings.
@@ -146,6 +151,33 @@ pub struct ReceiptLineResponse {
     /// The stock line a `merge` adds to; `null` for `new`, and for a merge
     /// into the line an earlier article of the same ticket creates.
     pub stock_item: Option<StockItemResponse>,
+    /// The article's type the review proposes (#1136), as the scan proposes
+    /// one (#1135): the family's link for `name` (`non-food` included),
+    /// else `category`, when the taxonomy names it in French.
+    pub item_type: Option<ScannedType>,
+    /// `category`, when it gives no type: the taxonomy names it in no
+    /// French, and no link gives one. The review says it found no
+    /// equivalent.
+    pub unmatched_category: Option<String>,
+}
+
+/// The type a line of the ticket proposes (#1136), `scanned_type`'s answer
+/// for the line's `name`, by `links` (key → link, `family_links`), and the
+/// category recognised.
+pub(crate) fn line_type(
+    taxonomy: &Taxonomy,
+    links: &HashMap<String, String>,
+    name: &str,
+    category: Option<TagId>,
+) -> (Option<ScannedType>, Option<String>) {
+    let categories: Vec<String> = category
+        .map(|tag| vec![taxonomy.id(tag).to_string()])
+        .unwrap_or_default();
+    scanned_type(
+        taxonomy,
+        links.get(&link_key(name)).map(String::as_str),
+        &categories,
+    )
 }
 
 /// `POST /groups/{id}/receipts` response.
@@ -339,6 +371,7 @@ pub async fn upload_receipt(
     )
     .fetch_all(&mut *tx)
     .await?;
+    let links = family_links(&mut tx, group_id).await?;
     state
         .storage
         .put_object(&storage_key, bytes, mime_type)
@@ -377,8 +410,10 @@ pub async fn upload_receipt(
         .zip(recognitions)
         .zip(entered)
         .zip(targets)
-        .map(
-            |(((item, recognition), line), target)| ReceiptLineResponse {
+        .map(|(((item, recognition), line), target)| {
+            let (item_type, unmatched_category) =
+                line_type(taxonomy, &links, &line.name, recognition.category);
+            ReceiptLineResponse {
                 label: item.label,
                 name: line.name,
                 category: recognition.category.map(|tag| taxonomy.id(tag).to_string()),
@@ -397,8 +432,10 @@ pub async fn upload_receipt(
                         .map(|s| StockItemResponse::from_row(s.clone(), today)),
                     Target::New | Target::Lot(_) => None,
                 },
-            },
-        )
+                item_type,
+                unmatched_category,
+            }
+        })
         .collect();
 
     Ok((
@@ -482,6 +519,59 @@ mod tests {
         }
         assert!(!RATE.admit(&mut log, t0 + Duration::from_secs(59 * 60)));
         assert!(RATE.admit(&mut log, t0 + Duration::from_secs(60 * 60)));
+    }
+
+    fn proposed(tag: &str, label: &str, from_link: bool) -> Option<ScannedType> {
+        Some(ScannedType {
+            tag: tag.into(),
+            label: label.into(),
+            from_link,
+        })
+    }
+
+    /// A line's type (#1136): the family's link for its name first, else
+    /// the category recognised when the taxonomy names it in French; a
+    /// category named in no French is said to have no equivalent, and no
+    /// category is no type.
+    #[test]
+    fn a_line_proposes_its_name_s_link_else_its_category() {
+        let t = taxonomy();
+        let milks = t.tag("en:semi-skimmed-milks");
+        let mut links = HashMap::new();
+        assert_eq!(
+            line_type(t, &links, "Lait demi écrémé", milks),
+            (
+                proposed("en:semi-skimmed-milks", "Laits demi-écrémés", false),
+                None
+            )
+        );
+        // The name's link first, `non-food` included…
+        links.insert(link_key("lait demi écrémé"), "non-food".to_string());
+        assert_eq!(
+            line_type(t, &links, "Lait demi écrémé", milks),
+            (proposed("non-food", "Non alimentaire", true), None)
+        );
+        // …unless its category is gone from the taxonomy.
+        links.insert(link_key("Lait demi écrémé"), "en:gone".to_string());
+        assert_eq!(
+            line_type(t, &links, "Lait demi écrémé", milks).0,
+            proposed("en:semi-skimmed-milks", "Laits demi-écrémés", false)
+        );
+        // A link gives a type to a line with no category.
+        links.insert(link_key("Truc"), "en:pastas".to_string());
+        assert_eq!(
+            line_type(t, &links, "Truc", None),
+            (
+                proposed("en:pastas", t.label(t.tag("en:pastas").unwrap()), true),
+                None
+            )
+        );
+        assert_eq!(line_type(t, &links, "Machin", None), (None, None));
+        // `en:ales` has no French name.
+        assert_eq!(
+            line_type(t, &links, "Bière", t.tag("en:ales")),
+            (None, Some("en:ales".to_string()))
+        );
     }
 
     #[test]
