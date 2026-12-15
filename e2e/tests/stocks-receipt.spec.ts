@@ -341,22 +341,22 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
   });
 });
 
-test.describe("Stocks — les lignes non reconnues du ticket (#1122)", () => {
-  /** Reads the ticket with two lines not read (apps/api's fixture,
-   *  #1121), the budget's box ticked or not, up to the review. */
-  async function readUnreadable(page: Page, toBudget: boolean): Promise<void> {
-    await page.goto("/stocks/receipt");
-    if (toBudget) await page.getByLabel("Importer aussi dans le budget").check();
-    await page.getByLabel("Choisir un fichier").setInputFiles({
-      name: "ticket.pdf",
-      mimeType: "application/pdf",
-      buffer: fixture("receipt-unreadable.pdf"),
-    });
-    await page.getByRole("button", { name: "Lire le ticket" }).click();
-    await expect(page.getByRole("heading", { name: "Vérifier le ticket" })).toBeVisible(READ);
-    await expect(page.getByText("2 lignes lues, 2 non reconnues.", { exact: false })).toBeVisible();
-  }
+/** Reads the ticket with two lines not read (apps/api's fixture, #1121),
+ *  the budget's box ticked or not, up to the review. */
+async function readUnreadable(page: Page, toBudget: boolean): Promise<void> {
+  await page.goto("/stocks/receipt");
+  if (toBudget) await page.getByLabel("Importer aussi dans le budget").check();
+  await page.getByLabel("Choisir un fichier").setInputFiles({
+    name: "ticket.pdf",
+    mimeType: "application/pdf",
+    buffer: fixture("receipt-unreadable.pdf"),
+  });
+  await page.getByRole("button", { name: "Lire le ticket" }).click();
+  await expect(page.getByRole("heading", { name: "Vérifier le ticket" })).toBeVisible(READ);
+  await expect(page.getByText("2 lignes lues, 2 non reconnues.", { exact: false })).toBeVisible();
+}
 
+test.describe("Stocks — les lignes non reconnues du ticket (#1122)", () => {
   test("a line not read, touched, fills the line to add, then is imported", async ({ page }) => {
     await registerAndLogin(page, "e2e-unread");
     await createGroup(page, "Foyer Lignes Illisibles");
@@ -517,6 +517,30 @@ test.describe("Stocks — le type d'article des lignes du ticket (#1136)", () =>
     await expectIngredient(page, "Lait demi ecreme", "Laits demi-écrémés");
     await expectIngredient(page, "Yaourt nature", "Crèmes épaisses");
     await expectIngredient(page, "Lessive", "Non alimentaire");
+  });
+
+  test("« − » on a line not read empties the type of the line added", async ({ page }) => {
+    await registerAndLogin(page, "e2e-receipt-type-reset");
+    await createGroup(page, "Foyer Type Annule");
+    await readUnreadable(page, false);
+
+    const add = page.locator("details[data-review-add]");
+    const addType = add.getByRole("combobox", { name: "Type d'article", exact: true });
+    const addTag = page.locator('input[name="item_type_tag.new"]');
+    await page.getByRole("button", { name: "Ajouter la ligne SALADE BATAVIA" }).click();
+    await expect(add).toHaveAttribute("open", "");
+    await addType.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(addType).toHaveValue("Non alimentaire");
+    await expect(addTag).toHaveValue("non-food");
+
+    // « − » takes the line back: its type goes with it. Closed, the field
+    // leaves the accessibility tree: read by its name.
+    await page.getByRole("button", { name: "Annuler l'ajout de SALADE BATAVIA" }).click();
+    await expect(add).not.toHaveAttribute("open", "");
+    await expect(page.locator('input[name="item_type.new"]')).toHaveValue("");
+    await expect(addTag).toHaveValue("");
   });
 
   test("without JavaScript, a type no type bears comes back in error, then « non alimentaire » is honoured", async ({
