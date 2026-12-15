@@ -76,7 +76,28 @@ pub(crate) struct TypeField {
 /// until the script shows them, the polite live region it speaks in, and
 /// the check mark it copies onto the chosen option.
 pub(crate) fn type_field(f: &TypeField) -> String {
-    let mut described = vec!["item-type-hint"];
+    render(f, "", "", "")
+}
+
+/// The field as one of several on a page (#1136): its ids and field names
+/// numbered `at` (`item-type-3`, `item_type.3`), and `unavailable`, what
+/// the script says to do when the search does not answer.
+pub(crate) fn type_field_in(f: &TypeField, at: &str, unavailable: &str) -> String {
+    render(
+        f,
+        &format!("-{at}"),
+        &format!(".{at}"),
+        &format!(r#" data-unavailable="{}""#, html_escape(unavailable)),
+    )
+}
+
+/// The field, its ids ending in `id`, its names in `name`; `attrs` on its
+/// block.
+fn render(f: &TypeField, id: &str, name: &str, attrs: &str) -> String {
+    let hint_id = format!("item-type-hint{id}");
+    let err_id = format!("item-type-err{id}");
+    let note_id = format!("item-type-note{id}");
+    let mut described = vec![hint_id.as_str()];
     let error = f.error.map(|e| match e {
         TypeError::Unknown => {
             "Ce type n'existe pas. Choisissez-en un dans la liste, ou videz le champ."
@@ -87,17 +108,17 @@ pub(crate) fn type_field(f: &TypeField) -> String {
     });
     let error_html = match error {
         Some(text) => {
-            described.push("item-type-err");
+            described.push(&err_id);
             // A span, as the note: a `<p>` would bring its default margins.
-            format!("\n<span class=\"field-error\" id=\"item-type-err\">{text}</span>")
+            format!("\n<span class=\"field-error\" id=\"{err_id}\">{text}</span>")
         }
         None => String::new(),
     };
     let note_html = match &f.note {
         Some(note) => {
-            described.push("item-type-note");
+            described.push(&note_id);
             format!(
-                "\n<span class=\"muted\" id=\"item-type-note\" data-type-note>{}</span>",
+                "\n<span class=\"muted\" id=\"{note_id}\" data-type-note>{}</span>",
                 html_escape(note)
             )
         }
@@ -130,13 +151,13 @@ pub(crate) fn type_field(f: &TypeField) -> String {
         (None, true) => "",
     };
     format!(
-        r#"<div class="field" data-type-picker data-search="/stocks/types">
-<label for="item-type">Type d'article</label>
-<div class="tbox"><input type="text" id="item-type" name="item_type" value="{value}" placeholder="Rechercher un type (ex. pâtes, lait)" list="types" autocomplete="off" aria-describedby="{described}"{state}/><button type="button" class="end" data-type-toggle aria-label="Voir les types" aria-expanded="false" aria-controls="types-list" tabindex="-1" hidden>{expand}</button><button type="button" class="end" data-type-clear aria-label="Effacer le type d'article" hidden>{close}</button><ul class="combo-list" id="types-list" role="listbox" aria-label="Types d'article" hidden></ul></div>
-<input type="hidden" name="item_type_tag" value="{tag}"/>
-<datalist id="types">{options}</datalist>{full}{error_html}{note_html}
-<span class="muted" id="item-type-hint">Optionnel. Relie l'article à un type d'aliment, pour les recettes et les courses.<span data-hidden-with-js> Choisissez dans les suggestions du navigateur.</span></span>
-<p class="sr-only" id="item-type-live" aria-live="polite"></p>
+        r#"<div class="field" data-type-picker data-search="/stocks/types"{attrs}>
+<label for="item-type{id}">Type d'article</label>
+<div class="tbox"><input type="text" id="item-type{id}" name="item_type{name}" value="{value}" placeholder="Rechercher un type (ex. pâtes, lait)" list="types{id}" autocomplete="off" aria-describedby="{described}"{state}/><button type="button" class="end" data-type-toggle aria-label="Voir les types" aria-expanded="false" aria-controls="types-list{id}" tabindex="-1" hidden>{expand}</button><button type="button" class="end" data-type-clear aria-label="Effacer le type d'article" hidden>{close}</button><ul class="combo-list" id="types-list{id}" role="listbox" aria-label="Types d'article" hidden></ul></div>
+<input type="hidden" name="item_type_tag{name}" value="{tag}"/>
+<datalist id="types{id}">{options}</datalist>{full}{error_html}{note_html}
+<span class="muted" id="{hint_id}">Optionnel. Relie l'article à un type d'aliment, pour les recettes et les courses.<span data-hidden-with-js> Choisissez dans les suggestions du navigateur.</span></span>
+<p class="sr-only" id="item-type-live{id}" aria-live="polite"></p>
 <template data-type-tick>{check}</template>
 </div>"#,
         value = html_escape(&f.label),
@@ -554,6 +575,47 @@ mod tests {
         assert!(html.contains(r#"aria-describedby="item-type-hint" class="picked"/>"#));
         assert!(html.contains(r#"name="item_type_tag" value="en:fresh-pastas""#));
         assert!(!html.contains("data-type-full"));
+    }
+
+    /// Several fields on one page (#1136, a ticket's lines): each its own
+    /// ids and field names, numbered as the line's, and the wording of the
+    /// page for a search that does not answer.
+    #[test]
+    fn a_field_of_a_line_is_numbered_as_its_line() {
+        let html = type_field_in(
+            &TypeField {
+                label: "Lait".into(),
+                tag: "en:milks".into(),
+                note: Some("Proposé".into()),
+                error: Some(TypeError::Unknown),
+                ..TypeField::default()
+            },
+            "3",
+            "Réessayez, ou importez sans type.",
+        );
+        for piece in [
+            r#"data-type-picker data-search="/stocks/types" data-unavailable="Réessayez, ou importez sans type.">"#,
+            r#"<label for="item-type-3">Type d'article</label>"#,
+            r#"<input type="text" id="item-type-3" name="item_type.3" value="Lait""#,
+            r#"list="types-3""#,
+            r#"aria-describedby="item-type-hint-3 item-type-err-3 item-type-note-3" aria-invalid="true"/>"#,
+            r#"aria-controls="types-list-3""#,
+            r#"<ul class="combo-list" id="types-list-3""#,
+            r#"<input type="hidden" name="item_type_tag.3" value="en:milks"/>"#,
+            r#"<datalist id="types-3">"#,
+            r#"id="item-type-err-3""#,
+            r#"id="item-type-note-3""#,
+            r#"<span class="muted" id="item-type-hint-3">"#,
+            r#"<p class="sr-only" id="item-type-live-3" aria-live="polite">"#,
+        ] {
+            assert!(html.contains(piece), "{piece}\n{html}");
+        }
+        // The forms of /stocks/new and /stocks/:id/edit keep theirs.
+        let html = type_field(&TypeField::default());
+        assert!(
+            html.contains(r#"<div class="field" data-type-picker data-search="/stocks/types">"#)
+        );
+        assert!(html.contains(r#"id="item-type" name="item_type" value="""#));
     }
 
     #[test]

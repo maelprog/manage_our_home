@@ -341,22 +341,22 @@ test.describe("Stocks — vérifier et importer un ticket (#1044)", () => {
   });
 });
 
-test.describe("Stocks — les lignes non reconnues du ticket (#1122)", () => {
-  /** Reads the ticket with two lines not read (apps/api's fixture,
-   *  #1121), the budget's box ticked or not, up to the review. */
-  async function readUnreadable(page: Page, toBudget: boolean): Promise<void> {
-    await page.goto("/stocks/receipt");
-    if (toBudget) await page.getByLabel("Importer aussi dans le budget").check();
-    await page.getByLabel("Choisir un fichier").setInputFiles({
-      name: "ticket.pdf",
-      mimeType: "application/pdf",
-      buffer: fixture("receipt-unreadable.pdf"),
-    });
-    await page.getByRole("button", { name: "Lire le ticket" }).click();
-    await expect(page.getByRole("heading", { name: "Vérifier le ticket" })).toBeVisible(READ);
-    await expect(page.getByText("2 lignes lues, 2 non reconnues.", { exact: false })).toBeVisible();
-  }
+/** Reads the ticket with two lines not read (apps/api's fixture, #1121),
+ *  the budget's box ticked or not, up to the review. */
+async function readUnreadable(page: Page, toBudget: boolean): Promise<void> {
+  await page.goto("/stocks/receipt");
+  if (toBudget) await page.getByLabel("Importer aussi dans le budget").check();
+  await page.getByLabel("Choisir un fichier").setInputFiles({
+    name: "ticket.pdf",
+    mimeType: "application/pdf",
+    buffer: fixture("receipt-unreadable.pdf"),
+  });
+  await page.getByRole("button", { name: "Lire le ticket" }).click();
+  await expect(page.getByRole("heading", { name: "Vérifier le ticket" })).toBeVisible(READ);
+  await expect(page.getByText("2 lignes lues, 2 non reconnues.", { exact: false })).toBeVisible();
+}
 
+test.describe("Stocks — les lignes non reconnues du ticket (#1122)", () => {
   test("a line not read, touched, fills the line to add, then is imported", async ({ page }) => {
     await registerAndLogin(page, "e2e-unread");
     await createGroup(page, "Foyer Lignes Illisibles");
@@ -454,6 +454,127 @@ test.describe("Stocks — les lignes non reconnues du ticket (#1122)", () => {
     await noJs.locator('input[name="name.new"]').fill("Fromage râpé");
     await noJs.getByRole("button", { name: "Valider", exact: true }).click();
     await expect(noJs).toHaveURL(/\/stocks\?notice=receipt_imported&added=3&merged=0$/);
+    await context.close();
+  });
+});
+
+test.describe("Stocks — le type d'article des lignes du ticket (#1136)", () => {
+  /** The article named `name` on its page: « Ingrédient : … ». */
+  async function expectIngredient(page: Page, name: string, label: string): Promise<void> {
+    await page.goto("/stocks");
+    await page.getByRole("link", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+    await expect(page.getByText(`Ingrédient : ${label}`)).toBeVisible();
+  }
+
+  test("a type proposed, another chosen, « Non alimentaire » on the line added, imported", async ({
+    page,
+  }) => {
+    await registerAndLogin(page, "e2e-receipt-type");
+    await createGroup(page, "Foyer Types Ticket");
+    await readTicket(page, "receipt.png", false);
+
+    // Closed, the type follows the place; open, the field holds it and
+    // says where it comes from.
+    const lait = reviewLine(page, "Lait demi ecreme");
+    await expect(lait.locator("summary")).toContainText("Frigo · Laits demi-écrémés");
+    await lait.locator("summary").click();
+    const laitType = lait.getByRole("combobox", { name: "Type d'article", exact: true });
+    await expect(laitType).toHaveValue("Laits demi-écrémés");
+    await expect(
+      lait.getByText(
+        "Proposé d'après la reconnaissance du ticket (« Laits demi-écrémés ») : vérifiez-le, vous pouvez le modifier.",
+      ),
+    ).toBeVisible();
+    await expect(lait.getByText("Lu sur le ticket : LAIT DEMI ECREME 1L", { exact: true })).toBeVisible();
+
+    // Another line's type changed, searched as one types.
+    const yaourt = reviewLine(page, "Yaourt nature");
+    await yaourt.locator("summary").click();
+    const yaourtType = yaourt.getByRole("combobox", { name: "Type d'article", exact: true });
+    await yaourtType.fill("crèmes épai");
+    const list = yaourt.getByRole("listbox", { name: "Types d'article" });
+    await list.getByRole("option", { name: "Crèmes épaisses", exact: true }).click();
+    await expect(yaourtType).toHaveValue("Crèmes épaisses");
+    await expect(yaourtType).toHaveClass(/picked/);
+    // The note no longer holds once the type is changed.
+    await expect(yaourt.locator("[data-type-note]")).toBeHidden();
+
+    // The line added by hand: no type to begin with, « Non alimentaire »
+    // chosen by the keyboard.
+    await page.getByText("Ajouter une ligne manquante").click();
+    await page.locator('input[name="name.new"]').fill("Lessive");
+    const add = page.locator("details[data-review-add]");
+    const addType = add.getByRole("combobox", { name: "Type d'article", exact: true });
+    await expect(addType).toHaveValue("");
+    await addType.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(addType).toHaveValue("Non alimentaire");
+
+    await page.getByRole("button", { name: "Valider", exact: true }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=receipt_imported&added=6&merged=0$/);
+    await expectIngredient(page, "Lait demi ecreme", "Laits demi-écrémés");
+    await expectIngredient(page, "Yaourt nature", "Crèmes épaisses");
+    await expectIngredient(page, "Lessive", "Non alimentaire");
+  });
+
+  test("« − » on a line not read empties the type of the line added", async ({ page }) => {
+    await registerAndLogin(page, "e2e-receipt-type-reset");
+    await createGroup(page, "Foyer Type Annule");
+    await readUnreadable(page, false);
+
+    const add = page.locator("details[data-review-add]");
+    const addType = add.getByRole("combobox", { name: "Type d'article", exact: true });
+    const addTag = page.locator('input[name="item_type_tag.new"]');
+    await page.getByRole("button", { name: "Ajouter la ligne SALADE BATAVIA" }).click();
+    await expect(add).toHaveAttribute("open", "");
+    await addType.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(addType).toHaveValue("Non alimentaire");
+    await expect(addTag).toHaveValue("non-food");
+
+    // « − » takes the line back: its type goes with it. Closed, the field
+    // leaves the accessibility tree: read by its name.
+    await page.getByRole("button", { name: "Annuler l'ajout de SALADE BATAVIA" }).click();
+    await expect(add).not.toHaveAttribute("open", "");
+    await expect(page.locator('input[name="item_type.new"]')).toHaveValue("");
+    await expect(addTag).toHaveValue("");
+  });
+
+  test("without JavaScript, a type no type bears comes back in error, then « non alimentaire » is honoured", async ({
+    page,
+    browser,
+  }) => {
+    await registerAndLogin(page, "e2e-receipt-type-nojs");
+    await createGroup(page, "Foyer Types Sans Script");
+    const context = await browser.newContext({
+      javaScriptEnabled: false,
+      storageState: await page.context().storageState(),
+    });
+    const noJs = await context.newPage();
+    await readTicket(noJs, "receipt-text.pdf", false);
+
+    const cafe = reviewLine(noJs, "Cafe moulu");
+    await cafe.locator("summary").click();
+    const field = cafe.getByRole("combobox", { name: "Type d'article", exact: true });
+    await field.fill("xyzzy");
+    await noJs.getByRole("button", { name: "Valider", exact: true }).click();
+
+    await expect(noJs.getByRole("alert")).toContainText("corrigez les lignes signalées");
+    const again = reviewLine(noJs, "Cafe moulu");
+    await expect(again.locator("summary")).toContainText("À corriger");
+    await expect(
+      again.getByText("Ce type n'existe pas. Choisissez-en un dans la liste, ou videz le champ."),
+    ).toBeVisible();
+    const fieldAgain = again.getByRole("combobox", { name: "Type d'article", exact: true });
+    await expect(fieldAgain).toHaveValue("xyzzy");
+    await fieldAgain.fill("non alimentaire");
+    await noJs.getByRole("button", { name: "Valider", exact: true }).click();
+
+    await expect(noJs).toHaveURL(/\/stocks\?notice=receipt_imported&added=5&merged=0$/);
+    await expectIngredient(noJs, "Cafe moulu", "Non alimentaire");
     await context.close();
   });
 });

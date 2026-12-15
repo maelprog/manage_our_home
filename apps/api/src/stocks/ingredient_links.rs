@@ -152,6 +152,84 @@ pub(crate) async fn family_links(
     .collect())
 }
 
+/// Takes the family's turn on its links ([`LINKS_LOCK`]) until the
+/// transaction ends: two writers cannot both pass the bound.
+async fn lock_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+) -> AppResult<()> {
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
+        LINKS_LOCK,
+        group_id.to_string(),
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Sets the link of `key` to `tag`, written `name`, by `user_id`, who
+/// becomes its creator.
+async fn upsert_link(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+    key: &str,
+    name: &str,
+    tag: &str,
+    user_id: Uuid,
+) -> AppResult<LinkRow> {
+    Ok(sqlx::query_as!(
+        LinkRow,
+        r#"INSERT INTO ingredient_links (group_id, name_key, name, tag, created_by)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (group_id, name_key) DO UPDATE
+           SET name = EXCLUDED.name, tag = EXCLUDED.tag,
+               created_by = EXCLUDED.created_by, updated_at = now()
+           RETURNING name, tag, created_by, updated_at"#,
+        group_id,
+        key,
+        name,
+        tag,
+        user_id,
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Writes the links an import of a till receipt gives (#1136), keyed and
+/// checked (`receipts::import::links_to_write`), as
+/// `put_ingredient_link` writes one, within the import's transaction:
+/// `link_limit_reached` when the names not linked yet would take the
+/// family past [`LINKS_MAX`]. A link that already points to its type is
+/// left as it is, its creator with it.
+pub(crate) async fn put_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+    user_id: Uuid,
+    links: &[(String, &str, LinkTag)],
+) -> AppResult<()> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    lock_links(tx, group_id).await?;
+    let held = family_links(tx, group_id).await?;
+    let new = links
+        .iter()
+        .filter(|(key, ..)| !held.contains_key(key))
+        .count();
+    if (held.len() + new) as i64 > LINKS_MAX {
+        return Err(AppError::Conflict("link_limit_reached".into()));
+    }
+    let taxonomy = taxonomy();
+    for (key, name, tag) in links {
+        let tag = tag.id(taxonomy);
+        if held.get(key).map(String::as_str) != Some(tag) {
+            upsert_link(tx, group_id, key, name, tag, user_id).await?;
+        }
+    }
+    Ok(())
+}
+
 /// `PUT /groups/{id}/ingredient-links/{name}` body.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct PutIngredientLinkRequest {
@@ -411,13 +489,7 @@ pub async fn put_ingredient_link(
     let mut tx = scoped_tx(&state.db, group_id, auth.user_id).await?;
     require_role(&mut tx, group_id, auth.user_id).await?;
 
-    sqlx::query!(
-        "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
-        LINKS_LOCK,
-        group_id.to_string(),
-    )
-    .execute(&mut *tx)
-    .await?;
+    lock_links(&mut tx, group_id).await?;
     let held = sqlx::query!(
         r#"SELECT count(*) AS "count!", coalesce(bool_or(name_key = $2), false) AS "replaces!"
            FROM ingredient_links WHERE group_id = $1"#,
@@ -430,21 +502,14 @@ pub async fn put_ingredient_link(
         return Err(AppError::Conflict("link_limit_reached".into()));
     }
 
-    let link = sqlx::query_as!(
-        LinkRow,
-        r#"INSERT INTO ingredient_links (group_id, name_key, name, tag, created_by)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (group_id, name_key) DO UPDATE
-           SET name = EXCLUDED.name, tag = EXCLUDED.tag,
-               created_by = EXCLUDED.created_by, updated_at = now()
-           RETURNING name, tag, created_by, updated_at"#,
+    let link = upsert_link(
+        &mut tx,
         group_id,
-        key,
+        &key,
         name,
         tag.id(taxonomy),
         auth.user_id,
     )
-    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Json(IngredientLink::from(link)))
