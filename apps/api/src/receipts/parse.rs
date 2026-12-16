@@ -864,8 +864,8 @@ fn classify(line: &str, reading: Reading) -> Kind {
 
 /// `line` opened by stars and with stars further on (`*** ALIMENTAIRE
 /// ***`, `*** S/Total ALIMENTAIRE ***  14,30`): what it holds without its
-/// stars, its spaces collapsed. A run of stars alone, or before digits (a
-/// card number), is not.
+/// stars, its spaces collapsed. Without a letter, it is not: a run of
+/// stars alone, a card number masked by stars (`**** **** **** 1234`).
 fn starred(line: &str) -> Option<String> {
     let rest = line.trim_start_matches('*');
     if line.len() - rest.len() < 2 {
@@ -873,7 +873,8 @@ fn starred(line: &str) -> Option<String> {
     }
     let close = rest.find("**")?;
     let after = rest[close..].trim_start_matches('*');
-    Some(collapse(&format!("{} {after}", &rest[..close])))
+    let inner = collapse(&format!("{} {after}", &rest[..close]));
+    inner.chars().any(char::is_alphabetic).then_some(inner)
 }
 
 /// A column line whose price the OCR could not read (`<name> 1,18 2 VIB
@@ -2835,6 +2836,14 @@ ENSEIGNE
     }
 
     #[test]
+    fn a_card_number_between_stars_is_still_reported() {
+        assert_eq!(starred("**** **** **** 1234"), None);
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\n**** **** **** 1234\nTotal 1,00\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.unreadable, vec!["**** **** **** 1234".to_string()]);
+    }
+
+    #[test]
     fn a_department_between_stars_is_neither_article_nor_unreadable() {
         // Even when the total says an article is missing.
         let r = parse_receipt(
@@ -2873,7 +2882,8 @@ ENSEIGNE
     #[test]
     fn a_line_between_stars_keeps_what_its_amount_says() {
         // A total between stars is still the total; a line of stars alone
-        // or a card number is no department.
+        // or a card number is no department (see also
+        // `a_card_number_between_stars_is_still_reported`).
         let r = parse_receipt("ENSEIGNE\nPAIN 1,00\n*** TOTAL *** 1,00\nLAIT 0,95\n");
         assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
         assert_eq!(r.total_cents, Some(100));
