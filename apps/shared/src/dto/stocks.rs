@@ -219,7 +219,10 @@ pub struct ScanResult {
     /// The article's type the form proposes (#1135), when `product` is
     /// known: the family's link for the product's name (#903, `non-food`
     /// included), else the most specific of its Open Food Facts categories
-    /// the taxonomy knows by a French name. `None` otherwise.
+    /// the taxonomy knows by a French name; else the type read from the
+    /// product's name (#1138): its category, its suggestion, or `non-food`
+    /// (« Non alimentaire »), marked by `guess`. `None` when `product` is
+    /// unknown.
     #[serde(default)]
     pub item_type: Option<ScannedType>,
     /// The last Open Food Facts category of `product` — Open Food Facts
@@ -336,7 +339,9 @@ pub struct ReceptionLine {
     pub pack: Option<PackRounding>,
     /// On `GET`, the type proposed for the article (#1137): the family's
     /// link for its name (`from_link`), else the type of the stock line it
-    /// would merge into, by its scanned product's categories.
+    /// would merge into, by its scanned product's categories; else the type
+    /// read from the name (#1138): its category, its suggestion, or
+    /// `non-food` (« Non alimentaire »), marked by `guess`.
     #[serde(default)]
     pub item_type: Option<ScannedType>,
 }
