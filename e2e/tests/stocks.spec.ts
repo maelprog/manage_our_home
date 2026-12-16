@@ -66,6 +66,8 @@ interface ItemOpts {
   category?: string;
   /** `YYYY-MM-DD`, as an `<input type="date">` takes it. */
   expiresOn?: string;
+  /** Saved without the type its name proposes (#1138). */
+  untyped?: boolean;
 }
 
 /** `YYYY-MM-DD` → the `DD/MM/YYYY` the pages print. */
@@ -77,7 +79,16 @@ function frDate(iso: string): string {
 /** Fill and submit /stocks/new; asserts the redirect + notice. */
 async function createItem(page: Page, opts: ItemOpts): Promise<void> {
   await page.goto("/stocks/new");
-  await page.getByLabel("Nom").fill(opts.name);
+  const name = page.getByLabel("Nom");
+  await name.fill(opts.name);
+  // #1138: with the script, the name typed proposes a type. Waited for, so
+  // that what is saved does not depend on timing; emptied when asked.
+  const type = page.locator('[data-type-picker] input[role="combobox"]');
+  if (await type.count()) {
+    await name.blur();
+    await expect(type).not.toHaveValue("");
+    if (opts.untyped) await page.getByRole("button", { name: "Effacer le type d'article" }).click();
+  }
   await page.getByLabel("Quantité").fill(opts.quantity);
   await page.getByLabel("Unité", { exact: true }).fill(opts.unit);
   if (opts.category) await page.getByLabel("Lieu", { exact: true }).fill(opts.category);
@@ -605,7 +616,8 @@ test.describe("Stocks — rattacher un article à un ingrédient (#904)", () => 
     await fillIngredients(page, "Crème fraîche");
     await page.getByRole("button", { name: "Créer la recette" }).click();
     await expect(page).toHaveURL(/\/recipes\/[0-9a-f-]+\?notice=recipe_created$/);
-    await createItem(page, { name: ARTICLE, quantity: "1", unit: "pot" });
+    // Without a type: the article's page offers to link it.
+    await createItem(page, { name: ARTICLE, quantity: "1", unit: "pot", untyped: true });
   }
 
   async function possibles(page: Page, count: number): Promise<void> {
