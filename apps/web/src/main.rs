@@ -385,6 +385,11 @@ fn build_router(state: AppState) -> Router {
             "/stocks/types",
             post(routes::stocks::item_type::search_types),
         )
+        // The type proposed once an article's name is typed (#1138).
+        .route(
+            "/stocks/types/proposal",
+            post(routes::stocks::item_type::propose_type),
+        )
         // The review of a ticket read, imported (#1044).
         .route(
             "/stocks/receipt/{receipt_id}/import",

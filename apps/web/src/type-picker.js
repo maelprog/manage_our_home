@@ -26,6 +26,15 @@
 // part, et dit ce qu'il faut faire quand la recherche ne répond pas
 // (`data-unavailable`). L'événement `type-reset` sur un champ le vide sans
 // y mettre le focus (l'ajout d'une ligne annulé, `receipt-import.js`).
+//
+// Un champ qui porte `data-propose` (#1138 : l'ajout d'un article, le scan,
+// la ligne ajoutée à la main au ticket) propose un type quand le nom
+// (`data-propose-from`, le `name` du champ du formulaire) change : il
+// demande `POST /stocks/types/proposal` pour la famille
+// (`data-propose-group`) et met dans le champ le type rendu, avec sa note
+// « à confirmer ». Seulement tant que le champ est vide ou tient encore le
+// type proposé : un type choisi, ou un champ vidé par ✕, n'est jamais
+// remplacé.
 (function () {
   "use strict";
 
@@ -48,6 +57,7 @@
     var NON_FOOD = { label: "Non alimentaire", tag: "non-food", note: "ni aliment ni ingrédient" };
     var LONG = 40;
     var MAX_QUERY = 128;
+    var MAX_NAME = 200;
 
     // Ce qui est choisi : ce que le champ tient à l'ouverture — sans id, un
     // nom renvoyé en erreur, gardé tel quel jusqu'à ce qu'on le change.
@@ -60,6 +70,10 @@
     var results = [];
     var timer = 0;
     var asked = 0;
+    // Le type proposé d'après le nom (#1138) que le champ tient encore : à
+    // l'ouverture, celui que le serveur a mis avec sa note.
+    var proposed = chosen.tag && root.querySelector("[data-type-note]") ? chosen : null;
+    var declined = false; // ✕ : plus de proposition jusqu'au `type-reset`
 
     input.removeAttribute("list");
     input.setAttribute("role", "combobox");
@@ -217,6 +231,7 @@
       var o = options()[i];
       if (!o) return;
       chosen = { label: o.label, tag: o.tag };
+      proposed = null;
       input.value = o.label;
       hidden.value = o.tag;
       query = "";
@@ -359,11 +374,79 @@
 
     clear.addEventListener("click", function () {
       empty();
+      declined = true;
       say("Type effacé");
       input.focus();
     });
 
-    root.addEventListener("type-reset", empty);
+    root.addEventListener("type-reset", function () {
+      empty();
+      proposed = null;
+      declined = false;
+    });
+
+    // La proposition d'après le nom (#1138).
+    var proposeUrl = root.getAttribute("data-propose");
+    var form = root.closest("form");
+    var nameField =
+      proposeUrl && form && form.querySelector('[name="' + root.getAttribute("data-propose-from") + '"]');
+    var proposing = 0;
+
+    // Le champ attend une proposition : vide, ou tenant encore la dernière.
+    function free() {
+      if (declined || open || input.value !== chosen.label) return false;
+      return !chosen.tag || (!!proposed && proposed.tag === chosen.tag && proposed.label === chosen.label);
+    }
+
+    function note(text) {
+      var span = root.querySelector("[data-type-note]");
+      if (!span) {
+        span = document.createElement("span");
+        span.className = "muted";
+        span.id = input.id.replace("item-type", "item-type-note");
+        span.setAttribute("data-type-note", "");
+        root.querySelector('[id^="item-type-hint"]').before(span);
+        input.setAttribute("aria-describedby", input.getAttribute("aria-describedby") + " " + span.id);
+      }
+      span.textContent = text;
+      span.hidden = false;
+    }
+
+    function propose() {
+      var name = nameField.value.trim();
+      var mine = ++proposing;
+      if (!name || !free()) return;
+      var body =
+        "name=" + encodeURIComponent(name.slice(0, MAX_NAME)) +
+        "&group=" + encodeURIComponent(root.getAttribute("data-propose-group"));
+      fetch(proposeUrl, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body
+      })
+        .then(function (answer) {
+          if (!answer.ok) throw new Error(answer.status);
+          return answer.json();
+        })
+        .then(function (t) {
+          if (mine !== proposing || !t || !t.tag || !free()) return;
+          chosen = { label: t.label, tag: t.tag };
+          proposed = chosen;
+          input.value = t.label;
+          hidden.value = t.tag;
+          settled();
+          ends();
+          full();
+          if (t.note) note(t.note);
+          say("Type proposé : " + t.label + (t.note ? ". " + t.note : ""));
+        })
+        .catch(function () {
+          // Sans proposition, le champ reste tel quel.
+        });
+    }
+
+    if (nameField) nameField.addEventListener("change", propose);
 
     // Quitter le champ : le type dont le nom a été tapé en entier est
     // choisi, sinon le champ revient au type choisi avant.

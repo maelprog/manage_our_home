@@ -500,17 +500,18 @@ test.describe("Stocks — le type d'article des lignes du ticket (#1136)", () =>
     // The note no longer holds once the type is changed.
     await expect(yaourt.locator("[data-type-note]")).toBeHidden();
 
-    // The line added by hand: no type to begin with, « Non alimentaire »
-    // chosen by the keyboard.
+    // The line added by hand: no type to begin with; its name typed
+    // proposes « Non alimentaire », nothing being recognised in it (#1138),
+    // to be confirmed.
     await page.getByText("Ajouter une ligne manquante").click();
-    await page.locator('input[name="name.new"]').fill("Lessive");
+    const addName = page.locator('input[name="name.new"]');
+    await addName.fill("Lessive");
     const add = page.locator("details[data-review-add]");
     const addType = add.getByRole("combobox", { name: "Type d'article", exact: true });
     await expect(addType).toHaveValue("");
-    await addType.focus();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("Enter");
+    await addName.blur();
     await expect(addType).toHaveValue("Non alimentaire");
+    await expect(add.locator("[data-type-note]")).toHaveText(/^Aucun type reconnu d'après le nom/);
 
     await page.getByRole("button", { name: "Valider", exact: true }).click();
     await expect(page).toHaveURL(/\/stocks\?notice=receipt_imported&added=6&merged=0$/);

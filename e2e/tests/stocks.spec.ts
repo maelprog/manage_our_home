@@ -708,6 +708,13 @@ test.describe("Stocks — type d'article (#1135)", () => {
     const list = page.getByRole("listbox", { name: "Types d'article" });
     await expect(field).toHaveAttribute("aria-expanded", "false");
     await expect(field).not.toHaveAttribute("list", /.*/);
+    // #1138: the name typed proposes « Non alimentaire », nothing being
+    // recognised in it; ✕ declines it, and no other is proposed.
+    await page.getByLabel("Nom").blur();
+    await expect(field).toHaveValue("Non alimentaire");
+    await expect(page.locator("#item-type-note")).toHaveText(/^Aucun type reconnu d'après le nom/);
+    await page.getByRole("button", { name: "Effacer le type d'article" }).click();
+    await expect(field).toHaveValue("");
     await field.focus();
     await page.keyboard.press("ArrowDown");
     await expect(list).toBeVisible();
@@ -791,6 +798,53 @@ test.describe("Stocks — type d'article (#1135)", () => {
     await page.keyboard.press("Enter");
     expect(await posted).toBe(false);
     await expect(field).toHaveValue("xyzzy");
+  });
+
+  // #1138: the type proposed once the name is typed — its category, a
+  // suggestion, or « Non alimentaire » —, said to be confirmed, never put
+  // in place of a type chosen.
+  test("the name typed proposes a type to confirm, never replacing one chosen", async ({ page }) => {
+    await registerAndLogin(page, "e2e-sttypeguess", "Type Guess User");
+    await createGroup(page, "Famille Suggestions");
+    await page.goto("/stocks/new");
+    const name = page.getByLabel("Nom");
+    const field = page.getByRole("combobox", { name: "Type d'article" });
+    const note = page.locator("#item-type-note");
+
+    await name.fill("Lait demi-écrémé Lactel");
+    await name.blur();
+    await expect(field).toHaveValue("Laits demi-écrémés");
+    await expect(note).toHaveText("Reconnu d'après le nom : vérifiez-le, vous pouvez le modifier.");
+    await expect(page.locator("#item-type-live")).toHaveText(/^Type proposé : Laits demi-écrémés/);
+
+    // The name changed, the proposal follows while the field holds it.
+    await name.fill("Car olives vertes");
+    await name.blur();
+    await expect(field).toHaveValue("Olives vertes");
+    await expect(note).toHaveText(
+      "Suggéré d'après une partie du nom : à confirmer, vous pouvez le modifier.",
+    );
+
+    // A type chosen stays, whatever the name becomes.
+    await field.fill("crèmes épai");
+    await page
+      .getByRole("listbox", { name: "Types d'article" })
+      .getByRole("option", { name: "Crèmes épaisses", exact: true })
+      .click();
+    await name.fill("Lessive");
+    await name.blur();
+    await expect(page.locator("#item-type-live")).toHaveText("Type choisi : Crèmes épaisses");
+    await expect(field).toHaveValue("Crèmes épaisses");
+
+    // Saved as proposed, it is the name's link.
+    await page.goto("/stocks/new");
+    await name.fill("Car olives vertes");
+    await name.blur();
+    await expect(field).toHaveValue("Olives vertes");
+    await page.getByRole("button", { name: "Ajouter l'article" }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=item_created$/);
+    await openItemDetail(page, "Car olives vertes");
+    await expect(page.getByText("Ingrédient : Olives vertes")).toBeVisible();
   });
 
   test("without JavaScript, the datalist suggests and a name no type bears is refused", async ({

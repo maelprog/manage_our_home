@@ -22,7 +22,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
-use manage_our_home_shared::dto::stocks::ScanResult;
+use manage_our_home_shared::dto::stocks::{ScanResult, ScannedType, TypeGuess, TypeProposal};
 use manage_our_home_shared::validation::dietary::search_query_fits;
 use uuid::Uuid;
 
@@ -69,6 +69,59 @@ pub(crate) struct TypeField {
     pub(crate) error: Option<TypeError>,
     /// The datalist's values after « Non alimentaire ».
     pub(crate) suggestions: Vec<Found>,
+    /// Set where the field proposes a type as the article's name is typed
+    /// (#1138): the script asks `POST /stocks/types/proposal`.
+    pub(crate) propose: Option<Propose>,
+}
+
+/// Where a field proposes its type from (#1138): the family to ask for,
+/// and the `name` of the form's field holding the article's name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Propose {
+    pub(crate) group: Uuid,
+    pub(crate) from: &'static str,
+}
+
+/// The note under a type read from `what` (« le nom », « le libellé du
+/// ticket ») alone (#1138): always one to confirm.
+pub(crate) fn guess_note(guess: TypeGuess, what: &str) -> String {
+    match guess {
+        TypeGuess::Name => {
+            format!("Reconnu d'après {what} : vérifiez-le, vous pouvez le modifier.")
+        }
+        TypeGuess::Suggestion => format!(
+            "Suggéré d'après une partie {} : à confirmer, vous pouvez le modifier.",
+            of(what)
+        ),
+        TypeGuess::NonFood => format!(
+            "Aucun type reconnu d'après {what} : « {NON_FOOD_LABEL} » par défaut. Changez-le s'il s'agit d'un aliment."
+        ),
+    }
+}
+
+/// « de » before `what`, contracted: « du nom », « du libellé ».
+fn of(what: &str) -> String {
+    match what.strip_prefix("le ") {
+        Some(rest) => format!("du {rest}"),
+        None => format!("de {what}"),
+    }
+}
+
+/// The note of the family's link for the name.
+const LINK_NOTE: &str = "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.";
+
+/// `POST /stocks/types/proposal`'s answer for the type apps/api proposes:
+/// its id, its label and the note to show; `{}` for none.
+pub(crate) fn proposal_json(proposed: Option<&ScannedType>) -> serde_json::Value {
+    let Some(t) = proposed else {
+        return serde_json::json!({});
+    };
+    let note = match (t.from_link, t.guess) {
+        (true, _) => LINK_NOTE.to_string(),
+        (false, Some(guess)) => guess_note(guess, "le nom"),
+        (false, None) => guess_note(TypeGuess::Name, "le nom"),
+    };
+    serde_json::json!({ "tag": t.tag, "label": t.label, "note": note })
 }
 
 /// The field, its hidden id, its datalist, and the hooks
@@ -150,8 +203,16 @@ fn render(f: &TypeField, id: &str, name: &str, attrs: &str) -> String {
         (None, false) => r#" class="picked""#,
         (None, true) => "",
     };
+    let propose = match &f.propose {
+        Some(p) => format!(
+            r#" data-propose="/stocks/types/proposal" data-propose-group="{}" data-propose-from="{}""#,
+            p.group,
+            html_escape(p.from)
+        ),
+        None => String::new(),
+    };
     format!(
-        r#"<div class="field" data-type-picker data-search="/stocks/types"{attrs}>
+        r#"<div class="field" data-type-picker data-search="/stocks/types"{propose}{attrs}>
 <label for="item-type{id}">Type d'article</label>
 <div class="tbox"><input type="text" id="item-type{id}" name="item_type{name}" value="{value}" placeholder="Rechercher un type (ex. pâtes, lait)" list="types{id}" autocomplete="off" aria-describedby="{described}"{state}/><button type="button" class="end" data-type-toggle aria-label="Voir les types" aria-expanded="false" aria-controls="types-list{id}" tabindex="-1" hidden>{expand}</button><button type="button" class="end" data-type-clear aria-label="Effacer le type d'article" hidden>{close}</button><ul class="combo-list" id="types-list{id}" role="listbox" aria-label="Types d'article" hidden></ul></div>
 <input type="hidden" name="item_type_tag{name}" value="{tag}"/>
@@ -243,19 +304,24 @@ pub(crate) fn link_op(chosen: Option<&str>, was: Option<&str>, renamed: bool) ->
 }
 
 /// The field a scan pre-fills (#1135): the type apps/api proposes, with
-/// where it comes from, or, when the product's category has no
+/// where it comes from — the type read from the product's name, to be
+/// confirmed, included (#1138) —, or, when the product's category has no
 /// equivalent, an empty field that says so.
 pub(crate) fn scanned_field(scan: &ScanResult) -> TypeField {
     match (&scan.item_type, &scan.unmatched_category) {
-        (Some(t), _) => TypeField {
+        (Some(t), unmatched) => TypeField {
             label: t.label.clone(),
             tag: t.tag.clone(),
-            note: Some(if t.from_link {
-                "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier."
-                    .to_string()
-            } else {
-                "Reconnu d'après le code-barres : vérifiez-le, vous pouvez le modifier."
-                    .to_string()
+            note: Some(match (t.from_link, t.guess, unmatched) {
+                (true, _, _) => LINK_NOTE.to_string(),
+                (false, Some(TypeGuess::NonFood), Some(category)) => format!(
+                    "La catégorie « {category} » du produit n'a pas d'équivalent et son nom n'en donne aucun : « {NON_FOOD_LABEL} » par défaut. Changez-le s'il s'agit d'un aliment."
+                ),
+                (false, Some(guess), _) => guess_note(guess, "le nom"),
+                (false, None, _) => {
+                    "Reconnu d'après le code-barres : vérifiez-le, vous pouvez le modifier."
+                        .to_string()
+                }
             }),
             ..TypeField::default()
         },
@@ -439,10 +505,56 @@ pub async fn search_types(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct TypeProposalForm {
+    #[serde(default)]
+    name: String,
+    group: Uuid,
+}
+
+/// `POST /stocks/types/proposal` (#1138) — the type `TYPE_PICKER_SCRIPT`
+/// proposes once the article's name is typed: apps/api's
+/// `POST /groups/:id/type-proposal`, as [`proposal_json`] writes it, `{}`
+/// for none. A `POST`, so that the name stays out of the address. 502
+/// when apps/api does not answer; its refusal (not a member) as is.
+pub async fn propose_type(
+    CurrentUser(_me): CurrentUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<TypeProposalForm>,
+) -> Response {
+    let name = form.name.trim();
+    if name.is_empty() {
+        return Json(proposal_json(None)).into_response();
+    }
+    let cookie = stocks_cookie(&headers);
+    let Ok(resp) = api_request_auth(
+        &state,
+        reqwest::Method::POST,
+        &format!("/groups/{}/type-proposal", form.group),
+        cookie.as_deref(),
+        Some(serde_json::json!({ "name": name })),
+    )
+    .await
+    else {
+        return reqwest::StatusCode::BAD_GATEWAY.into_response();
+    };
+    if resp.status != reqwest::StatusCode::OK {
+        return match resp.status {
+            s if s.is_client_error() => s.into_response(),
+            _ => reqwest::StatusCode::BAD_GATEWAY.into_response(),
+        };
+    }
+    match serde_json::from_value::<TypeProposal>(resp.body) {
+        Ok(p) => Json(proposal_json(p.item_type.as_ref())).into_response(),
+        Err(_) => reqwest::StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manage_our_home_shared::dto::stocks::ScannedType;
+    use manage_our_home_shared::dto::stocks::{ScannedType, TypeGuess};
 
     fn found(pairs: &[(&str, &str)]) -> Vec<Found> {
         pairs
@@ -732,6 +844,110 @@ mod tests {
             Some("La catégorie « en:sweet-spreads » du produit n'a pas d'équivalent : choisissez un type, ou laissez vide.")
         );
         assert_eq!(scanned_field(&scan(None, None)), TypeField::default());
+    }
+
+    fn guessed(tag: &str, label: &str, guess: TypeGuess) -> Option<ScannedType> {
+        Some(ScannedType {
+            tag: tag.into(),
+            label: label.into(),
+            from_link: false,
+            guess: Some(guess),
+        })
+    }
+
+    /// #1138: a type read from the product's name is prefilled, said to be
+    /// one to confirm; « Non alimentaire » by default says so, and names
+    /// the category without equivalent when there is one.
+    #[test]
+    fn a_scan_prefills_the_type_its_name_reads_as_to_be_confirmed() {
+        let field = scanned_field(&scan(guessed("en:milks", "Laits", TypeGuess::Name), None));
+        assert_eq!(
+            (field.label.as_str(), field.tag.as_str()),
+            ("Laits", "en:milks")
+        );
+        assert_eq!(field.note, Some(guess_note(TypeGuess::Name, "le nom")));
+        let field = scanned_field(&scan(
+            guessed("en:green-olives", "Olives vertes", TypeGuess::Suggestion),
+            None,
+        ));
+        assert_eq!(
+            field.note,
+            Some(guess_note(TypeGuess::Suggestion, "le nom"))
+        );
+        let field = scanned_field(&scan(
+            guessed(NON_FOOD, NON_FOOD_LABEL, TypeGuess::NonFood),
+            None,
+        ));
+        assert_eq!(
+            (field.label.as_str(), field.tag.as_str()),
+            (NON_FOOD_LABEL, NON_FOOD)
+        );
+        assert_eq!(field.note, Some(guess_note(TypeGuess::NonFood, "le nom")));
+        let field = scanned_field(&scan(
+            guessed(NON_FOOD, NON_FOOD_LABEL, TypeGuess::NonFood),
+            Some("en:sweet-spreads"),
+        ));
+        assert_eq!(
+            field.note.as_deref(),
+            Some("La catégorie « en:sweet-spreads » du produit n'a pas d'équivalent et son nom n'en donne aucun : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment.")
+        );
+    }
+
+    #[test]
+    fn each_guess_says_it_is_to_be_confirmed() {
+        assert_eq!(
+            guess_note(TypeGuess::Name, "le nom"),
+            "Reconnu d'après le nom : vérifiez-le, vous pouvez le modifier."
+        );
+        assert_eq!(
+            guess_note(TypeGuess::Suggestion, "le libellé du ticket"),
+            "Suggéré d'après une partie du libellé du ticket : à confirmer, vous pouvez le modifier."
+        );
+        assert_eq!(
+            guess_note(TypeGuess::NonFood, "le nom"),
+            "Aucun type reconnu d'après le nom : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment."
+        );
+    }
+
+    /// The field that proposes a type as the name is typed names where to
+    /// ask, for which family, and the name field it reads.
+    #[test]
+    fn a_field_that_proposes_says_where_to_ask() {
+        let gid = Uuid::from_u128(7);
+        let html = type_field(&TypeField {
+            propose: Some(Propose {
+                group: gid,
+                from: "name",
+            }),
+            ..TypeField::default()
+        });
+        assert!(html.contains(&format!(
+            r#"data-propose="/stocks/types/proposal" data-propose-group="{gid}" data-propose-from="name""#
+        )));
+        assert!(!type_field(&TypeField::default()).contains("data-propose"));
+    }
+
+    #[test]
+    fn a_proposal_answers_its_type_and_note_or_nothing() {
+        assert_eq!(
+            proposal_json(guessed("en:milks", "Laits", TypeGuess::Name).as_ref()),
+            serde_json::json!({
+                "tag": "en:milks",
+                "label": "Laits",
+                "note": guess_note(TypeGuess::Name, "le nom"),
+            })
+        );
+        let linked = ScannedType {
+            tag: "en:pastas".into(),
+            label: "Pâtes".into(),
+            from_link: true,
+            guess: None,
+        };
+        assert_eq!(
+            proposal_json(Some(&linked))["note"],
+            "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier."
+        );
+        assert_eq!(proposal_json(None), serde_json::json!({}));
     }
 
     #[test]
