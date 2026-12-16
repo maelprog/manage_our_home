@@ -242,6 +242,42 @@ pub struct ScannedType {
     pub label: String,
     #[serde(default)]
     pub from_link: bool,
+    /// Set when the type is read from the article's name alone (#1138):
+    /// how. Absent for the family's link, a scanned product's category, or
+    /// the category a ticket's label names whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guess: Option<TypeGuess>,
+}
+
+/// How a type was read from an article's name alone (#1138), always to be
+/// confirmed:
+///
+/// - `name`: the name is one of the taxonomy (`Lait demi-écrémé Lactel`);
+/// - `suggestion`: its words hold, in any order, those of a name of two
+///   words or more (`Car olives vertes`), wrong more often;
+/// - `non_food`: nothing recognised — « Non alimentaire » by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TypeGuess {
+    Name,
+    Suggestion,
+    NonFood,
+}
+
+/// `POST /groups/:id/type-proposal` (#1138): an article's name as typed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TypeProposalRequest {
+    pub name: String,
+}
+
+/// Its answer: the type proposed for that name, none for a blank name or
+/// one too long to link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TypeProposal {
+    pub item_type: Option<ScannedType>,
 }
 
 /// One article of `POST /groups/:id/stock-items/reception` (#471). Mirrors

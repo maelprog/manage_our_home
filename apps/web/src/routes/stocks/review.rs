@@ -1644,6 +1644,7 @@ mod tests {
                 tag: "en:milks".into(),
                 label: "Laits".into(),
                 from_link: false,
+                guess: None,
             }),
             unmatched_category: None,
         }
@@ -3205,6 +3206,7 @@ mod tests {
             tag: tag.into(),
             label: label.into(),
             from_link,
+            guess: None,
         });
         l.unmatched_category = unmatched.map(str::to_string);
         l

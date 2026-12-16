@@ -690,6 +690,7 @@ mod tests {
                 tag: "en:pastas".into(),
                 label: "Pâtes alimentaires".into(),
                 from_link: false,
+                guess: None,
             }),
             None,
         ));
@@ -710,6 +711,7 @@ mod tests {
                 tag: "non-food".into(),
                 label: "Non alimentaire".into(),
                 from_link: true,
+                guess: None,
             }),
             None,
         ));

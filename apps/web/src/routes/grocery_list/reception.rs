@@ -1541,6 +1541,7 @@ mod tests {
             tag: tag.into(),
             label: label.into(),
             from_link,
+            guess: None,
         })
     }
 

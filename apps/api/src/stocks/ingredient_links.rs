@@ -21,12 +21,16 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use axum::{http::StatusCode, Json};
 use chrono::{DateTime, Utc};
+use manage_our_home_shared::dto::stocks::{
+    ScannedType, TypeGuess, TypeProposal, TypeProposalRequest,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::groups::require_role;
+use crate::receipts::recognise::{abbreviations, recognise_with, Confidence};
 use crate::recipes::suggestions::stock_entry;
 use crate::recipes::taxonomy::{normalize, taxonomy, TagId, Taxonomy};
 use crate::stocks::can_modify;
@@ -99,6 +103,41 @@ impl LinkTag {
             LinkTag::Category(tag) => taxonomy.label(tag),
         }
     }
+}
+
+/// The type proposed from what `recognise` read (#1138): the category, as
+/// sure as `sure` says (`None` for a ticket's label that names it whole),
+/// always a [`TypeGuess::Suggestion`] for a suggestion; else — no category,
+/// or one named in no French, which the field could not show —
+/// « Non alimentaire » ([`NON_FOOD`]) by default. Never imposed: the forms
+/// show it to be confirmed or changed.
+pub(crate) fn guessed_type(
+    taxonomy: &Taxonomy,
+    category: Option<TagId>,
+    confidence: Confidence,
+    sure: Option<TypeGuess>,
+) -> ScannedType {
+    let (tag, guess) = match category.filter(|&tag| !taxonomy.label(tag).is_empty()) {
+        Some(tag) if confidence == Confidence::Suggestion => {
+            (LinkTag::Category(tag), Some(TypeGuess::Suggestion))
+        }
+        Some(tag) => (LinkTag::Category(tag), sure),
+        None => (LinkTag::NonFood, Some(TypeGuess::NonFood)),
+    };
+    ScannedType {
+        tag: tag.id(taxonomy).to_string(),
+        label: tag.label(taxonomy).to_string(),
+        from_link: false,
+        guess,
+    }
+}
+
+/// The type proposed from an article's name alone (#1138), as a ticket's
+/// label is read (`receipts::recognise`): its category, its suggestion,
+/// else « Non alimentaire » ([`guessed_type`]).
+pub(crate) fn name_type(taxonomy: &Taxonomy, name: &str) -> ScannedType {
+    let r = recognise_with(taxonomy, abbreviations(), name);
+    guessed_type(taxonomy, r.category, r.confidence, Some(TypeGuess::Name))
 }
 
 /// The longest article name a link takes, in characters (the column's
@@ -404,6 +443,65 @@ pub async fn get_item_ingredient(
         link,
         &found.categories_tags.unwrap_or_default(),
     )))
+}
+
+/// The type the article form proposes for a name as it is typed (#1138):
+/// the family's link for it, else the one read from it (`name_type`): its
+/// category, its suggestion, else « Non alimentaire », to be confirmed.
+/// None for a blank name, or one past [`LINK_NAME_MAX`], which no link
+/// takes. Open to any member, as reading the links.
+#[utoipa::path(
+    post,
+    path = "/groups/{id}/type-proposal",
+    tag = "stocks",
+    params(
+        ("id" = uuid::Uuid, Path, description = "Group id"),
+    ),
+    request_body = TypeProposalRequest,
+    responses(
+        (status = 200, description = "The type proposed for the name", body = TypeProposal),
+        crate::api_docs::MemberErrors,
+    ),
+    security(("session_cookie" = [])),
+)]
+pub async fn propose_type(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(group_id): Path<Uuid>,
+    Json(body): Json<TypeProposalRequest>,
+) -> AppResult<impl IntoResponse> {
+    let mut tx = scoped_tx(&state.db, group_id, auth.user_id).await?;
+    require_role(&mut tx, group_id, auth.user_id).await?;
+    let name = body.name.trim();
+    let key = link_key(name);
+    if key.is_empty() || name.chars().count() > LINK_NAME_MAX {
+        tx.commit().await?;
+        return Ok(Json(TypeProposal { item_type: None }));
+    }
+    let linked = sqlx::query_scalar!(
+        "SELECT tag FROM ingredient_links WHERE group_id = $1 AND name_key = $2",
+        group_id,
+        key,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let taxonomy = taxonomy();
+    let item_type = match linked
+        .as_deref()
+        .and_then(|id| LinkTag::parse(taxonomy, id))
+    {
+        Some(tag) => ScannedType {
+            tag: tag.id(taxonomy).to_string(),
+            label: tag.label(taxonomy).to_string(),
+            from_link: true,
+            guess: None,
+        },
+        None => name_type(taxonomy, name),
+    };
+    Ok(Json(TypeProposal {
+        item_type: Some(item_type),
+    }))
 }
 
 struct LinkRow {
@@ -769,6 +867,65 @@ mod tests {
                 tag: "non-food".to_string(),
                 label: "Non alimentaire".to_string()
             }
+        );
+    }
+
+    // -- the type read from a name (#1138) --------------------------------
+
+    fn guessed(tag: &str, guess: TypeGuess) -> ScannedType {
+        let t = taxonomy();
+        ScannedType {
+            tag: tag.to_string(),
+            label: t
+                .tag(tag)
+                .map_or(NON_FOOD_LABEL, |id| t.label(id))
+                .to_string(),
+            from_link: false,
+            guess: Some(guess),
+        }
+    }
+
+    #[test]
+    fn a_name_proposes_its_category_its_suggestion_or_non_food() {
+        let t = taxonomy();
+        assert_eq!(
+            name_type(t, "Lait demi-écrémé Lactel"),
+            guessed("en:semi-skimmed-milks", TypeGuess::Name)
+        );
+        assert_eq!(
+            name_type(t, "Car olives vertes"),
+            guessed("en:green-olives", TypeGuess::Suggestion)
+        );
+        // Below the minimum of words, « Non alimentaire » by default.
+        for name in ["Lessive", "Pyros nrj pomme", "", "Papier toilette"] {
+            assert_eq!(
+                name_type(t, name),
+                guessed(NON_FOOD, TypeGuess::NonFood),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recognition_proposes_its_category_as_sure_as_asked() {
+        let t = taxonomy();
+        let milks = t.tag("en:milks");
+        let sure = |guess| guessed_type(t, milks, Confidence::Exact, guess);
+        assert_eq!(sure(None).guess, None);
+        assert_eq!(sure(Some(TypeGuess::Name)).guess, Some(TypeGuess::Name));
+        // A suggestion is always one.
+        assert_eq!(
+            guessed_type(t, milks, Confidence::Suggestion, None),
+            guessed("en:milks", TypeGuess::Suggestion)
+        );
+        assert_eq!(
+            guessed_type(t, None, Confidence::None, None),
+            guessed(NON_FOOD, TypeGuess::NonFood)
+        );
+        // A category named in no French gives no type to show.
+        assert_eq!(
+            guessed_type(t, t.tag("en:ales"), Confidence::Exact, None),
+            guessed(NON_FOOD, TypeGuess::NonFood)
         );
     }
 
