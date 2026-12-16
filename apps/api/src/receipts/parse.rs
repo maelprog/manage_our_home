@@ -2825,6 +2825,16 @@ ENSEIGNE
     }
 
     #[test]
+    fn a_misread_amount_is_not_read_back_under_a_count_column_first() {
+        // `1,50 2` is a unit price and a count in the other order only: the
+        // count first, nothing tells what the misread `X9` was.
+        let r = parse_receipt(
+            "ENSEIGNE\nDescription Qté. P.pc/kg Montant\nPAIN BLANC 1,50 2 X9\nTotal 3,00\n",
+        );
+        assert!(r.items.is_empty(), "{:?}", r.items);
+    }
+
+    #[test]
     fn a_department_between_stars_is_neither_article_nor_unreadable() {
         // Even when the total says an article is missing.
         let r = parse_receipt(
