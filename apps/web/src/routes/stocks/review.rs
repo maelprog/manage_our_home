@@ -487,6 +487,7 @@ fn confidence_code(c: ReceiptConfidence) -> &'static str {
         ReceiptConfidence::Exact => "exact",
         ReceiptConfidence::Alias => "alias",
         ReceiptConfidence::Approximate => "approximate",
+        ReceiptConfidence::Suggestion => "suggestion",
         ReceiptConfidence::None => "none",
     }
 }
@@ -496,6 +497,7 @@ fn read_confidence(v: &str) -> ReceiptConfidence {
     match v {
         "alias" => ReceiptConfidence::Alias,
         "approximate" => ReceiptConfidence::Approximate,
+        "suggestion" => ReceiptConfidence::Suggestion,
         "none" => ReceiptConfidence::None,
         _ => ReceiptConfidence::Exact,
     }
@@ -1041,6 +1043,9 @@ fn line_item(
         (None, ReceiptConfidence::Approximate) => {
             format!(r#" <span class="badge soon">{warning} À vérifier</span>"#)
         }
+        (None, ReceiptConfidence::Suggestion) => {
+            format!(r#" <span class="badge soon">{warning} À confirmer</span>"#)
+        }
         (None, ReceiptConfidence::None) => {
             format!(r#" <span class="badge late">{warning} Non reconnu</span>"#)
         }
@@ -1048,6 +1053,7 @@ fn line_item(
     };
     let hint = match line.confidence {
         ReceiptConfidence::Approximate => "\n<p class=\"notice warning\">La catégorie est proposée avec un doute : confirmez-la ou changez-la.</p>",
+        ReceiptConfidence::Suggestion => "\n<p class=\"notice warning\">Le type est suggéré d'après une partie des mots du libellé : confirmez-le ou changez-le.</p>",
         ReceiptConfidence::None => "\n<p class=\"notice warning\">Cet article n'a pas été reconnu : donnez-lui un nom et une catégorie.</p>",
         _ => "",
     };
@@ -2537,6 +2543,21 @@ mod tests {
         assert!(html.contains("Non reconnu</span>"));
         assert!(html.contains("Cet article n'a pas été reconnu"));
         assert!(html.contains(r#"<input type="hidden" name="confidence.2" value="none"/>"#));
+    }
+
+    #[test]
+    fn a_suggested_line_is_flagged_to_confirm_and_keeps_its_confidence() {
+        let mut review = read_review();
+        review.lines[0].confidence = ReceiptConfidence::Suggestion;
+        let html = body(&review, &[], Some(&options()));
+        assert!(html.contains("À confirmer</span>"));
+        assert!(html.contains("Le type est suggéré d'après une partie des mots du libellé"));
+        assert!(html.contains(r#"<input type="hidden" name="confidence.0" value="suggestion"/>"#));
+        let r = parse_review(
+            &pairs(&[("name.0", "Lait"), ("confidence.0", "suggestion")]),
+            true,
+        );
+        assert_eq!(r.lines[0].confidence, ReceiptConfidence::Suggestion);
     }
 
     #[test]

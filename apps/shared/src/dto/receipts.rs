@@ -11,7 +11,8 @@ use crate::validation::stocks::ReceptionMode;
 
 /// How the category of an article was found. `alias`: once the ticket's
 /// abbreviations are spelled out (`ECR` is « écrémé »), not an alias of
-/// the taxonomy.
+/// the taxonomy. `suggestion` (#1138): the label's words hold, in any
+/// order, those of a name of two words or more; to be confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +20,7 @@ pub enum ReceiptConfidence {
     Exact,
     Alias,
     Approximate,
+    Suggestion,
     None,
 }
 

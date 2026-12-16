@@ -104,6 +104,8 @@ impl ReceiptThrottle {
 ///   alias of the taxonomy;
 /// - `approximate`: its leading words are one, its trailing words (a brand)
 ///   left out;
+/// - `suggestion`: its words hold, in any order, every word of a name of
+///   two words or more (#1138): a suggestion, to be confirmed;
 /// - `none`: no category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +113,7 @@ pub enum ReceiptConfidence {
     Exact,
     Alias,
     Approximate,
+    Suggestion,
     None,
 }
 
@@ -120,6 +123,7 @@ impl From<Confidence> for ReceiptConfidence {
             Confidence::Exact => ReceiptConfidence::Exact,
             Confidence::Alias => ReceiptConfidence::Alias,
             Confidence::Approximate => ReceiptConfidence::Approximate,
+            Confidence::Suggestion => ReceiptConfidence::Suggestion,
             Confidence::None => ReceiptConfidence::None,
         }
     }
@@ -580,6 +584,7 @@ mod tests {
         assert_eq!(wire(Confidence::Exact), "exact");
         assert_eq!(wire(Confidence::Alias), "alias");
         assert_eq!(wire(Confidence::Approximate), "approximate");
+        assert_eq!(wire(Confidence::Suggestion), "suggestion");
         assert_eq!(wire(Confidence::None), "none");
     }
 }
