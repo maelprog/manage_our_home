@@ -514,6 +514,7 @@ en:olives\t\tOlives
 en:green-olives\ten:olives\tOlives vertes
 en:milks\t\tLaits|lait
 en:semi-skimmed-milks\ten:milks\tLaits demi-écrémés
+en:t55-flours\t\tFarine T55
 ";
 
     #[test]
@@ -534,6 +535,9 @@ en:semi-skimmed-milks\ten:milks\tLaits demi-écrémés
         );
         // A word with a `%` plays no part.
         assert_eq!(read("VERTES 5% OLIVES"), suggested("en:green-olives"));
+        // Nor does a word with a digit, though a name holds it: a grade or
+        // a size (`T55`, `5/6`) says nothing of the category on its own.
+        assert_eq!(read("T55 MOULIN FARINE"), (None, Confidence::None));
         // One word covered is no suggestion.
         assert_eq!(read("CAR OLIVES"), (None, Confidence::None));
         assert_eq!(read("CAR LAIT MARQUE"), (None, Confidence::None));

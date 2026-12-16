@@ -1001,9 +1001,15 @@ en:potatoes\t\tPommes de terre
         // `lait` alone covers one word.
         assert_eq!(covered(&t, "lait marque", 2), None);
         assert_eq!(covered(&t, "lait marque", 1), Some(tag(&t, "en:milks")));
-        // Each word of the label covers one word of a name, once.
-        assert_eq!(covered(&t, "pomme", 1), None);
         assert_eq!(covered(&t, "", 1), None);
+        // Each word of the label covers one word of a name, once: one
+        // « agar » is not « Agar agar ».
+        let agar = Taxonomy::parse("en:agar-agar\t\tAgar agar\n");
+        assert_eq!(covered(&agar, "agar gelifiant", 2), None);
+        assert_eq!(
+            covered(&agar, "gelifiant agar agar", 2),
+            Some(tag(&agar, "en:agar-agar"))
+        );
     }
 
     #[test]
