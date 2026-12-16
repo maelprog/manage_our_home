@@ -1618,6 +1618,32 @@ async fn a_non_food_article_covers_no_recipe(db: PgPool) {
     assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
 }
 
+/// Issue #1138 (debt of #1134): a link to Open Food Facts' own « Non
+/// alimentaire », `en:non-food-products`, which the type search offers
+/// like any category, takes the article out of the recipes as `non-food`
+/// does.
+#[sqlx::test]
+async fn the_taxonomy_s_non_food_category_covers_no_recipe(db: PgPool) {
+    let router = test_router(db.clone());
+    let (owner, member, group_id) = family_with_member(&router, &db, "link-off-non-food").await;
+    stock_plaisir(&router, &owner, &group_id, "Crème fraîche").await;
+    planned_tart(&router, &owner, &group_id).await;
+    let lacking = serde_json::json!([{"name": "Crème fraîche", "quantity": null, "unit": null}]);
+    let covered = (serde_json::json!([]), serde_json::json!([]));
+    assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
+
+    let name = "Cr%C3%A8me%20fra%C3%AEche";
+    let res = put_link(&router, &member, &group_id, name, "en:non-food-products").await;
+    assert_status(&res, StatusCode::OK);
+    let (suggested, planned) = tart_missing(&router, &member, &group_id).await;
+    assert_eq!(suggested, lacking);
+    assert_eq!(planned.as_array().unwrap().len(), 1, "{planned}");
+
+    let res = delete_link(&router, &member, &group_id, name).await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
+}
+
 /// Issue #903: another family neither sees nor applies a link — its own
 /// line of the same name stays uncovered, its list stays empty, and it
 /// reaches the first family's links through no path.

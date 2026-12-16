@@ -16,7 +16,7 @@ use crate::recipes::dietary_filter::{
 };
 use crate::recipes::taste::{taste_score, Rated, Taste};
 use crate::recipes::taxonomy::{same_ingredient_name, taxonomy, TagId, Taxonomy};
-use crate::stocks::ingredient_links::{family_links, link_key, NON_FOOD};
+use crate::stocks::ingredient_links::{family_links, link_key, NON_FOOD, NON_FOOD_PRODUCTS};
 use crate::stocks::items::today;
 use crate::AppState;
 
@@ -363,8 +363,9 @@ pub(crate) async fn score_recipes(
 pub(crate) struct StockEntry {
     pub(crate) name: String,
     pub(crate) tags: HashSet<TagId>,
-    /// The family's link for its name says it is no food (#1134): it
-    /// covers nothing, not even by its name.
+    /// The family's link for its name says it is no food (#1134), or its
+    /// categories do (`en:non-food-products`, #1138): it covers nothing,
+    /// not even by its name.
     pub(crate) non_food: bool,
 }
 
@@ -373,19 +374,22 @@ pub(crate) struct StockEntry {
 /// its category; otherwise from Open Food Facts' `categories_tags` of a
 /// scanned article (#402), the ones the taxonomy knows; otherwise from the
 /// article's name. A link to `non-food` (#1134) gives none at all, and the
-/// article covers nothing ([`StockEntry::covers`]).
+/// article covers nothing ([`StockEntry::covers`]); so do categories of
+/// which one is Open Food Facts' « Non alimentaire » or descends from it
+/// (`en:non-food-products`, #1138).
 pub(crate) fn stock_entry(
     taxonomy: &Taxonomy,
     name: &str,
     linked: Option<&str>,
     off_categories: &[String],
 ) -> StockEntry {
+    let no_food = StockEntry {
+        name: name.trim().to_lowercase(),
+        tags: HashSet::new(),
+        non_food: true,
+    };
     if linked == Some(NON_FOOD) {
-        return StockEntry {
-            name: name.trim().to_lowercase(),
-            tags: HashSet::new(),
-            non_food: true,
-        };
+        return no_food;
     }
     let mut direct: Vec<TagId> = match linked.and_then(|id| taxonomy.tag(id)) {
         Some(tag) => vec![tag],
@@ -396,6 +400,13 @@ pub(crate) fn stock_entry(
     };
     if direct.is_empty() {
         direct.extend(taxonomy.canonical_ingredient(name));
+    }
+    // Open Food Facts' « Non alimentaire » settles it as `non-food` does
+    // (#1138).
+    if let Some(non_food) = taxonomy.tag(NON_FOOD_PRODUCTS) {
+        if direct.iter().any(|&tag| taxonomy.satisfies(tag, non_food)) {
+            return no_food;
+        }
     }
     StockEntry {
         name: name.trim().to_lowercase(),
@@ -420,7 +431,8 @@ pub(crate) struct StockArticle {
 /// Every stock line of the group, empty ones included, with its categories:
 /// those of the family's link for its name (#903), else those of its
 /// scanned product, else those of its name ([`stock_entry`]). A line its
-/// name's link says is no food (#1134) is left out: it is matched to no
+/// name's link says is no food (#1134), or its categories
+/// (`en:non-food-products`, #1138), is left out: it is matched to no
 /// recipe, by category or by name.
 /// Shared by the suggestions and what the planned recipes lack
 /// (`availability::planned_availability`, #900).
@@ -675,6 +687,31 @@ mod tests {
         let stock = [entry("Vinaigre blanc", &["en:vinegars"])];
         assert!(covered("vinaigre blanc", &stock));
         assert!(covered("vinaigre", &stock));
+    }
+
+    #[test]
+    fn the_taxonomy_s_non_food_category_is_no_food_either() {
+        // #1138, debt of #1134: Open Food Facts' « Non alimentaire »
+        // (`en:non-food-products`) and what descends from it settle an
+        // article as `non-food` does, whether linked, scanned or named.
+        for e in [
+            linked_entry("Vinaigre blanc", Some(NON_FOOD_PRODUCTS), &["en:vinegars"]),
+            entry("Lessive", &["en:non-food-products"]),
+            entry(
+                "Shampooing",
+                &["en:open-products-facts", "en:non-food-products"],
+            ),
+            entry("Non alimentaire", &[]),
+        ] {
+            assert!(e.non_food, "{}", e.name);
+            assert!(e.tags.is_empty(), "{}", e.name);
+            let name = e.name.clone();
+            assert!(!covered(&name, &[e]), "{name}");
+        }
+        // A food category beside it does not make it food.
+        assert!(entry("Vinaigre", &["en:vinegars", "en:non-food-products"]).non_food);
+        // Food stays food.
+        assert!(!entry("Vinaigre blanc", &["en:vinegars"]).non_food);
     }
 
     #[test]

@@ -58,6 +58,12 @@ pub const LINKS_MAX: i64 = 1000;
 /// asks which ingredient it is.
 pub const NON_FOOD: &str = "non-food";
 
+/// Open Food Facts' own « Non alimentaire », which `POST /taxonomy/search`
+/// answers like any category (#1138, debt of #1134): an article linked to
+/// it, or to a category that descends from it, or scanned as one, is no
+/// food either, as if linked to [`NON_FOOD`] (`suggestions::stock_entry`).
+pub const NON_FOOD_PRODUCTS: &str = "en:non-food-products";
+
 /// [`NON_FOOD`]'s label.
 pub const NON_FOOD_LABEL: &str = "Non alimentaire";
 
