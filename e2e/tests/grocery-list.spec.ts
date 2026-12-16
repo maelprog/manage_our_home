@@ -613,6 +613,133 @@ test.describe("Grocery list — reception (#472)", () => {
   });
 });
 
+// The article's type at the reception (#1137, maquette validée le
+// 2026-12-16): pre-filled from the family's link for the name, changed in
+// the picker of #1135, written as the name's link for a new line only — an
+// article added to an existing line leaves it its type.
+test.describe("Grocery list — reception, article type (#1137)", () => {
+  const CREAMS = "Crèmes épaisses";
+
+  async function openItemDetail(page: Page, name: string): Promise<void> {
+    await page.goto("/stocks");
+    await page.getByRole("link", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+  }
+
+  test("one article received « Non alimentaire », another typed by a search; a merge keeps its line's type", async ({
+    page,
+  }) => {
+    await registerAndLogin(page, "e2e-glrecvtype", "Grocery Receiver Type");
+    await createGroup(page, "Famille Réception Types");
+    // A stock line typed « Crèmes épaisses » (#1135).
+    await page.goto("/stocks/new");
+    await page.getByLabel("Nom").fill("Crème");
+    await page.getByLabel("Quantité").fill("1");
+    await page.getByLabel("Unité", { exact: true }).fill("pot");
+    const stockType = page.getByRole("combobox", { name: "Type d'article" });
+    await stockType.fill("crèmes épai");
+    await page
+      .getByRole("listbox", { name: "Types d'article" })
+      .getByRole("option", { name: CREAMS, exact: true })
+      .click();
+    await expect(stockType).toHaveValue(CREAMS);
+    await page.getByRole("button", { name: "Ajouter l'article" }).click();
+    await expect(page).toHaveURL(/\/stocks\?notice=item_created$/);
+
+    await addItem(page, "Crème", "1", "pot");
+    await addItem(page, "Lessive");
+    await addItem(page, "Mon p'tit plaisir");
+    await check(page, "Crème");
+    await check(page, "Lessive");
+    await check(page, "Mon p'tit plaisir");
+    await page.getByRole("link", { name: "Réceptionner les articles cochés" }).click();
+    await expect(page).toHaveURL(/\/grocery-list\/reception$/);
+
+    const creme = page.getByRole("group", { name: "Crème", exact: true });
+    const lessive = page.getByRole("group", { name: "Lessive", exact: true });
+    const plaisir = page.getByRole("group", { name: "Mon p'tit plaisir", exact: true });
+    const field = (group: typeof creme) => group.getByRole("combobox", { name: "Type d'article" });
+
+    // Proposed from the family's link, and said to be without effect on
+    // the existing line.
+    await expect(field(creme)).toHaveValue(CREAMS);
+    await expect(creme.getByRole("radio", { name: /^Ajouter au stock existant/ })).toBeChecked();
+    await expect(
+      creme.getByText(
+        "Le type que la famille a déjà donné à ce nom : sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.",
+      ),
+    ).toBeVisible();
+    // Changed anyway: the existing line keeps its own.
+    await field(creme).focus();
+    await page.keyboard.press("ArrowDown");
+    await creme.getByRole("option", { name: /^Non alimentaire/ }).click();
+    await expect(field(creme)).toHaveValue("Non alimentaire");
+
+    // No type known: an empty field; « Non alimentaire » by the keyboard.
+    await expect(field(lessive)).toHaveValue("");
+    await field(lessive).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(field(lessive)).toHaveAttribute("aria-activedescendant", "types-list-1-o0");
+    await page.keyboard.press("Enter");
+    await expect(field(lessive)).toHaveValue("Non alimentaire");
+
+    // A category, searched as one types.
+    await field(plaisir).fill("crèmes épai");
+    await plaisir.getByRole("option", { name: CREAMS, exact: true }).click();
+    await expect(field(plaisir)).toHaveValue(CREAMS);
+
+    await page.getByRole("button", { name: "Réceptionner", exact: true }).click();
+    await expect(page).toHaveURL(/\/grocery-list\?notice=received&received=3$/);
+
+    await openItemDetail(page, "Lessive");
+    await expect(page.getByText("Ingrédient : Non alimentaire")).toBeVisible();
+    await openItemDetail(page, "Mon p'tit plaisir");
+    await expect(page.getByText(`Ingrédient : ${CREAMS}`)).toBeVisible();
+    await openItemDetail(page, "Crème");
+    await expect(page.getByText(`Ingrédient : ${CREAMS}`)).toBeVisible();
+  });
+
+  test("without JavaScript, a name no type bears comes back on its line, the others kept", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await registerAndLogin(page, "e2e-glrecvtypenojs", "Grocery Receiver Type No Script");
+    await createGroup(page, "Famille Réception Types Sans Script");
+    await addItem(page, "Lessive");
+    await addItem(page, "Pain");
+    await check(page, "Lessive");
+    await check(page, "Pain");
+    await page.getByRole("link", { name: "Réceptionner les articles cochés" }).click();
+    await expect(page).toHaveURL(/\/grocery-list\/reception$/);
+
+    const lessive = page.getByRole("group", { name: "Lessive", exact: true });
+    const pain = page.getByRole("group", { name: "Pain", exact: true });
+    const lessiveType = lessive.getByLabel("Type d'article", { exact: true });
+    await expect(lessiveType).toHaveAttribute("list", "types-0");
+    await lessiveType.fill("Pâtes aliment");
+    await pain.getByLabel("Quantité").fill("3");
+    await page.getByRole("button", { name: "Réceptionner", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/grocery-list\/reception$/);
+    await expect(page.locator(".notice.error")).toContainText("corrigez les lignes signalées");
+    await expect(lessive.locator("p.field-error")).toHaveText(
+      "Le type choisi n'existe pas : choisissez-en un dans la liste, ou videz le champ.",
+    );
+    await expect(lessiveType).toHaveAttribute("aria-invalid", "true");
+    await expect(lessiveType).toHaveValue("Pâtes aliment");
+    await expect(pain.locator(".field-error")).toHaveCount(0);
+    await expect(pain.getByLabel("Quantité")).toHaveValue("3");
+
+    await lessiveType.fill("non alimentaire");
+    await page.getByRole("button", { name: "Réceptionner", exact: true }).click();
+    await expect(page).toHaveURL(/\/grocery-list\?notice=received&received=2$/);
+    await openItemDetail(page, "Lessive");
+    await expect(page.getByText("Ingrédient : Non alimentaire")).toBeVisible();
+    await context.close();
+  });
+});
+
 // A recipe « À réaliser » marked done or abandoned (#474), through the
 // confirmation pages of apps/api's preview (#473).
 test.describe("Recipes to cook — done or abandoned (#474)", () => {

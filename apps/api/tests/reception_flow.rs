@@ -773,3 +773,206 @@ async fn a_receipt_enters_a_scanned_line_in_its_unit(db: PgPool) {
         "{flour}"
     );
 }
+
+/// The family's links, name → tag (#1137).
+async fn links(router: &axum::Router, cookie: &str, group_id: &str) -> Vec<(String, String)> {
+    let res = call(
+        router,
+        Method::GET,
+        &format!("/groups/{group_id}/ingredient-links"),
+        Some(cookie),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    json_body(res).await["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["name"].as_str().unwrap().to_string(),
+                l["tag"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+async fn link(router: &axum::Router, cookie: &str, group_id: &str, name: &str, tag: &str) {
+    let res = call(
+        router,
+        Method::PUT,
+        &format!("/groups/{group_id}/ingredient-links/{name}"),
+        Some(cookie),
+        Some(json!({ "tag": tag })),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+}
+
+/// #1137: the type proposed for each article — its name's link, else the
+/// type of the scanned line it would merge into, else none.
+#[sqlx::test]
+async fn the_get_proposes_each_article_s_type(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "rcv-type-get@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    // What a scan would have cached (#402), written directly: the test
+    // must not reach Open Food Facts.
+    sqlx::query("INSERT INTO off_products (code, name, categories_tags) VALUES ($1, $2, $3)")
+        .bind("3017620422003")
+        .bind("Lait demi-écrémé")
+        .bind(vec!["en:milks", "en:semi-skimmed-milks"])
+        .execute(&db)
+        .await
+        .unwrap();
+    stock(
+        &router,
+        &cookie,
+        &group_id,
+        json!({"name": "Lait", "quantity": 1.0, "unit": "L", "barcode": "3017620422003"}),
+    )
+    .await;
+    link(&router, &cookie, &group_id, "Lessive", "non-food").await;
+    let milk = checked(
+        &router,
+        &cookie,
+        &group_id,
+        json!({"name": "lait", "quantity": 1.0, "unit": "L"}),
+    )
+    .await;
+    let washing = checked(&router, &cookie, &group_id, json!({"name": "Lessive"})).await;
+    let bread = checked(&router, &cookie, &group_id, json!({"name": "Pain"})).await;
+
+    let proposed = proposals(&router, &cookie, &group_id).await;
+    let line = |id: &str| {
+        proposed
+            .iter()
+            .find(|p| p["grocery_item_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let m = line(&milk);
+    assert_eq!(m["mode"], "merge", "{m}");
+    assert_eq!(
+        m["item_type"],
+        json!({"tag": "en:semi-skimmed-milks", "label": "Laits demi-écrémés", "from_link": false})
+    );
+    assert_eq!(
+        line(&washing)["item_type"],
+        json!({"tag": "non-food", "label": "Non alimentaire", "from_link": true})
+    );
+    assert!(line(&bread).get("item_type").is_none(), "{}", line(&bread));
+
+    // The name's link comes before the line's type.
+    link(&router, &cookie, &group_id, "Lait", "en:milks").await;
+    let proposed = proposals(&router, &cookie, &group_id).await;
+    let m = proposed
+        .iter()
+        .find(|p| p["grocery_item_id"] == milk)
+        .unwrap();
+    assert_eq!(m["item_type"]["tag"], "en:milks");
+    assert_eq!(m["item_type"]["from_link"], true);
+}
+
+/// #1137 (user arbitration of 2026-12-16): an article that makes a new line
+/// writes its type as its name's link; one added to an existing line leaves
+/// that line's type as it is.
+#[sqlx::test]
+async fn a_new_line_writes_its_type_and_a_merge_leaves_the_line_s(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie = register_verify_login(
+        &router,
+        &db,
+        "rcv-type-post@example.test",
+        "owner-password1",
+    )
+    .await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    stock(
+        &router,
+        &cookie,
+        &group_id,
+        json!({"name": "Riz", "quantity": 1.0, "unit": "kg"}),
+    )
+    .await;
+    link(&router, &cookie, &group_id, "Riz", "en:pastas").await;
+    let rice = checked(
+        &router,
+        &cookie,
+        &group_id,
+        json!({"name": "Riz", "quantity": 1.0, "unit": "kg"}),
+    )
+    .await;
+    let washing = checked(&router, &cookie, &group_id, json!({"name": "Lessive"})).await;
+    let pasta = checked(&router, &cookie, &group_id, json!({"name": "Spaghetti"})).await;
+    let bread = checked(&router, &cookie, &group_id, json!({"name": "Pain"})).await;
+
+    let res = receive(
+        &router,
+        &cookie,
+        &group_id,
+        json!([
+            {"grocery_item_id": rice, "mode": "merge", "item_type": "non-food"},
+            {"grocery_item_id": washing, "item_type": "non-food"},
+            {"grocery_item_id": pasta, "mode": "new", "item_type": "en:pastas"},
+            {"grocery_item_id": bread, "item_type": " "},
+        ]),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let mut held = links(&router, &cookie, &group_id).await;
+    held.sort();
+    assert_eq!(
+        held,
+        vec![
+            ("Lessive".to_string(), "non-food".to_string()),
+            ("Riz".to_string(), "en:pastas".to_string()),
+            ("Spaghetti".to_string(), "en:pastas".to_string()),
+        ]
+    );
+    assert!(grocery_ids(&router, &cookie, &group_id).await.is_empty());
+}
+
+/// #1137: a type no link takes refuses the lot, whatever the article's
+/// mode; nothing is received, no link written.
+#[sqlx::test]
+async fn a_type_refused_receives_nothing(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie =
+        register_verify_login(&router, &db, "rcv-type-bad@example.test", "owner-password1").await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+    stock(
+        &router,
+        &cookie,
+        &group_id,
+        json!({"name": "Riz", "quantity": 1.0, "unit": "kg"}),
+    )
+    .await;
+    let rice = checked(
+        &router,
+        &cookie,
+        &group_id,
+        json!({"name": "Riz", "quantity": 1.0, "unit": "kg"}),
+    )
+    .await;
+    let washing = checked(&router, &cookie, &group_id, json!({"name": "Lessive"})).await;
+    for lot in [
+        json!([
+            {"grocery_item_id": washing, "item_type": "non-food"},
+            {"grocery_item_id": rice, "mode": "new", "item_type": "en:not-a-category"},
+        ]),
+        json!([
+            {"grocery_item_id": washing, "item_type": "non-food"},
+            {"grocery_item_id": rice, "mode": "merge", "item_type": "en:not-a-category"},
+        ]),
+    ] {
+        let res = receive(&router, &cookie, &group_id, lot).await;
+        assert_status(&res, StatusCode::BAD_REQUEST);
+        assert_eq!(error_code(res).await, "unknown_tag");
+    }
+    assert_eq!(grocery_ids(&router, &cookie, &group_id).await.len(), 2);
+    assert_eq!(stock_items(&router, &cookie, &group_id).await.len(), 1);
+    assert!(links(&router, &cookie, &group_id).await.is_empty());
+}
