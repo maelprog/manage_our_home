@@ -1,8 +1,8 @@
 {
   "carrefour-market-2026-07-14": {
-    "exact": 0,
+    "exact": 8,
     "expected": 8,
-    "false": 2,
+    "false": 0,
     "total": true,
     "date": true,
     "store": true

@@ -81,7 +81,8 @@ const SHOWN: usize = 200;
 /// - the amount before an article's price is a unit price followed by a
 ///   count when the ticket's column header says so (`P.U.`, `Qté`), a
 ///   capacity, part of the name, when its header names one; without a
-///   header, see `column` (#1103);
+///   header, see `column` (#1103); a header naming the count before the
+///   unit price (`Qté. P.pc/kg`) reads them in that order (#1124);
 /// - an `L` spaced after an amount ending a line (`VIN 0,75 L`) is a litre
 ///   if the ticket's total then agrees with the articles, else a VAT code;
 /// - an amount the OCR misread is read back only from the ticket itself:
@@ -92,7 +93,8 @@ const SHOWN: usize = 200;
 ///   digits made 0 fit it; what was read back stands only if the articles
 ///   then give the ticket's total, else its lines are reported;
 /// - the sub-total, the VAT, the payment, the loyalty points, the phone and
-///   the courtesy lines are left out; the total ends the articles
+///   the courtesy lines are left out, and so is a department title between
+///   stars (`*** ALIMENTAIRE ***`, #1124); the total ends the articles
 ///   (`TOTAL APRES PROMOTIONS` included);
 /// - the store is the first name of the header that is no greeting
 ///   (`BIENVENUE`, `BONJOUR`…), else none;
@@ -174,6 +176,8 @@ enum Columns {
     UnitPriceCount,
     /// `Cont.`, `Contenance`, `Vol.`: a capacity, part of the name.
     Capacity,
+    /// `Qté. P.pc/kg`: a count, then a unit price (#1124).
+    CountUnitPrice,
 }
 
 /// The words of a column header, in capitals without accents; a word that
@@ -202,16 +206,21 @@ const CAPACITY_HEADS: &[&str] = &["CONT", "CONTENANCE", "VOL", "VOLUME"];
 /// The heads that name a unit price or a count column, beside `P.U…`.
 const COUNT_HEADS: &[&str] = &["PU", "QTE", "QTY", "QUANTITE"];
 
+/// The heads that name a count column.
+const QUANTITY_HEADS: &[&str] = &["QTE", "QTY", "QUANTITE"];
+
 /// `line` as a column header (`Article P.U.EUR Qté EUR`, `Désignation
-/// Cont. Prix`): no amount, at least two heads, one of them naming a
-/// capacity — or else a unit price or a count.
+/// Cont. Prix`, `Description Qté. P.pc/kg Montant`): no amount, at least
+/// two heads, one of them naming a capacity — or else a unit price or a
+/// count, a count head before a unit price head (`P.U…`, `P.pc…`) putting
+/// the count first (#1124).
 fn column_header(line: &str) -> Option<Columns> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     if tokens.iter().any(|t| money(t).is_some()) {
         return None;
     }
     let words: Vec<String> = tokens.iter().map(|t| fold(t)).collect();
-    let is_pu = |w: &str| w.starts_with("P.U");
+    let is_pu = |w: &str| w.starts_with("P.U") || w.starts_with("P.PC");
     let heads = words
         .iter()
         .filter(|w| HEADS.contains(&w.as_str()) || is_pu(w))
@@ -219,8 +228,14 @@ fn column_header(line: &str) -> Option<Columns> {
     if heads < 2 {
         return None;
     }
+    let count_at = words
+        .iter()
+        .position(|w| QUANTITY_HEADS.contains(&w.as_str()));
+    let unit_price_at = words.iter().position(|w| w == "PU" || is_pu(w));
     if words.iter().any(|w| CAPACITY_HEADS.contains(&w.as_str())) {
         Some(Columns::Capacity)
+    } else if matches!((count_at, unit_price_at), (Some(c), Some(u)) if c < u) {
+        Some(Columns::CountUnitPrice)
     } else if words
         .iter()
         .any(|w| COUNT_HEADS.contains(&w.as_str()) || is_pu(w))
@@ -709,6 +724,16 @@ fn classify(line: &str, reading: Reading) -> Kind {
     if has_date(line) || column_header(line).is_some() {
         return Kind::Skip;
     }
+    // Between stars, a department title is left out; a line with an
+    // amount reads without its stars, a department's sub-total being left
+    // out as any (#1124).
+    if let Some(inner) = starred(line) {
+        let tokens: Vec<&str> = inner.split_whitespace().collect();
+        return match trailing_price(&tokens) {
+            Some(_) => classify(&inner, reading),
+            None => Kind::Skip,
+        };
+    }
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let words: Vec<String> = tokens.iter().take(3).map(|w| fold(w)).collect();
     // How many words the longest of `phrases` that opens the line takes.
@@ -837,12 +862,28 @@ fn classify(line: &str, reading: Reading) -> Kind {
     }
 }
 
+/// `line` opened by stars and with stars further on (`*** ALIMENTAIRE
+/// ***`, `*** S/Total ALIMENTAIRE ***  14,30`): what it holds without its
+/// stars, its spaces collapsed. Without a letter, it is not: a run of
+/// stars alone, a card number masked by stars (`**** **** **** 1234`).
+fn starred(line: &str) -> Option<String> {
+    let rest = line.trim_start_matches('*');
+    if line.len() - rest.len() < 2 {
+        return None;
+    }
+    let close = rest.find("**")?;
+    let after = rest[close..].trim_start_matches('*');
+    let inner = collapse(&format!("{} {after}", &rest[..close]));
+    inner.chars().any(char::is_alphabetic).then_some(inner)
+}
+
 /// A column line whose price the OCR could not read (`<name> 1,18 2 VIB
 /// A T`): the article at its unit price times its count, kept only if the
 /// ticket's total agrees.
 fn unreadable_total(tokens: &[&str], columns: Columns) -> Option<ReceiptItem> {
-    // Under a capacity column, no count.
-    if columns == Columns::Capacity {
+    // Under a capacity column, no count; under a count column first, the
+    // order is not this one.
+    if matches!(columns, Columns::Capacity | Columns::CountUnitPrice) {
         return None;
     }
     let mut end = tokens.len();
@@ -1077,10 +1118,14 @@ enum Column {
 /// back (see `zero_misread`) or reported. Under a capacity column, there
 /// is no count. Without a header, the count is a whole number of one to
 /// three digits that gives the price; anything else makes the amount a
-/// capacity, part of the name (`BIERE BLONDE 0,33 6` for 5,10).
+/// capacity, part of the name (`BIERE BLONDE 0,33 6` for 5,10). Under a
+/// count column before a unit price one, see `count_first`.
 fn column(label: &[&str], total: &str, price: i64, columns: Columns) -> Column {
     if columns == Columns::Capacity {
         return Column::None;
+    }
+    if columns == Columns::CountUnitPrice {
+        return count_first(label, price);
     }
     let [.., unit_price, count] = label else {
         return Column::None;
@@ -1116,6 +1161,29 @@ fn column(label: &[&str], total: &str, price: i64, columns: Columns) -> Column {
             None => Column::Mismatch,
         },
     }
+}
+
+/// `label`, the words before an article's `price`, read as a count then a
+/// unit price (`FIESTA COLA 1,5L 2 0,79` for 1,58, #1124): a whole number
+/// of one to three digits, then an amount, after a name. The count stands
+/// only if it gives the price; else it is 1, the price being the amount
+/// printed last, and the line stays read.
+fn count_first(label: &[&str], price: i64) -> Column {
+    let [.., count, unit_price] = label else {
+        return Column::None;
+    };
+    let whole = (1..=3).contains(&count.len()) && count.bytes().all(|b| b.is_ascii_digit());
+    let Some(unit_price) = price_token(unit_price).filter(|p| *p > 0) else {
+        return Column::None;
+    };
+    if !whole || label.len() < 3 {
+        return Column::None;
+    }
+    let counted = count
+        .parse::<i64>()
+        .ok()
+        .filter(|&n| n > 0 && unit_price.checked_mul(n) == Some(price));
+    Column::Count(counted.map_or(1.0, |n| n as f64), label.len() - 2)
 }
 
 /// The amount that opens `token`, without what is glued after it (a
@@ -2685,5 +2753,147 @@ Sequence Number: 0001
         // The ticket's first date in range wins.
         let r = parse_receipt("ENSEIGNE\n0000-01-01\n06/05/1998\n12/03/2026\n");
         assert_eq!(r.purchased_on, date(2026, 3, 12));
+    }
+
+    /// A Belgian supermarket ticket (#1124): the count, the unit price and
+    /// the amount in columns after the name, departments and their
+    /// sub-totals between stars.
+    const COUNT_COLUMNS: &str = "\
+ENSEIGNE
+ Description              Qté. P.pc/kg     Montant
+                                     EUR       EUR
+*** ALIMENTAIRE ***
+ FIESTA COLA 1,5L            2      0,79      1,58
+ AOP CAR MOZZA.BUFF          1      1,65      1,65
+ MELON GALIA (800G)          1      2,49      2,49
+*** S/Total ALIMENTAIRE ***                    5,72
+*** NON ALIMENTAIRE ***
+ CURE-DENTS X600             1      0,99      0,99
+*** S/Total NON ALIMENTAIRE ***               0,99
+       Total                                   6,71
+";
+
+    #[test]
+    fn a_count_before_a_unit_price_is_read_under_its_column_header() {
+        assert_eq!(
+            column_header("Description Qté. P.pc/kg Montant"),
+            Some(Columns::CountUnitPrice)
+        );
+        // A unit price before the count keeps its own order.
+        assert_eq!(
+            column_header("Article P.U.EUR Qté EUR"),
+            Some(Columns::UnitPriceCount)
+        );
+        let r = parse_receipt(COUNT_COLUMNS);
+        assert_eq!(r.store.as_deref(), Some("ENSEIGNE"));
+        assert_eq!(r.total_cents, Some(671));
+        assert_eq!(
+            r.items,
+            vec![
+                item("FIESTA COLA 1,5L", 2.0, None, 158),
+                item("AOP CAR MOZZA.BUFF", 1.0, None, 165),
+                // The size between brackets stays in the name, for the
+                // recognition of the pack size.
+                item("MELON GALIA (800G)", 1.0, None, 249),
+                item("CURE-DENTS X600", 1.0, None, 99),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn the_carrefour_ticket_of_the_corpus_agrees_with_its_total() {
+        let r = parse_receipt(include_str!(
+            "../../tests/fixtures/receipts/corpus/carrefour-market-2026-07-14.txt"
+        ));
+        assert_eq!(r.items.len(), 8, "{:?}", r.items);
+        assert_eq!(r.total_cents, Some(1529));
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_count_that_does_not_give_the_amount_is_not_guessed() {
+        // 3 x 1,42 is no 2,84: the amount is the price, the count unknown.
+        let r = parse_receipt(
+            "ENSEIGNE\nDescription Qté. P.pc/kg Montant\nCAR OLIVES VERTES 3 1,42 2,84\n\
+             Total 2,84\n",
+        );
+        assert_eq!(r.items, vec![item("CAR OLIVES VERTES", 1.0, None, 284)]);
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_misread_amount_is_not_read_back_under_a_count_column_first() {
+        // `1,50 2` is a unit price and a count in the other order only: the
+        // count first, nothing tells what the misread `X9` was.
+        let r = parse_receipt(
+            "ENSEIGNE\nDescription Qté. P.pc/kg Montant\nPAIN BLANC 1,50 2 X9\nTotal 3,00\n",
+        );
+        assert!(r.items.is_empty(), "{:?}", r.items);
+    }
+
+    #[test]
+    fn a_card_number_between_stars_is_still_reported() {
+        assert_eq!(starred("**** **** **** 1234"), None);
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\n**** **** **** 1234\nTotal 1,00\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.unreadable, vec!["**** **** **** 1234".to_string()]);
+    }
+
+    #[test]
+    fn a_department_between_stars_is_neither_article_nor_unreadable() {
+        // Even when the total says an article is missing.
+        let r = parse_receipt(
+            "ENSEIGNE\n*** ALIMENTAIRE ***\nPAIN 1,00\n*** NON ALIMENTAIRE ***\n\
+             LESSIVE 6,20\nTotal 9,99\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("LESSIVE", 1.0, None, 620)
+            ]
+        );
+        assert_eq!(r.total_mismatch, Some(279));
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_department_sub_total_between_stars_is_neither_article_nor_total() {
+        let r = parse_receipt(
+            "ENSEIGNE\nPAIN 1,00\n*** S/Total ALIMENTAIRE ***   1,00\nLESSIVE 6,20\n\
+             *** S/Total NON ALIMENTAIRE *** 6,20\nTotal 7,20\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("LESSIVE", 1.0, None, 620)
+            ]
+        );
+        assert_eq!(r.total_cents, Some(720));
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_line_between_stars_keeps_what_its_amount_says() {
+        // A total between stars is still the total; a line of stars alone
+        // or a card number is no department (see also
+        // `a_card_number_between_stars_is_still_reported`).
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\n*** TOTAL *** 1,00\nLAIT 0,95\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.total_cents, Some(100));
+        assert_eq!(
+            starred("*** S/Total ALIMENTAIRE *** 14,30"),
+            Some("S/Total ALIMENTAIRE 14,30".into())
+        );
+        assert_eq!(starred("*** ACTION PYREX***"), Some("ACTION PYREX".into()));
+        assert_eq!(starred("**************"), None);
+        assert_eq!(starred("************0000"), None);
+        assert_eq!(starred("PAIN 1,00"), None);
     }
 }
