@@ -262,6 +262,10 @@ pub struct ReceivedItemRequest {
     pub expires_on: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReceptionMode>,
+    /// The article's type (#1137), a category id or `non-food`: written as
+    /// the family's link for its name when it makes a new stock line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<String>,
 }
 
 /// `POST /groups/:id/stock-items/reception` request body (#471): the lot,
@@ -294,6 +298,11 @@ pub struct ReceptionLine {
     /// comes to (#824), for the form's hint.
     #[serde(default)]
     pub pack: Option<PackRounding>,
+    /// On `GET`, the type proposed for the article (#1137): the family's
+    /// link for its name (`from_link`), else the type of the stock line it
+    /// would merge into, by its scanned product's categories.
+    #[serde(default)]
+    pub item_type: Option<ScannedType>,
 }
 
 /// `GET`/`POST /groups/:id/stock-items/reception` response envelope

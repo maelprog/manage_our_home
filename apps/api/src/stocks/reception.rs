@@ -18,6 +18,14 @@
 //! into it. `GET` still pre-fills the quantity and the unit of the list,
 //! with the packs they come to (`grocery_list::packs`) for the form's hint.
 //!
+//! An article may carry its type (#1137, `item_type`): `GET` proposes one
+//! (`proposed_type`), `POST` writes it as the family's link for the
+//! article's name (`stocks::ingredient_links`), as the article forms do
+//! (#1135), within the same transaction — only for an article that makes a
+//! new line: one added to an existing line leaves it its type (user
+//! arbitration of 2026-12-16). Every type sent is checked, whatever the
+//! article's mode.
+//!
 //! Permissions (user arbitration of 2026-10-25): those of stock creation,
 //! any group member — `can_modify` is deliberately not called. A member
 //! receives, and so removes from the list, items another member added; a
@@ -27,21 +35,24 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::NaiveDate;
+use manage_our_home_shared::dto::stocks::ScannedType;
 use manage_our_home_shared::validation::stocks::{
     merge_target, normalize_unit, scanned_entry, PackRounding, ReceptionMode, StockCandidate,
     MAX_QUANTITY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::grocery_list::packs::{packs_for, scanned_packs};
 use crate::groups::require_role;
-use crate::recipes::taxonomy::taxonomy;
+use crate::recipes::taxonomy::{taxonomy, Taxonomy};
+use crate::stocks::ingredient_links::{family_links, link_key, put_links, validate_link, LinkTag};
 use crate::stocks::items::{today, StockItemResponse, StockItemRow};
+use crate::stocks::scan::scanned_type;
 use crate::AppState;
 
 /// `POST /groups/:id/stock-items/reception` body.
@@ -61,6 +72,12 @@ pub struct ReceivedItem {
     pub expires_on: Option<NaiveDate>,
     /// Absent → the default proposal (`merge_target`).
     pub mode: Option<ReceptionMode>,
+    /// The article's type (#1137): a value `PUT …/ingredient-links/{name}`
+    /// takes — a category id the taxonomy has, or `non-food` — written as
+    /// the family's link for the article's name when it makes a new line.
+    /// Blank or left out: no link written, none removed.
+    #[serde(default)]
+    pub item_type: Option<String>,
 }
 
 /// One line of the reception: the article as it enters the stock, its mode,
@@ -81,6 +98,11 @@ pub struct ReceptionLineResponse {
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pack: Option<PackRounding>,
+    /// On `GET`, the type proposed for the article (#1137,
+    /// `proposed_type`): the family's link for its name (`from_link`), else
+    /// the type of the stock line it would merge into; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<ScannedType>,
 }
 
 /// The grocery-item fields a received article falls back on.
@@ -246,6 +268,73 @@ pub(crate) fn candidates(stock: &[StockItemRow]) -> Vec<StockCandidate<'_>> {
         .collect()
 }
 
+/// The type `GET` proposes for an article (#1137, user arbitration of
+/// 2026-12-16): the family's link for its name (`links`, key → link,
+/// `family_links`), `non-food` included; else, when the article would merge
+/// into a stock line, that line's type — the most specific of its scanned
+/// product's Open Food Facts categories (`merge_into`) the taxonomy names in
+/// French, as a scan proposes it (`scanned_type`); else none. The line's own
+/// link is the article's: a merge goes into a line of the same name.
+pub(crate) fn proposed_type(
+    taxonomy: &Taxonomy,
+    links: &HashMap<String, String>,
+    name: &str,
+    merge_into: Option<&[String]>,
+) -> Option<ScannedType> {
+    let linked = links.get(&link_key(name)).map(String::as_str);
+    if let Some(tag) = linked.and_then(|id| LinkTag::parse(taxonomy, id)) {
+        return Some(ScannedType {
+            tag: tag.id(taxonomy).to_string(),
+            label: tag.label(taxonomy).to_string(),
+            from_link: true,
+        });
+    }
+    scanned_type(taxonomy, None, merge_into?).0
+}
+
+/// The type sent for an article (#1137), checked as
+/// `PUT …/ingredient-links/{name}` checks a link for its name: blank or
+/// left out, none; else 400 `unknown_tag`, `name_too_long` or
+/// `name_required`.
+pub(crate) fn item_link(
+    name: &str,
+    item_type: Option<&str>,
+) -> AppResult<Option<(String, LinkTag)>> {
+    match item_type.map(str::trim) {
+        Some(tag) if !tag.is_empty() => {
+            let (_, key, tag) = validate_link(taxonomy(), name, tag)
+                .map_err(|code| AppError::BadRequest(code.into()))?;
+            Ok(Some((key, tag)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// An article of a lot, the link its type gives its name (the name's key,
+/// and what it points to), and where it goes.
+pub(crate) type TypedArticle<'a, 'b> = (&'a Line, Option<&'b (String, LinkTag)>, Target);
+
+/// The links a reception writes (#1137): the type of an article that makes
+/// a new line, as its name's link — one per name, the last article's, in
+/// the order the names first come. An article added to a line, of the stock
+/// or of the lot, writes none: that line keeps its type.
+pub(crate) fn links_to_write<'a>(
+    articles: &[TypedArticle<'a, '_>],
+) -> Vec<(String, &'a str, LinkTag)> {
+    let mut links: Vec<(String, &str, LinkTag)> = Vec::new();
+    for (line, link, target) in articles {
+        let (Some((key, tag)), Target::New) = (link, target) else {
+            continue;
+        };
+        let name = line.name.as_str();
+        match links.iter_mut().find(|(k, ..)| k == key) {
+            Some(held) => *held = (key.clone(), name, *tag),
+            None => links.push((key.clone(), name, *tag)),
+        }
+    }
+    links
+}
+
 /// Writes one article of a lot: added to the stock line `merge_into`, or a
 /// line of its own, created by `created_by` with `category`. Shared by the
 /// reception and the import of a till receipt (#1041). A merge that would
@@ -355,6 +444,21 @@ pub async fn get_reception(
     .fetch_all(&mut *tx)
     .await?;
     let packs = scanned_packs(&mut tx, group_id).await?;
+    let links = family_links(&mut tx, group_id).await?;
+    // The scanned lines' Open Food Facts categories, for the type of the
+    // line an article would merge into. `off_products` is the public Open
+    // Food Facts cache (no RLS, see migration 0026).
+    let scanned_categories: HashMap<Uuid, Vec<String>> = sqlx::query!(
+        r#"SELECT s.id, o.categories_tags FROM stock_items s
+           JOIN off_products o ON o.code = s.barcode
+           WHERE s.group_id = $1"#,
+        group_id,
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| (r.id, r.categories_tags))
+    .collect();
     tx.commit().await?;
 
     // A checked item the list holds with a zero quantity (or one above
@@ -369,6 +473,7 @@ pub async fn get_reception(
                 unit: None,
                 expires_on: None,
                 mode: None,
+                item_type: None,
             };
             received_line(&item, grocery).ok().map(|l| (grocery.id, l))
         })
@@ -391,6 +496,20 @@ pub async fn get_reception(
         .into_iter()
         .zip(targets)
         .map(|((grocery_item_id, line), target)| ReceptionLineResponse {
+            item_type: proposed_type(
+                taxonomy(),
+                &links,
+                &line.name,
+                match target {
+                    Target::Stock(id) => Some(
+                        scanned_categories
+                            .get(&id)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                    ),
+                    Target::New | Target::Lot(_) => None,
+                },
+            ),
             pack: packs_for(
                 taxonomy(),
                 &line.name,
@@ -431,9 +550,9 @@ pub async fn get_reception(
     request_body = ReceiveRequest,
     responses(
         (status = 200, description = "Items put in stock; what is left to receive", body = crate::api_docs::schemas::ReceptionList),
-        (status = 400, description = "`items_required`, `duplicate_grocery_item`, `name_required`, `quantity_must_be_positive` or `quantity_too_large`", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 400, description = "`items_required`, `duplicate_grocery_item`, `name_required`, `quantity_must_be_positive`, `quantity_too_large`, or, for an article's type, `unknown_tag`, `name_too_long` or `name_required`", body = manage_our_home_shared::dto::auth::ErrorResponse),
         (status = 404, description = "`not_found`: no such grocery item", body = manage_our_home_shared::dto::auth::ErrorResponse),
-        (status = 409, description = "`no_stock_to_merge`", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 409, description = "`no_stock_to_merge`, or `link_limit_reached`", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
     security(("session_cookie" = [])),
@@ -475,12 +594,16 @@ pub async fn receive(
     .await?;
 
     let mut lines = Vec::with_capacity(body.items.len());
+    let mut types = Vec::with_capacity(body.items.len());
     for item in &body.items {
         let grocery = groceries
             .iter()
             .find(|g| g.id == item.grocery_item_id)
             .ok_or(AppError::NotFound)?;
-        lines.push(in_scanned_unit(&received_line(item, grocery)?, &stock));
+        let line = in_scanned_unit(&received_line(item, grocery)?, &stock);
+        // Last, as `PUT …/ingredient-links/{name}` checks it.
+        types.push(item_link(&line.name, item.item_type.as_deref())?);
+        lines.push(line);
     }
     let articles: Vec<_> = body
         .items
@@ -489,6 +612,14 @@ pub async fn receive(
         .map(|(item, line)| (item.grocery_item_id, line, item.mode))
         .collect();
     let targets = plan(&articles, &candidates(&stock))?;
+    // The types (#1137): the link of each name that makes a new line.
+    let typed: Vec<_> = lines
+        .iter()
+        .zip(&types)
+        .zip(&targets)
+        .map(|((line, link), target)| (line, link.as_ref(), *target))
+        .collect();
+    put_links(&mut tx, group_id, auth.user_id, &links_to_write(&typed)).await?;
 
     // The id of the line each article of the lot ended on, for the
     // articles that merge into a line an earlier one created.
@@ -526,6 +657,7 @@ pub async fn receive(
             mode,
             stock_item: Some(StockItemResponse::from_row(row, today)),
             pack: None,
+            item_type: None,
         })
         .collect();
 
@@ -553,6 +685,7 @@ mod tests {
             unit: None,
             expires_on: None,
             mode: None,
+            item_type: None,
         }
     }
 
@@ -878,5 +1011,156 @@ mod tests {
             resolve_target(Some(ReceptionMode::Merge), None),
             Err(AppError::Conflict(ref c)) if c == "no_stock_to_merge"
         ));
+    }
+
+    // -- the article's type (#1137) ------------------------------------------
+
+    fn proposed(tag: &str, from_link: bool) -> Option<ScannedType> {
+        let t = taxonomy();
+        let label = match t.tag(tag) {
+            Some(id) => t.label(id).to_string(),
+            None => "Non alimentaire".to_string(),
+        };
+        Some(ScannedType {
+            tag: tag.into(),
+            label,
+            from_link,
+        })
+    }
+
+    fn off(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The article's name's link first, `non-food` included, whether it
+    /// merges or not.
+    #[test]
+    fn the_name_s_link_is_proposed_first() {
+        let t = taxonomy();
+        let mut links = HashMap::new();
+        links.insert(link_key("Pâtes"), "en:pastas".to_string());
+        links.insert(link_key("Lessive"), "non-food".to_string());
+        let milks = off(&["en:milks", "en:semi-skimmed-milks"]);
+        assert_eq!(
+            proposed_type(t, &links, " pâtes ", None),
+            proposed("en:pastas", true)
+        );
+        assert_eq!(
+            proposed_type(t, &links, "Pâtes", Some(&milks)),
+            proposed("en:pastas", true)
+        );
+        assert_eq!(
+            proposed_type(t, &links, "Lessive", None),
+            proposed("non-food", true)
+        );
+    }
+
+    /// Else the type of the stock line it would merge into: its scanned
+    /// product's most specific category named in French.
+    #[test]
+    fn else_the_type_of_the_line_it_merges_into() {
+        let t = taxonomy();
+        let links = HashMap::new();
+        let milks = off(&["en:milks", "en:semi-skimmed-milks"]);
+        assert_eq!(
+            proposed_type(t, &links, "Lait", Some(&milks)),
+            proposed("en:semi-skimmed-milks", false)
+        );
+        // A link to a category gone from the taxonomy is no link.
+        let mut gone = HashMap::new();
+        gone.insert(link_key("Lait"), "en:gone".to_string());
+        assert_eq!(
+            proposed_type(t, &gone, "Lait", Some(&milks)),
+            proposed("en:semi-skimmed-milks", false)
+        );
+    }
+
+    /// Else none: no merge, a line not scanned, or categories named in no
+    /// French.
+    #[test]
+    fn else_no_type() {
+        let t = taxonomy();
+        let links = HashMap::new();
+        assert_eq!(proposed_type(t, &links, "Pain", None), None);
+        assert_eq!(proposed_type(t, &links, "Pain", Some(&[])), None);
+        assert_eq!(
+            proposed_type(t, &links, "Bière", Some(&off(&["en:ales"]))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_type_sent_is_checked_as_a_link_for_the_name() {
+        let t = taxonomy();
+        assert_eq!(
+            item_link(" Spaghetti n°5 ", Some("en:pastas")).unwrap(),
+            Some((
+                link_key("Spaghetti n°5"),
+                LinkTag::Category(t.tag("en:pastas").unwrap())
+            ))
+        );
+        assert_eq!(
+            item_link("Lessive", Some(" non-food ")).unwrap(),
+            Some((link_key("Lessive"), LinkTag::NonFood))
+        );
+        assert_eq!(item_link("Pain", Some("  ")).unwrap(), None);
+        assert_eq!(item_link("Pain", None).unwrap(), None);
+        assert_eq!(
+            bad_request(item_link("Pâtes", Some("en:not-a-category"))),
+            "unknown_tag"
+        );
+        assert_eq!(
+            bad_request(item_link(
+                &"é".repeat(crate::stocks::ingredient_links::LINK_NAME_MAX + 1),
+                Some("en:pastas")
+            )),
+            "name_too_long"
+        );
+        assert_eq!(
+            bad_request(item_link("!!!", Some("en:pastas"))),
+            "name_required"
+        );
+    }
+
+    /// Only an article that makes a new line writes its type; one name
+    /// typed twice keeps the last type.
+    #[test]
+    fn only_a_new_line_writes_its_type() {
+        let t = taxonomy();
+        let pastas = (
+            link_key("Pâtes"),
+            LinkTag::Category(t.tag("en:pastas").unwrap()),
+        );
+        let spaghetti = (
+            link_key("pâtes"),
+            LinkTag::Category(t.tag("en:spaghetti").unwrap()),
+        );
+        let non_food = (link_key("Lessive"), LinkTag::NonFood);
+        let milk = (
+            link_key("Lait"),
+            LinkTag::Category(t.tag("en:milks").unwrap()),
+        );
+        let a = article("Pâtes", "kg", None);
+        let b = article("Riz", "kg", None);
+        let c = article("pâtes", "kg", None);
+        let d = article("Lessive", "L", None);
+        let e = article("Lait", "L", None);
+        let f = article("Lait", "L", None);
+        let lot = [
+            (&a, Some(&pastas), Target::New),
+            (&b, None, Target::New),
+            (&c, Some(&spaghetti), Target::New),
+            (&d, Some(&non_food), Target::New),
+            // Added to a stock line, or to the line made above: no link.
+            (&e, Some(&milk), Target::Stock(Uuid::from_u128(1))),
+            (&f, Some(&milk), Target::Lot(0)),
+        ];
+        assert_eq!(
+            links_to_write(&lot),
+            vec![
+                (link_key("Pâtes"), "pâtes", spaghetti.1),
+                (link_key("Lessive"), "Lessive", LinkTag::NonFood),
+            ]
+        );
     }
 }
