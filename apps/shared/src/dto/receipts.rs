@@ -11,7 +11,8 @@ use crate::validation::stocks::ReceptionMode;
 
 /// How the category of an article was found. `alias`: once the ticket's
 /// abbreviations are spelled out (`ECR` is « écrémé »), not an alias of
-/// the taxonomy.
+/// the taxonomy. `suggestion` (#1138): the label's words hold, in any
+/// order, those of a name of two words or more; to be confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +20,7 @@ pub enum ReceiptConfidence {
     Exact,
     Alias,
     Approximate,
+    Suggestion,
     None,
 }
 
@@ -47,7 +49,10 @@ pub struct ReceiptLine {
     #[serde(default)]
     pub stock_item: Option<StockItemResponse>,
     /// The type the review proposes (#1136): the family's link for `name`,
-    /// else `category` when the taxonomy names it in French.
+    /// else `category` when the taxonomy names it in French (`guess` is
+    /// `suggestion` for a `Suggestion`, absent otherwise); with no
+    /// `category`, `non-food` (« Non alimentaire », #1138), `guess`
+    /// `non_food`. `None` when `category` has no French name.
     #[serde(default)]
     pub item_type: Option<ScannedType>,
     /// `category`, when it gives no type: no French name, no link.

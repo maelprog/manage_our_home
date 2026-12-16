@@ -15,7 +15,8 @@
 //! `shelf_life`), proposed the same way — unless the family linked the
 //! product's name to `non-food` (#1134, `ingredient_links`). A known
 //! product also comes with the type the form proposes for the article
-//! (#1135, `scanned_type`).
+//! (#1135, `scanned_type`), else the one its name reads as, to be
+//! confirmed (#1138, `product_type`).
 
 use axum::extract::{Path, State};
 use axum::Json;
@@ -28,7 +29,7 @@ use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::groups::require_role;
 use crate::recipes::taxonomy::{taxonomy, Taxonomy};
-use crate::stocks::ingredient_links::{family_links, link_key, LinkTag, NON_FOOD};
+use crate::stocks::ingredient_links::{family_links, link_key, name_type, LinkTag, NON_FOOD};
 use crate::stocks::{barcode, gs1, openfoodfacts, shelf_life};
 use crate::AppState;
 
@@ -108,10 +109,11 @@ pub async fn scan_stock_item(
         .unwrap_or_default();
     let proposed = shelf_life::proposed_expiry(gs1_date, categories_tags, today);
     let (item_type, unmatched_category) = match &product {
-        Some(p) => scanned_type(
+        Some(p) => product_type(
             taxonomy(),
             links.get(&link_key(&p.name)).map(String::as_str),
             &p.categories_tags,
+            &p.name,
         ),
         None => (None, None),
     };
@@ -206,6 +208,22 @@ async fn product_for(state: &AppState, code: &str) -> AppResult<Option<ScannedPr
     }
 }
 
+/// The type the form proposes for a scanned product of that `name` (#1138):
+/// [`scanned_type`]'s, else the one read from its name, to be confirmed
+/// (`name_type`: its category, its suggestion, else « Non alimentaire »);
+/// the category without equivalent is still named.
+pub(crate) fn product_type(
+    taxonomy: &Taxonomy,
+    link: Option<&str>,
+    categories: &[String],
+    name: &str,
+) -> (Option<ScannedType>, Option<String>) {
+    match scanned_type(taxonomy, link, categories) {
+        (None, unmatched) => (Some(name_type(taxonomy, name)), unmatched),
+        found => found,
+    }
+}
+
 /// The type the form proposes for a scanned product (#1135), and the
 /// category it names when it finds none: the family's `link` for the
 /// product's name first (a category the taxonomy still has, or
@@ -226,6 +244,7 @@ pub(crate) fn scanned_type(
             tag: tag.id(taxonomy).to_string(),
             label: tag.label(taxonomy).to_string(),
             from_link: true,
+            guess: None,
         };
         return (Some(proposed), None);
     }
@@ -241,6 +260,7 @@ pub(crate) fn scanned_type(
                 tag: taxonomy.id(tag).to_string(),
                 label: taxonomy.label(tag).to_string(),
                 from_link: false,
+                guess: None,
             };
             (Some(proposed), None)
         }
@@ -266,6 +286,7 @@ mod tests {
             tag: tag.to_string(),
             label,
             from_link,
+            guess: None,
         })
     }
 
@@ -331,6 +352,45 @@ mod tests {
         assert_eq!(
             scanned_type(taxonomy(), None, &categories),
             (None, Some("en:ales".to_string()))
+        );
+    }
+
+    /// #1138: without a type from the link or the categories, the one read
+    /// from the product's name, to be confirmed; the category without
+    /// equivalent is still named.
+    #[test]
+    fn else_the_product_s_name_proposes_its_type() {
+        use manage_our_home_shared::dto::stocks::TypeGuess;
+        let t = taxonomy();
+        let guessed = |tag: &str, guess| {
+            Some(ScannedType {
+                guess: Some(guess),
+                ..proposed(tag, false).unwrap()
+            })
+        };
+        assert_eq!(
+            product_type(t, None, &[], "Lait demi-écrémé Lactel"),
+            (guessed("en:semi-skimmed-milks", TypeGuess::Name), None)
+        );
+        assert_eq!(
+            product_type(t, None, &tags(&["en:ales"]), "Brasserie des olives vertes"),
+            (
+                guessed("en:green-olives", TypeGuess::Suggestion),
+                Some("en:ales".to_string())
+            )
+        );
+        assert_eq!(
+            product_type(t, None, &[], "Ariel Pods"),
+            (guessed(NON_FOOD, TypeGuess::NonFood), None)
+        );
+        // The link and the categories come first, as before.
+        assert_eq!(
+            product_type(t, None, &tags(&["en:spaghetti"]), "Ariel Pods"),
+            (proposed("en:spaghetti", false), None)
+        );
+        assert_eq!(
+            product_type(t, Some(NON_FOOD), &[], "Lait"),
+            (proposed(NON_FOOD, true), None)
         );
     }
 

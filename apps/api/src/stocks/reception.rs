@@ -50,7 +50,9 @@ use crate::error::{AppError, AppResult};
 use crate::grocery_list::packs::{packs_for, scanned_packs};
 use crate::groups::require_role;
 use crate::recipes::taxonomy::{taxonomy, Taxonomy};
-use crate::stocks::ingredient_links::{family_links, link_key, put_links, validate_link, LinkTag};
+use crate::stocks::ingredient_links::{
+    family_links, link_key, name_type, put_links, validate_link, LinkTag,
+};
 use crate::stocks::items::{today, StockItemResponse, StockItemRow};
 use crate::stocks::scan::scanned_type;
 use crate::AppState;
@@ -100,7 +102,9 @@ pub struct ReceptionLineResponse {
     pub pack: Option<PackRounding>,
     /// On `GET`, the type proposed for the article (#1137,
     /// `proposed_type`): the family's link for its name (`from_link`), else
-    /// the type of the stock line it would merge into; absent otherwise.
+    /// the type of the stock line it would merge into, else the type read
+    /// from its name (`guess`, #1138). Absent when the article is not
+    /// proposed (on `POST`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_type: Option<ScannedType>,
 }
@@ -273,8 +277,10 @@ pub(crate) fn candidates(stock: &[StockItemRow]) -> Vec<StockCandidate<'_>> {
 /// `family_links`), `non-food` included; else, when the article would merge
 /// into a stock line, that line's type — the most specific of its scanned
 /// product's Open Food Facts categories (`merge_into`) the taxonomy names in
-/// French, as a scan proposes it (`scanned_type`); else none. The line's own
-/// link is the article's: a merge goes into a line of the same name.
+/// French, as a scan proposes it (`scanned_type`); else the type read from
+/// its name, to be confirmed (#1138, `name_type`): « Non alimentaire » when
+/// nothing is recognised. The line's own link is the article's: a merge
+/// goes into a line of the same name.
 pub(crate) fn proposed_type(
     taxonomy: &Taxonomy,
     links: &HashMap<String, String>,
@@ -287,9 +293,11 @@ pub(crate) fn proposed_type(
             tag: tag.id(taxonomy).to_string(),
             label: tag.label(taxonomy).to_string(),
             from_link: true,
+            guess: None,
         });
     }
-    scanned_type(taxonomy, None, merge_into?).0
+    let merged = merge_into.and_then(|categories| scanned_type(taxonomy, None, categories).0);
+    Some(merged.unwrap_or_else(|| name_type(taxonomy, name)))
 }
 
 /// The type sent for an article (#1137), checked as
@@ -1015,6 +1023,8 @@ mod tests {
 
     // -- the article's type (#1137) ------------------------------------------
 
+    use manage_our_home_shared::dto::stocks::TypeGuess;
+
     fn proposed(tag: &str, from_link: bool) -> Option<ScannedType> {
         let t = taxonomy();
         let label = match t.tag(tag) {
@@ -1025,6 +1035,7 @@ mod tests {
             tag: tag.into(),
             label,
             from_link,
+            guess: None,
         })
     }
 
@@ -1075,17 +1086,30 @@ mod tests {
         );
     }
 
-    /// Else none: no merge, a line not scanned, or categories named in no
-    /// French.
+    /// Else — no merge, a line not scanned, or categories named in no
+    /// French — the type read from its name, to be confirmed: its
+    /// category, its suggestion, else « Non alimentaire » (#1138).
     #[test]
-    fn else_no_type() {
+    fn else_the_type_read_from_its_name() {
         let t = taxonomy();
         let links = HashMap::new();
-        assert_eq!(proposed_type(t, &links, "Pain", None), None);
-        assert_eq!(proposed_type(t, &links, "Pain", Some(&[])), None);
+        let guessed = |tag: &str, guess| {
+            Some(ScannedType {
+                guess: Some(guess),
+                ..proposed(tag, false).unwrap()
+            })
+        };
         assert_eq!(
-            proposed_type(t, &links, "Bière", Some(&off(&["en:ales"]))),
-            None
+            proposed_type(t, &links, "Pain de mie", None),
+            guessed("en:sliced-breads", TypeGuess::Name)
+        );
+        assert_eq!(
+            proposed_type(t, &links, "Car olives vertes", Some(&[])),
+            guessed("en:green-olives", TypeGuess::Suggestion)
+        );
+        assert_eq!(
+            proposed_type(t, &links, "Lessive", Some(&off(&["en:ales"]))),
+            guessed("non-food", TypeGuess::NonFood)
         );
     }
 

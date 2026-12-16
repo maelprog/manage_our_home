@@ -54,7 +54,7 @@ use crate::receipts::ocr::{self, ExtractError, Reading};
 use crate::receipts::parse::parse_receipt;
 use crate::receipts::recognise::{recognise, Confidence};
 use crate::recipes::taxonomy::{taxonomy, TagId, Taxonomy};
-use crate::stocks::ingredient_links::{family_links, link_key};
+use crate::stocks::ingredient_links::{family_links, guessed_type, link_key};
 use crate::stocks::items::{today, StockItemResponse, StockItemRow};
 use crate::stocks::reception::{candidates, in_scanned_unit, plan, Line, Target};
 use crate::stocks::scan::scanned_type;
@@ -104,6 +104,8 @@ impl ReceiptThrottle {
 ///   alias of the taxonomy;
 /// - `approximate`: its leading words are one, its trailing words (a brand)
 ///   left out;
+/// - `suggestion`: its words hold, in any order, every word of a name of
+///   two words or more (#1138): a suggestion, to be confirmed;
 /// - `none`: no category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +113,7 @@ pub enum ReceiptConfidence {
     Exact,
     Alias,
     Approximate,
+    Suggestion,
     None,
 }
 
@@ -120,6 +123,7 @@ impl From<Confidence> for ReceiptConfidence {
             Confidence::Exact => ReceiptConfidence::Exact,
             Confidence::Alias => ReceiptConfidence::Alias,
             Confidence::Approximate => ReceiptConfidence::Approximate,
+            Confidence::Suggestion => ReceiptConfidence::Suggestion,
             Confidence::None => ReceiptConfidence::None,
         }
     }
@@ -153,7 +157,9 @@ pub struct ReceiptLineResponse {
     pub stock_item: Option<StockItemResponse>,
     /// The article's type the review proposes (#1136), as the scan proposes
     /// one (#1135): the family's link for `name` (`non-food` included),
-    /// else `category`, when the taxonomy names it in French.
+    /// else `category`, when the taxonomy names it in French — a
+    /// `suggestion` marked as one (`guess`, #1138) —, else, with no
+    /// category, `non-food` by default (`guess`: `non_food`).
     pub item_type: Option<ScannedType>,
     /// `category`, when it gives no type: the taxonomy names it in no
     /// French, and no link gives one. The review says it found no
@@ -163,21 +169,34 @@ pub struct ReceiptLineResponse {
 
 /// The type a line of the ticket proposes (#1136), `scanned_type`'s answer
 /// for the line's `name`, by `links` (key → link, `family_links`), and the
-/// category recognised.
+/// category recognised, as sure as `confidence` says: a suggestion is
+/// proposed as one, and no category at all proposes « Non alimentaire »
+/// (#1138, `guessed_type`).
 pub(crate) fn line_type(
     taxonomy: &Taxonomy,
     links: &HashMap<String, String>,
     name: &str,
     category: Option<TagId>,
+    confidence: Confidence,
 ) -> (Option<ScannedType>, Option<String>) {
     let categories: Vec<String> = category
         .map(|tag| vec![taxonomy.id(tag).to_string()])
         .unwrap_or_default();
-    scanned_type(
+    match scanned_type(
         taxonomy,
         links.get(&link_key(name)).map(String::as_str),
         &categories,
-    )
+    ) {
+        (Some(proposed), _) if !proposed.from_link => (
+            Some(guessed_type(taxonomy, category, confidence, None)),
+            None,
+        ),
+        (None, None) => (
+            Some(guessed_type(taxonomy, None, Confidence::None, None)),
+            None,
+        ),
+        other => other,
+    }
 }
 
 /// `POST /groups/{id}/receipts` response.
@@ -411,8 +430,13 @@ pub async fn upload_receipt(
         .zip(entered)
         .zip(targets)
         .map(|(((item, recognition), line), target)| {
-            let (item_type, unmatched_category) =
-                line_type(taxonomy, &links, &line.name, recognition.category);
+            let (item_type, unmatched_category) = line_type(
+                taxonomy,
+                &links,
+                &line.name,
+                recognition.category,
+                recognition.confidence,
+            );
             ReceiptLineResponse {
                 label: item.label,
                 name: line.name,
@@ -458,6 +482,7 @@ pub async fn upload_receipt(
 mod tests {
     use super::*;
     use axum::response::IntoResponse;
+    use manage_our_home_shared::dto::stocks::TypeGuess;
 
     fn answer(error: ExtractError) -> (StatusCode, Option<String>) {
         let response = refusal(error).into_response();
@@ -526,6 +551,7 @@ mod tests {
             tag: tag.into(),
             label: label.into(),
             from_link,
+            guess: None,
         })
     }
 
@@ -539,7 +565,7 @@ mod tests {
         let milks = t.tag("en:semi-skimmed-milks");
         let mut links = HashMap::new();
         assert_eq!(
-            line_type(t, &links, "Lait demi écrémé", milks),
+            line_type(t, &links, "Lait demi écrémé", milks, Confidence::Alias),
             (
                 proposed("en:semi-skimmed-milks", "Laits demi-écrémés", false),
                 None
@@ -548,28 +574,54 @@ mod tests {
         // The name's link first, `non-food` included…
         links.insert(link_key("lait demi écrémé"), "non-food".to_string());
         assert_eq!(
-            line_type(t, &links, "Lait demi écrémé", milks),
+            line_type(t, &links, "Lait demi écrémé", milks, Confidence::Alias),
             (proposed("non-food", "Non alimentaire", true), None)
         );
         // …unless its category is gone from the taxonomy.
         links.insert(link_key("Lait demi écrémé"), "en:gone".to_string());
         assert_eq!(
-            line_type(t, &links, "Lait demi écrémé", milks).0,
+            line_type(t, &links, "Lait demi écrémé", milks, Confidence::Alias).0,
             proposed("en:semi-skimmed-milks", "Laits demi-écrémés", false)
         );
         // A link gives a type to a line with no category.
         links.insert(link_key("Truc"), "en:pastas".to_string());
         assert_eq!(
-            line_type(t, &links, "Truc", None),
+            line_type(t, &links, "Truc", None, Confidence::None),
             (
                 proposed("en:pastas", t.label(t.tag("en:pastas").unwrap()), true),
                 None
             )
         );
-        assert_eq!(line_type(t, &links, "Machin", None), (None, None));
+        // No category: « Non alimentaire » by default, to be confirmed
+        // (#1138).
+        assert_eq!(
+            line_type(t, &links, "Machin", None, Confidence::None),
+            (
+                Some(ScannedType {
+                    guess: Some(TypeGuess::NonFood),
+                    ..proposed("non-food", "Non alimentaire", false).unwrap()
+                }),
+                None
+            )
+        );
+        // A suggestion is proposed as one.
+        assert_eq!(
+            line_type(
+                t,
+                &links,
+                "Car olives vertes",
+                t.tag("en:green-olives"),
+                Confidence::Suggestion
+            )
+            .0,
+            Some(ScannedType {
+                guess: Some(TypeGuess::Suggestion),
+                ..proposed("en:green-olives", "Olives vertes", false).unwrap()
+            })
+        );
         // `en:ales` has no French name.
         assert_eq!(
-            line_type(t, &links, "Bière", t.tag("en:ales")),
+            line_type(t, &links, "Bière", t.tag("en:ales"), Confidence::Exact),
             (None, Some("en:ales".to_string()))
         );
     }
@@ -580,6 +632,7 @@ mod tests {
         assert_eq!(wire(Confidence::Exact), "exact");
         assert_eq!(wire(Confidence::Alias), "alias");
         assert_eq!(wire(Confidence::Approximate), "approximate");
+        assert_eq!(wire(Confidence::Suggestion), "suggestion");
         assert_eq!(wire(Confidence::None), "none");
     }
 }

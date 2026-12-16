@@ -675,8 +675,14 @@ test.describe("Grocery list — reception, article type (#1137)", () => {
     await creme.getByRole("option", { name: /^Non alimentaire/ }).click();
     await expect(field(creme)).toHaveValue("Non alimentaire");
 
-    // No type known: an empty field; « Non alimentaire » by the keyboard.
-    await expect(field(lessive)).toHaveValue("");
+    // No type known: « Non alimentaire » proposed, nothing being recognised
+    // in the name (#1138); taken by the keyboard all the same.
+    await expect(field(lessive)).toHaveValue("Non alimentaire");
+    await expect(
+      lessive.getByText(
+        "Aucun type reconnu d'après le nom : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment.",
+      ),
+    ).toBeVisible();
     await field(lessive).focus();
     await page.keyboard.press("ArrowDown");
     await expect(field(lessive)).toHaveAttribute("aria-activedescendant", "types-list-1-o0");

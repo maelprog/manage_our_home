@@ -863,7 +863,12 @@ async fn the_get_proposes_each_article_s_type(db: PgPool) {
         line(&washing)["item_type"],
         json!({"tag": "non-food", "label": "Non alimentaire", "from_link": true})
     );
-    assert!(line(&bread).get("item_type").is_none(), "{}", line(&bread));
+    // Neither a link nor a line to merge into: the type read from the
+    // name, to be confirmed (#1138).
+    assert_eq!(
+        line(&bread)["item_type"],
+        json!({"tag": "en:breads", "label": "Pains", "from_link": false, "guess": "name"})
+    );
 
     // The name's link comes before the line's type.
     link(&router, &cookie, &group_id, "Lait", "en:milks").await;

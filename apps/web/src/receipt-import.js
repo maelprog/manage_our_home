@@ -368,6 +368,8 @@
         setPending(li, true);
         pickIndex.value = li.getAttribute("data-ur");
         addName.value = pick.getAttribute("data-name");
+        // Le nom rempli propose son type (#1138, type-picker.js).
+        addName.dispatchEvent(new Event("change", { bubbles: true }));
         if (addPrice) addPrice.value = pick.getAttribute("data-price");
         add.open = true;
         addName.focus();

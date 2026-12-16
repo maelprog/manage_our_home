@@ -18,8 +18,9 @@
 //! Each line carries the article's type (#1137, maquette validée le
 //! 2026-12-16, `item_type::type_field_in`), between its name and its
 //! quantity: pre-filled with the type apps/api proposes — the family's link
-//! for its name, else the type of the stock line it would merge into — and
-//! a note saying where it comes from. apps/api writes it as the name's link
+//! for its name, else the type of the stock line it would merge into, else
+//! the type read from its name, « Non alimentaire » when nothing is (#1138)
+//! — and a note saying where it comes from. apps/api writes it as the name's link
 //! only for an article that makes a new line: one added to an existing line
 //! leaves that line's type as it is, which the note says (user arbitration
 //! of 2026-12-16). Before sending, each type changed is read again
@@ -50,7 +51,10 @@ use crate::routes::account::allergies::Found;
 use crate::routes::agenda::new::is_form_urlencoded;
 use crate::routes::stocks::fields::{expiry_field, merge_label, mode_choice};
 use crate::routes::stocks::fmt_num;
-use crate::routes::stocks::item_type::{self, type_field_in, Choice, TypeError, TypeField};
+use crate::routes::stocks::item_type::{
+    self, guess_note, type_field_in, Choice, TypeError, TypeField,
+};
+use manage_our_home_shared::dto::stocks::{ScannedType, TypeGuess};
 // Tested here since the reception's merge choice names its stock line so.
 #[cfg(test)]
 use crate::routes::stocks::fields::stock_summary;
@@ -104,6 +108,9 @@ pub(crate) enum TypeFrom {
     Link,
     /// The stock line the article would merge into.
     Stock,
+    /// Read from the article's name alone, to be confirmed (#1138): its
+    /// category, its suggestion, or « Non alimentaire » by default.
+    Guess(TypeGuess),
 }
 
 impl TypeFrom {
@@ -112,6 +119,9 @@ impl TypeFrom {
             TypeFrom::None => "",
             TypeFrom::Link => "link",
             TypeFrom::Stock => "stock",
+            TypeFrom::Guess(TypeGuess::Name) => "name",
+            TypeFrom::Guess(TypeGuess::Suggestion) => "suggestion",
+            TypeFrom::Guess(TypeGuess::NonFood) => "non_food",
         }
     }
 
@@ -119,6 +129,9 @@ impl TypeFrom {
         match v {
             "link" => TypeFrom::Link,
             "stock" => TypeFrom::Stock,
+            "name" => TypeFrom::Guess(TypeGuess::Name),
+            "suggestion" => TypeFrom::Guess(TypeGuess::Suggestion),
+            "non_food" => TypeFrom::Guess(TypeGuess::NonFood),
             _ => TypeFrom::None,
         }
     }
@@ -168,6 +181,11 @@ pub(crate) fn type_note(line: &FormLine) -> Option<String> {
             "Repris de la ligne de stock « {} » : sans effet si vous l'ajoutez à cette ligne.",
             line.name
         )),
+        (TypeFrom::Guess(guess), false) => Some(guess_note(guess, "le nom")),
+        (TypeFrom::Guess(guess), true) => Some(format!(
+            "{} Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.",
+            guess_note(guess, "le nom")
+        )),
         (TypeFrom::None, true) => Some(
             "Sans effet si vous ajoutez à la ligne existante : elle garde son type.".to_string(),
         ),
@@ -193,6 +211,7 @@ pub(crate) fn line_type_field(line: &FormLine) -> TypeField {
         note: type_note(line),
         error: line.type_error.as_ref().map(|(e, _)| *e),
         suggestions,
+        propose: None,
     }
 }
 
@@ -263,6 +282,9 @@ pub(crate) fn form_line(line: &ReceptionLine) -> FormLine {
         proposed_label: proposed.map(|t| t.label.clone()).unwrap_or_default(),
         type_from: match proposed {
             Some(t) if t.from_link => TypeFrom::Link,
+            Some(ScannedType {
+                guess: Some(guess), ..
+            }) => TypeFrom::Guess(*guess),
             Some(_) => TypeFrom::Stock,
             None => TypeFrom::None,
         },
@@ -1519,8 +1541,6 @@ mod tests {
 
     // -- the article's type (#1137) -------------------------------------------
 
-    use manage_our_home_shared::dto::stocks::ScannedType;
-
     fn proposal_typed(mode: ReceptionMode, item_type: Option<ScannedType>) -> ReceptionLine {
         ReceptionLine {
             grocery_item_id: id(1),
@@ -1541,6 +1561,7 @@ mod tests {
             tag: tag.into(),
             label: label.into(),
             from_link,
+            guess: None,
         })
     }
 
@@ -1607,6 +1628,47 @@ mod tests {
             type_note(&l).as_deref(),
             Some("Sans effet si vous ajoutez à la ligne existante : elle garde son type.")
         );
+    }
+
+    /// #1138: a type read from the article's name fills the field, says it
+    /// is to be confirmed, and round-trips through the form.
+    #[test]
+    fn a_type_read_from_the_name_is_prefilled_to_be_confirmed() {
+        let guessed = |guess| {
+            Some(ScannedType {
+                guess: Some(guess),
+                ..scanned("non-food", "Non alimentaire", false).unwrap()
+            })
+        };
+        let l = form_line(&proposal_typed(
+            ReceptionMode::New,
+            guessed(TypeGuess::NonFood),
+        ));
+        assert_eq!(
+            (l.type_label.as_str(), l.type_tag.as_str(), l.type_from),
+            (
+                "Non alimentaire",
+                "non-food",
+                TypeFrom::Guess(TypeGuess::NonFood)
+            )
+        );
+        assert!(untouched(&l));
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Aucun type reconnu d'après le nom : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment.")
+        );
+        let l = form_line(&proposal_typed(
+            ReceptionMode::Merge,
+            guessed(TypeGuess::Suggestion),
+        ));
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Suggéré d'après une partie du nom : à confirmer, vous pouvez le modifier. Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.")
+        );
+        for guess in [TypeGuess::Name, TypeGuess::Suggestion, TypeGuess::NonFood] {
+            let from = TypeFrom::Guess(guess);
+            assert_eq!(TypeFrom::read(from.code()), from);
+        }
     }
 
     /// A type changed is no longer the one proposed: its source is no

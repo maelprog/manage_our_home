@@ -303,6 +303,36 @@ Conditions pour limiter les faux, à intégrer à l'implémentation :
    dernière choisie pour la même enseigne ou le même libellé dans le foyer
    (couvre le non-alimentaire, hors taxonomie).
 
+## Suite : le niveau `Suggestion` (#1138)
+
+La voie 2a est passée dans `recognise` (`Confidence::Suggestion`) avec
+le minimum recommandé, `SUGGESTION_MIN_WORDS` = 2 : la suggestion est la
+catégorie du plus long nom d'au moins deux mots dont le libellé contient
+tous les mots, dans n'importe quel ordre. Si plusieurs catégories ont un
+nom de cette longueur, la suggestion est celle dont toutes les autres
+descendent, sinon il n'y en a pas. Le banc fige désormais `recognise`
+entier, ses suggestions comprises (`BASELINE`).
+
+Mesuré sur l'étalon après ce changement (même commande) :
+
+| Voie | Rattachés | Exacte | Plus large | Fausse | Manquée | Aucune à raison |
+|---|---|---|---|---|---|---|
+| 1 base (sans `Suggestion`) | 21 (34,4 %) | 18 | 2 | 1 (1,6 %) | 26 | 14 |
+| 2a sans minimum (expérience) | 42 (68,9 %) | 29 | 6 | 7 (11,5 %) | 7 | 12 |
+| 2a `recognise`, au moins 2 mots | 30 (49,2 %) | 24 | 4 | 2 (3,3 %) | 17 | 14 |
+
+Sur les 40 libellés que la base laisse vides, le minimum de deux mots
+ramène les suggestions de 21 (15 justes, 6 fausses) à **9 : 8 justes
+(6 exactes, 2 plus larges) et 1 fausse**, `ORANGE A JUS I 5/6` →
+`en:orange-juices`. Les 14 libellés non alimentaires restent sans
+catégorie. Le minimum écarte 5 des 6 fausses suggestions
+(`PYROS B.NRJ POMME CA`, `NESTLE DESSERT NOIR`, `Spé. ail & herbes`, et
+`SHORT PUMA TECH NOI` et `LUNETTES SPIRIT NOI` → `en:walnuts`), mais aussi
+7 justes qui ne tenaient qu'à un mot : 5 exactes (`FIESTA COLA 1,5L`,
+`CHAB.CASSONADE P.CAN`, `Dos de cabillaud MSC`, `Avocat mûr à point`,
+`SALADE BATAVIA`) et 2 plus larges (`AOP CAR MOZZA.BUFF`,
+`VOLAE 4 OEUFS BIO G/`).
+
 ## Limites
 
 - 61 libellés, six tickets réels : un libellé de plus change un taux de
