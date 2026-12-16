@@ -20,7 +20,8 @@
 // - la zone `aria-live` dit le nombre de résultats, la recherche en cours,
 //   le type choisi.
 //
-// « Vérifier le ticket » (#1136, `stocks::review`) en porte un par ligne,
+// « Vérifier le ticket » (#1136, `stocks::review`) et « Réception des
+// courses » (#1137, `grocery_list::reception`) en portent un par ligne,
 // numéroté comme elle (`item_type.3`, `item_type_tag.3`) : chacun vit à
 // part, et dit ce qu'il faut faire quand la recherche ne répond pas
 // (`data-unavailable`). L'événement `type-reset` sur un champ le vide sans

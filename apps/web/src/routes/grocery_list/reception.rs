@@ -15,6 +15,16 @@
 //! in error is shown again with what was typed, without a second read of
 //! the proposal.
 //!
+//! Each line carries the article's type (#1137, maquette validée le
+//! 2026-12-16, `item_type::type_field_in`), between its name and its
+//! quantity: pre-filled with the type apps/api proposes — the family's link
+//! for its name, else the type of the stock line it would merge into — and
+//! a note saying where it comes from. apps/api writes it as the name's link
+//! only for an article that makes a new line: one added to an existing line
+//! leaves that line's type as it is, which the note says (user arbitration
+//! of 2026-12-16). Before sending, each type changed is read again
+//! (`resolve_types`); one no type bears comes back in error on its line.
+//!
 //! The lot is all or nothing on apps/api's side: before sending it, the
 //! lines are checked here with the same rules (`validate_lines`), so the
 //! error is shown on its line rather than as one refusal of the lot.
@@ -34,10 +44,13 @@ use manage_our_home_shared::validation::stocks::{
 use uuid::Uuid;
 
 use crate::app::{html_escape, shell_with_header, Width};
+use crate::assets::Script;
 use crate::layout::CurrentUser;
+use crate::routes::account::allergies::Found;
 use crate::routes::agenda::new::is_form_urlencoded;
 use crate::routes::stocks::fields::{expiry_field, merge_label, mode_choice};
 use crate::routes::stocks::fmt_num;
+use crate::routes::stocks::item_type::{self, type_field_in, Choice, TypeError, TypeField};
 // Tested here since the reception's merge choice names its stock line so.
 #[cfg(test)]
 use crate::routes::stocks::fields::stock_summary;
@@ -66,6 +79,121 @@ pub(crate) struct FormLine {
     /// « ≈ 1 paquet de 1 kg », shown under the unit; empty without one.
     /// It changes no value.
     pub pack_hint: String,
+    /// « Type d'article » (#1137): its text, and the id the script or the
+    /// proposal put beside it — once `resolve_types` has read it, the id of
+    /// the type it holds.
+    pub type_label: String,
+    pub type_tag: String,
+    /// The type apps/api proposed, its id and its label (hidden fields),
+    /// and where it comes from.
+    pub proposed: String,
+    pub proposed_label: String,
+    pub type_from: TypeFrom,
+    /// The field in error once read, and what the search found; set by
+    /// `resolve_types`, never posted.
+    pub type_error: Option<(TypeError, Vec<Found>)>,
+}
+
+/// Where the type a line proposes comes from (#1137).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TypeFrom {
+    /// None proposed.
+    #[default]
+    None,
+    /// The family's link for the article's name.
+    Link,
+    /// The stock line the article would merge into.
+    Stock,
+}
+
+impl TypeFrom {
+    fn code(self) -> &'static str {
+        match self {
+            TypeFrom::None => "",
+            TypeFrom::Link => "link",
+            TypeFrom::Stock => "stock",
+        }
+    }
+
+    fn read(v: &str) -> Self {
+        match v {
+            "link" => TypeFrom::Link,
+            "stock" => TypeFrom::Stock,
+            _ => TypeFrom::None,
+        }
+    }
+}
+
+/// What the type picker says to do when its search does not answer, on
+/// this page.
+const UNAVAILABLE: &str =
+    "La recherche est indisponible. Réessayez, ou réceptionnez sans type : vous pourrez le poser plus tard sur la fiche.";
+
+/// The longest name a type takes: apps/api writes it as the name's link,
+/// whose name is bound (`ingredient_links::LINK_NAME_MAX`).
+const LINK_NAME_MAX: usize = 200;
+
+/// Whether « Type d'article » still holds the type proposed, as proposed:
+/// no search reads it again, and the note still says where it comes from.
+pub(crate) fn untouched(line: &FormLine) -> bool {
+    line.type_from != TypeFrom::None
+        && !line.proposed.is_empty()
+        && line.type_tag == line.proposed
+        && line.type_label == line.proposed_label
+}
+
+/// The note under « Type d'article »: where the type proposed comes from,
+/// while the field holds it; and, when the article may be added to an
+/// existing line, that the type is then without effect (user arbitration
+/// of 2026-12-16).
+pub(crate) fn type_note(line: &FormLine) -> Option<String> {
+    let may_merge = !line.merge_label.is_empty();
+    let from = if untouched(line) {
+        line.type_from
+    } else {
+        TypeFrom::None
+    };
+    match (from, may_merge) {
+        (TypeFrom::Link, false) => Some(
+            "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.".to_string(),
+        ),
+        (TypeFrom::Link, true) => Some(
+            "Le type que la famille a déjà donné à ce nom : sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.".to_string(),
+        ),
+        (TypeFrom::Stock, false) => Some(format!(
+            "Repris de la ligne de stock « {} » : vous pouvez le modifier.",
+            line.name
+        )),
+        (TypeFrom::Stock, true) => Some(format!(
+            "Repris de la ligne de stock « {} » : sans effet si vous l'ajoutez à cette ligne.",
+            line.name
+        )),
+        (TypeFrom::None, true) => Some(
+            "Sans effet si vous ajoutez à la ligne existante : elle garde son type.".to_string(),
+        ),
+        (TypeFrom::None, false) => None,
+    }
+}
+
+/// The « Type d'article » of a line, as `item_type::type_field_in` draws
+/// it: the datalist offers the type proposed, or, in error, what the
+/// search found.
+pub(crate) fn line_type_field(line: &FormLine) -> TypeField {
+    let suggestions = match (&line.type_error, line.proposed.is_empty()) {
+        (Some((_, found)), _) => found.clone(),
+        (None, false) => vec![Found {
+            tag: line.proposed.clone(),
+            label: line.proposed_label.clone(),
+        }],
+        (None, true) => Vec::new(),
+    };
+    TypeField {
+        label: line.type_label.clone(),
+        tag: line.type_tag.clone(),
+        note: type_note(line),
+        error: line.type_error.as_ref().map(|(e, _)| *e),
+        suggestions,
+    }
 }
 
 /// What stops a line from being received as typed.
@@ -75,6 +203,13 @@ pub(crate) enum LineError {
     QuantityTooLarge,
     InvalidDate,
     NoStockToMerge,
+    /// « Type d'article » holds a name no type bears.
+    TypeUnknown,
+    /// The search that reads « Type d'article » did not answer.
+    TypeUnavailable,
+    /// A name past the links' bound with a type: the link would not be
+    /// written.
+    NameTooLongForType,
 }
 
 impl LineError {
@@ -85,6 +220,15 @@ impl LineError {
             LineError::InvalidDate => "La date de péremption n'est pas une date valide.",
             LineError::NoStockToMerge => {
                 "Aucune ligne de stock de ce nom et de cette unité ne peut recevoir cet article (vérifiez l'unité, la date de péremption, et que la ligne créée plus haut est réceptionnée) : choisissez sinon « Nouvelle ligne de stock »."
+            }
+            LineError::TypeUnknown => {
+                "Le type choisi n'existe pas : choisissez-en un dans la liste, ou videz le champ."
+            }
+            LineError::TypeUnavailable => {
+                "Le type choisi n'a pas pu être vérifié : réessayez, ou videz le champ."
+            }
+            LineError::NameTooLongForType => {
+                "Avec un type d'article, le nom ne peut pas dépasser 200 caractères : raccourcissez-le sur la liste de courses, ou videz le champ."
             }
         }
     }
@@ -101,6 +245,7 @@ pub(crate) enum LotError {
 
 /// The line the form shows for one proposal of apps/api.
 pub(crate) fn form_line(line: &ReceptionLine) -> FormLine {
+    let proposed = line.item_type.as_ref();
     FormLine {
         grocery_item_id: line.grocery_item_id,
         name: line.name.clone(),
@@ -111,6 +256,17 @@ pub(crate) fn form_line(line: &ReceptionLine) -> FormLine {
         mode: Some(line.mode),
         excluded: false,
         pack_hint: line.pack.as_ref().map(packs_hint).unwrap_or_default(),
+        // The field holds the type proposed (#1137); empty when none is.
+        type_label: proposed.map(|t| t.label.clone()).unwrap_or_default(),
+        type_tag: proposed.map(|t| t.tag.clone()).unwrap_or_default(),
+        proposed: proposed.map(|t| t.tag.clone()).unwrap_or_default(),
+        proposed_label: proposed.map(|t| t.label.clone()).unwrap_or_default(),
+        type_from: match proposed {
+            Some(t) if t.from_link => TypeFrom::Link,
+            Some(_) => TypeFrom::Stock,
+            None => TypeFrom::None,
+        },
+        type_error: None,
     }
 }
 
@@ -151,6 +307,12 @@ pub(crate) fn parse_form(pairs: &[(String, String)]) -> Vec<FormLine> {
                 },
                 excluded: f.contains_key("exclude"),
                 pack_hint: text("pack_hint"),
+                type_label: text("item_type"),
+                type_tag: text("item_type_tag"),
+                proposed: text("proposed"),
+                proposed_label: text("proposed_label"),
+                type_from: TypeFrom::read(f.get("type_from").copied().unwrap_or_default()),
+                type_error: None,
             })
         })
         .collect()
@@ -246,6 +408,27 @@ pub(crate) fn validate_lines(
             errors.push((!pending).then_some(LineError::NoStockToMerge));
             continue;
         }
+        // The type last (#1137), as apps/api checks it: an empty field, or
+        // one whose text no id stands for yet, sends none.
+        match line.type_error {
+            Some((TypeError::Unknown, _)) => {
+                errors.push(Some(LineError::TypeUnknown));
+                continue;
+            }
+            Some((TypeError::Unavailable, _)) => {
+                errors.push(Some(LineError::TypeUnavailable));
+                continue;
+            }
+            None => {}
+        }
+        let item_type = match (line.type_label.trim(), line.type_tag.trim()) {
+            ("", _) | (_, "") => None,
+            (_, tag) => Some(tag.to_string()),
+        };
+        if item_type.is_some() && line.name.trim().chars().count() > LINK_NAME_MAX {
+            errors.push(Some(LineError::NameTooLongForType));
+            continue;
+        }
         errors.push(None);
         lot.push(ReceivedItemRequest {
             grocery_item_id: line.grocery_item_id,
@@ -256,6 +439,7 @@ pub(crate) fn validate_lines(
             unit: Some(line.unit.trim().to_string()),
             expires_on,
             mode: line.mode,
+            item_type,
         });
     }
     if errors.iter().any(Option::is_some) {
@@ -289,7 +473,9 @@ pub(crate) fn page_body(lines: &[FormLine], errors: &[Option<LineError>], banner
         r#"{head}<p class="muted">Vérifiez les quantités et ajoutez les dates de péremption : à la validation, les articles entrent en stock et quittent la liste. Un article « Ne pas réceptionner » reste sur la liste.</p>
 <form method="post" action="/grocery-list/reception">
 {fieldsets}<button type="submit">Réceptionner</button>
-</form>"#
+</form>
+{types}"#,
+        types = Script::TypePicker.tag(),
     )
 }
 
@@ -317,6 +503,10 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
 <input type="hidden" name="name.{i}" value="{name}"/>
 <input type="hidden" name="merge_label.{i}" value="{merge_label}"/>
 <input type="hidden" name="pack_hint.{i}" value="{pack_hint}"/>
+<input type="hidden" name="proposed.{i}" value="{proposed}"/>
+<input type="hidden" name="proposed_label.{i}" value="{proposed_label}"/>
+<input type="hidden" name="type_from.{i}" value="{type_from}"/>
+{type_field}
 <label>Quantité <input type="number" name="quantity.{i}" step="any" value="{quantity}"{described}/></label>
 <label>Unité <input type="text" name="unit.{i}" value="{unit}" placeholder="unité si vide (ex. kg, L)"/></label>
 {hint}{expiry}
@@ -328,6 +518,10 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
         id = line.grocery_item_id,
         merge_label = html_escape(&line.merge_label),
         pack_hint = html_escape(&line.pack_hint),
+        proposed = html_escape(&line.proposed),
+        proposed_label = html_escape(&line.proposed_label),
+        type_from = line.type_from.code(),
+        type_field = type_field_in(&line_type_field(line), &i.to_string(), UNAVAILABLE),
         quantity = html_escape(&line.quantity),
         unit = html_escape(&line.unit),
         expiry = expiry_field(i, &line.expires_on),
@@ -348,6 +542,9 @@ fn banner(code: &str) -> String {
         "quantity_must_be_positive" => "Chaque quantité doit être supérieure à zéro.",
         "name_required" => "Un des articles n'a pas de nom : renommez-le sur la liste de courses.",
         "duplicate_grocery_item" => "Un article figure deux fois dans le formulaire : rechargez la page de réception.",
+        "unknown_tag" => "Un type d'article choisi n'existe plus : choisissez-en un autre, ou videz le champ.",
+        "name_too_long" => "Avec un type d'article, le nom d'un article ne peut pas dépasser 200 caractères : raccourcissez-le sur la liste de courses, ou videz le champ.",
+        "link_limit_reached" => "La famille a enregistré le nombre maximal de types d'article : réceptionnez ces articles sans type, ou retirez des types depuis la fiche des articles.",
         "forbidden" => "Vous n'avez pas les droits nécessaires pour cette action.",
         _ => "Service momentanément indisponible, merci de réessayer.",
     };
@@ -424,6 +621,44 @@ pub(crate) async fn stock_lines(
     }
 }
 
+/// Reads « Type d'article » on each line received (#1137), as the article
+/// forms read it (`item_type::choose`): a type left as proposed is taken as
+/// it is; any other text is searched, once per text. `type_tag` then holds
+/// the type read, or the line its `type_error`.
+async fn resolve_types(state: &AppState, cookie: Option<&str>, lines: &mut [FormLine]) {
+    let mut searched: std::collections::HashMap<String, Option<Vec<Found>>> =
+        std::collections::HashMap::new();
+    for line in lines.iter_mut().filter(|l| !l.excluded) {
+        if untouched(line) {
+            continue;
+        }
+        let label = line.type_label.trim().to_string();
+        let found = if item_type::needs_search(&label) {
+            let key = label.to_lowercase();
+            if !searched.contains_key(&key) {
+                let answer = item_type::search(state, cookie, &label).await;
+                searched.insert(key.clone(), answer);
+            }
+            match &searched[&key] {
+                Some(found) => Some(found.clone()),
+                None => {
+                    line.type_error = Some((TypeError::Unavailable, Vec::new()));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        match item_type::choose(&label, &line.type_tag, found.as_deref()) {
+            Choice::Nothing => line.type_tag.clear(),
+            Choice::Tag(tag) => line.type_tag = tag,
+            Choice::Unknown => {
+                line.type_error = Some((TypeError::Unknown, found.unwrap_or_default()))
+            }
+        }
+    }
+}
+
 /// `POST /grocery-list/reception`: checks the lines, sends the lot, and
 /// goes back to the list counting the articles received. A line in error,
 /// or a lot apps/api refuses, shows the form again as it was typed.
@@ -442,7 +677,9 @@ pub async fn post(
     let Ok(pairs) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&raw_body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let lines = parse_form(&pairs);
+    let mut lines = parse_form(&pairs);
+    let cookie = grocery_cookie(&headers);
+    resolve_types(&state, cookie.as_deref(), &mut lines).await;
     let again = |status: StatusCode, errors: &[Option<LineError>], code: &str| {
         (
             status,
@@ -454,7 +691,6 @@ pub async fn post(
         return again(StatusCode::UNPROCESSABLE_ENTITY, &[], "items_required");
     }
 
-    let cookie = grocery_cookie(&headers);
     let Some(stock) = stock_lines(&state, fam.gid, cookie.as_deref()).await else {
         return again(StatusCode::SERVICE_UNAVAILABLE, &[], "unavailable");
     };
@@ -554,6 +790,7 @@ mod tests {
             mode: Some(mode),
             excluded: false,
             pack_hint: String::new(),
+            ..FormLine::default()
         }
     }
 
@@ -613,6 +850,7 @@ mod tests {
             mode: ReceptionMode::Merge,
             stock_item: Some(stock_item(10, "Lait", "L", Some(date("2026-11-12")))),
             pack: None,
+            item_type: None,
         };
         let l = form_line(&proposal);
         assert_eq!(l.grocery_item_id, id(1));
@@ -639,6 +877,7 @@ mod tests {
             mode: ReceptionMode::Merge,
             stock_item: Some(stock_item(10, "Riz", "kg", None)),
             pack: None,
+            item_type: None,
         };
         let l = form_line(&proposal);
         assert_eq!(l.quantity, "0.5");
@@ -669,6 +908,7 @@ mod tests {
             mode: ReceptionMode::Merge,
             stock_item: None,
             pack: None,
+            item_type: None,
         };
         assert_eq!(
             form_line(&proposal).merge_label,
@@ -687,6 +927,7 @@ mod tests {
             mode: ReceptionMode::New,
             stock_item: None,
             pack: None,
+            item_type: None,
         };
         let l = form_line(&proposal);
         assert_eq!(l.merge_label, "");
@@ -729,6 +970,7 @@ mod tests {
                     mode: Some(ReceptionMode::Merge),
                     excluded: false,
                     pack_hint: String::new(),
+                    ..FormLine::default()
                 },
                 FormLine {
                     grocery_item_id: id(2),
@@ -740,6 +982,7 @@ mod tests {
                     mode: Some(ReceptionMode::New),
                     excluded: true,
                     pack_hint: String::new(),
+                    ..FormLine::default()
                 },
             ]
         );
@@ -815,6 +1058,7 @@ mod tests {
                     unit: Some("L".into()),
                     expires_on: None,
                     mode: Some(ReceptionMode::Merge),
+                    item_type: None,
                 },
                 ReceivedItemRequest {
                     grocery_item_id: id(3),
@@ -826,6 +1070,7 @@ mod tests {
                     unit: Some(String::new()),
                     expires_on: Some(date("2026-11-20")),
                     mode: Some(ReceptionMode::New),
+                    item_type: None,
                 },
             ])
         );
@@ -1221,6 +1466,7 @@ mod tests {
                     unit: "kg".into(),
                 },
             }),
+            item_type: None,
         };
         let l = form_line(&proposal);
         assert_eq!((l.quantity.as_str(), l.unit.as_str()), ("800", "g"));
@@ -1245,7 +1491,12 @@ mod tests {
     fn a_line_without_packs_has_no_hint() {
         let html = page_body(&[line(1, "Lait", ReceptionMode::New)], &[None], "");
         assert!(!html.contains(r#"id="hint.0""#), "{html}");
-        assert!(!html.contains("aria-describedby"), "{html}");
+        // The type's field (#1137) has its own description, the quantity none.
+        assert!(!html.contains(r#"aria-describedby="hint.0""#), "{html}");
+        assert!(
+            html.contains(r#"<input type="number" name="quantity.0" step="any" value="2"/>"#),
+            "{html}"
+        );
     }
 
     #[test]
@@ -1264,5 +1515,296 @@ mod tests {
             validate_lines(&[l], &scanned, &[]),
             Err(LotError::Lines(vec![Some(LineError::NoStockToMerge)]))
         );
+    }
+
+    // -- the article's type (#1137) -------------------------------------------
+
+    use manage_our_home_shared::dto::stocks::ScannedType;
+
+    fn proposal_typed(mode: ReceptionMode, item_type: Option<ScannedType>) -> ReceptionLine {
+        ReceptionLine {
+            grocery_item_id: id(1),
+            name: "Café".into(),
+            quantity: 2.0,
+            unit: "paquet".into(),
+            expires_on: None,
+            mode,
+            stock_item: (mode == ReceptionMode::Merge)
+                .then(|| stock_item(10, "Café", "paquet", None)),
+            pack: None,
+            item_type,
+        }
+    }
+
+    fn scanned(tag: &str, label: &str, from_link: bool) -> Option<ScannedType> {
+        Some(ScannedType {
+            tag: tag.into(),
+            label: label.into(),
+            from_link,
+        })
+    }
+
+    /// The family's link for the name: pre-filled, and said so.
+    #[test]
+    fn the_name_s_link_is_prefilled_and_said_so() {
+        let l = form_line(&proposal_typed(
+            ReceptionMode::New,
+            scanned("non-food", "Non alimentaire", true),
+        ));
+        assert_eq!(
+            (l.type_label.as_str(), l.type_tag.as_str()),
+            ("Non alimentaire", "non-food")
+        );
+        assert_eq!(
+            (l.proposed.as_str(), l.proposed_label.as_str(), l.type_from),
+            ("non-food", "Non alimentaire", TypeFrom::Link)
+        );
+        assert!(untouched(&l));
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.")
+        );
+    }
+
+    /// The stock line's type, the article added to that line: without
+    /// effect, as the maquette words it.
+    #[test]
+    fn the_stock_line_s_type_is_prefilled_without_effect_on_a_merge() {
+        let l = form_line(&proposal_typed(
+            ReceptionMode::Merge,
+            scanned("en:coffees", "Cafés", false),
+        ));
+        assert_eq!(
+            (l.type_label.as_str(), l.type_tag.as_str(), l.type_from),
+            ("Cafés", "en:coffees", TypeFrom::Stock)
+        );
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Repris de la ligne de stock « Café » : sans effet si vous l'ajoutez à cette ligne.")
+        );
+        // The family's link, the article may merge: both said.
+        let l = form_line(&proposal_typed(
+            ReceptionMode::Merge,
+            scanned("en:coffees", "Cafés", true),
+        ));
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Le type que la famille a déjà donné à ce nom : sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.")
+        );
+    }
+
+    /// No type proposed: an empty field, and a note only when the article
+    /// may be added to an existing line.
+    #[test]
+    fn without_a_proposal_the_field_is_empty() {
+        let l = form_line(&proposal_typed(ReceptionMode::New, None));
+        assert_eq!((l.type_label.as_str(), l.type_tag.as_str()), ("", ""));
+        assert_eq!(l.type_from, TypeFrom::None);
+        assert!(!untouched(&l));
+        assert_eq!(type_note(&l), None);
+        let l = form_line(&proposal_typed(ReceptionMode::Merge, None));
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Sans effet si vous ajoutez à la ligne existante : elle garde son type.")
+        );
+    }
+
+    /// A type changed is no longer the one proposed: its source is no
+    /// longer said, the merge's note still is.
+    #[test]
+    fn a_changed_type_drops_its_source_note() {
+        let mut l = form_line(&proposal_typed(
+            ReceptionMode::Merge,
+            scanned("en:coffees", "Cafés", false),
+        ));
+        l.type_label = "Thés".into();
+        l.type_tag = "en:teas".into();
+        assert!(!untouched(&l));
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Sans effet si vous ajoutez à la ligne existante : elle garde son type.")
+        );
+        let mut l = form_line(&proposal_typed(
+            ReceptionMode::New,
+            scanned("en:coffees", "Cafés", true),
+        ));
+        l.type_label.clear();
+        l.type_tag.clear();
+        assert_eq!(type_note(&l), None);
+    }
+
+    /// The field drawn: the proposal in the datalist, or what the search
+    /// found once in error.
+    #[test]
+    fn the_line_s_field_offers_the_proposal_or_what_was_found() {
+        let l = form_line(&proposal_typed(
+            ReceptionMode::New,
+            scanned("en:coffees", "Cafés", true),
+        ));
+        let f = line_type_field(&l);
+        assert_eq!((f.label.as_str(), f.tag.as_str()), ("Cafés", "en:coffees"));
+        assert_eq!(
+            f.suggestions,
+            vec![Found {
+                tag: "en:coffees".into(),
+                label: "Cafés".into()
+            }]
+        );
+        assert!(f.note.is_some());
+        assert_eq!(f.error, None);
+        let mut l = l;
+        l.type_label = "Caf".into();
+        let found = vec![Found {
+            tag: "en:coffees".into(),
+            label: "Cafés".into(),
+        }];
+        l.type_error = Some((TypeError::Unknown, found.clone()));
+        let f = line_type_field(&l);
+        assert_eq!(f.error, Some(TypeError::Unknown));
+        assert_eq!(f.suggestions, found);
+        let f = line_type_field(&form_line(&proposal_typed(ReceptionMode::New, None)));
+        assert!(f.suggestions.is_empty());
+    }
+
+    #[test]
+    fn the_type_fields_come_back_with_their_line() {
+        let lines = parse_form(&pairs(&[
+            ("id.0", &id(1).to_string()),
+            ("item_type.0", "Cafés"),
+            ("item_type_tag.0", "en:coffees"),
+            ("proposed.0", "en:coffees"),
+            ("proposed_label.0", "Cafés"),
+            ("type_from.0", "stock"),
+            ("id.1", &id(2).to_string()),
+            ("type_from.1", "anything"),
+        ]));
+        assert_eq!(
+            (
+                lines[0].type_label.as_str(),
+                lines[0].type_tag.as_str(),
+                lines[0].proposed.as_str(),
+                lines[0].proposed_label.as_str(),
+                lines[0].type_from
+            ),
+            (
+                "Cafés",
+                "en:coffees",
+                "en:coffees",
+                "Cafés",
+                TypeFrom::Stock
+            )
+        );
+        assert_eq!(lines[1].type_from, TypeFrom::None);
+        assert_eq!(lines[1].type_label, "");
+    }
+
+    /// The type read is sent with its line; an empty field, or a text no
+    /// id stands for, sends none.
+    #[test]
+    fn the_type_read_is_sent_with_its_line() {
+        let mut a = line(1, "Café", ReceptionMode::New);
+        a.type_label = "Cafés".into();
+        a.type_tag = "en:coffees".into();
+        let mut b = line(2, "Pain", ReceptionMode::New);
+        b.type_tag = "en:breads".into();
+        let mut c = line(3, "Lessive", ReceptionMode::New);
+        c.type_label = "Non alimentaire".into();
+        c.type_tag = "non-food".into();
+        let lot = validate_lines(&[a, b, c], &[], &[]).unwrap();
+        let types: Vec<_> = lot.iter().map(|i| i.item_type.as_deref()).collect();
+        assert_eq!(types, vec![Some("en:coffees"), None, Some("non-food")]);
+    }
+
+    /// A type in error stops its line, with its own words; the other lines
+    /// are kept.
+    #[test]
+    fn a_type_in_error_stops_its_line_only() {
+        let mut a = line(1, "Café", ReceptionMode::New);
+        a.type_label = "Caf".into();
+        a.type_error = Some((TypeError::Unknown, Vec::new()));
+        let mut b = line(2, "Thé", ReceptionMode::New);
+        b.type_label = "Thés".into();
+        b.type_error = Some((TypeError::Unavailable, Vec::new()));
+        let c = line(3, "Pain", ReceptionMode::New);
+        assert_eq!(
+            validate_lines(&[a, b, c], &[], &[]),
+            Err(LotError::Lines(vec![
+                Some(LineError::TypeUnknown),
+                Some(LineError::TypeUnavailable),
+                None
+            ]))
+        );
+        // A line left out is not read.
+        let mut a = line(1, "Café", ReceptionMode::New);
+        a.type_error = Some((TypeError::Unknown, Vec::new()));
+        a.excluded = true;
+        let c = line(3, "Pain", ReceptionMode::New);
+        assert!(validate_lines(&[a, c], &[], &[]).is_ok());
+    }
+
+    #[test]
+    fn a_name_too_long_for_a_link_takes_no_type() {
+        let mut a = line(1, &"é".repeat(201), ReceptionMode::New);
+        assert!(validate_lines(&[a.clone()], &[], &[]).is_ok());
+        a.type_label = "Cafés".into();
+        a.type_tag = "en:coffees".into();
+        assert_eq!(
+            validate_lines(&[a.clone()], &[], &[]),
+            Err(LotError::Lines(vec![Some(LineError::NameTooLongForType)]))
+        );
+        a.name = "é".repeat(200);
+        assert!(validate_lines(&[a], &[], &[]).is_ok());
+    }
+
+    /// The field sits between the name and the quantity, numbered as its
+    /// line, the proposal riding hidden fields; the script follows the form.
+    #[test]
+    fn each_line_draws_its_type_field() {
+        let l = form_line(&proposal_typed(
+            ReceptionMode::Merge,
+            scanned("en:coffees", "Cafés", false),
+        ));
+        let html = page_body(&[l], &[None], "");
+        let legend = html.find("<legend>Café</legend>").unwrap();
+        let field = html
+            .find(r#"<label for="item-type-0">Type d'article</label>"#)
+            .unwrap();
+        let quantity = html.find("Quantité").unwrap();
+        assert!(legend < field && field < quantity, "{html}");
+        for piece in [
+            r#"<input type="text" id="item-type-0" name="item_type.0" value="Cafés""#,
+            r#"<input type="hidden" name="item_type_tag.0" value="en:coffees"/>"#,
+            r#"<input type="hidden" name="proposed.0" value="en:coffees"/>"#,
+            r#"<input type="hidden" name="proposed_label.0" value="Cafés"/>"#,
+            r#"<input type="hidden" name="type_from.0" value="stock"/>"#,
+            "Repris de la ligne de stock « Café » : sans effet si vous l'ajoutez à cette ligne.",
+            r#"data-unavailable="La recherche est indisponible. Réessayez, ou réceptionnez sans type"#,
+            "/assets/type-picker-",
+        ] {
+            assert!(html.contains(piece), "{piece}\n{html}");
+        }
+        // Nothing checked: no form, no script.
+        assert!(!page_body(&[], &[], "").contains("type-picker"));
+    }
+
+    #[test]
+    fn a_type_in_error_is_said_on_its_line_and_its_field() {
+        let mut l = line(1, "Café", ReceptionMode::New);
+        l.type_label = "Caf".into();
+        l.type_error = Some((TypeError::Unknown, Vec::new()));
+        let html = page_body(&[l], &[Some(LineError::TypeUnknown)], "");
+        assert!(html.contains(
+            r#"<p class="field-error">Le type choisi n'existe pas : choisissez-en un dans la liste, ou videz le champ.</p>"#
+        ), "{html}");
+        assert!(html.contains(r#"aria-invalid="true""#), "{html}");
+        assert!(html.contains(r#"name="item_type.0" value="Caf""#), "{html}");
+    }
+
+    #[test]
+    fn a_type_refused_by_apps_api_has_its_words() {
+        let unavailable = banner("unavailable");
+        for code in ["unknown_tag", "name_too_long", "link_limit_reached"] {
+            assert_ne!(banner(code), unavailable, "{code}");
+        }
     }
 }
