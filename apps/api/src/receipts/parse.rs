@@ -3306,6 +3306,64 @@ ENSEIGNE
         }
     }
 
+    /// A page whose right column is an address block, then `rows`.
+    fn beside_an_address(rows: &[(&'static str, &'static str)]) -> String {
+        let mut page = vec![
+            ("ENSEIGNE", "FACTURETTE PAIEMENT"),
+            ("", "BANQUE TIERCE"),
+            ("", "SUPERMARCHE EXEMPLE"),
+            ("", "VILLEBOURG EST"),
+        ];
+        page.extend_from_slice(rows);
+        two_columns(&page)
+    }
+
+    #[test]
+    fn a_page_read_whole_that_agrees_wins_over_a_cut_one_that_does_not() {
+        // Cut, the milk keeps its article and the ticket its total, but its
+        // price past the edge is lost: only the page read whole agrees.
+        let text = beside_an_address(&[
+            ("PAIN 1,00", ""),
+            ("LAIT  0,95", "1,95"),
+            ("TOTAL 2,95", ""),
+        ]);
+        let r = parse_receipt(&text);
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("LAIT 0,95", 1.0, None, 195)
+            ],
+            "{text}"
+        );
+        assert_eq!(r.total_mismatch, None, "{text}");
+    }
+
+    #[test]
+    fn neither_reading_agreeing_the_one_that_keeps_the_total_wins() {
+        // Cut, the total loses its amount: the page is read whole, total
+        // and all, though it disagrees with the articles.
+        let text = beside_an_address(&[("PAIN 1,00", ""), ("LAIT 0,95", ""), ("TOTAL", "9,99")]);
+        let r = parse_receipt(&text);
+        assert_eq!(r.items.len(), 2, "{text}");
+        assert_eq!(r.total_cents, Some(999), "{text}");
+    }
+
+    #[test]
+    fn neither_reading_agreeing_the_cut_one_wins_with_as_many_articles() {
+        // The total misread, both readings give the same articles: the cut
+        // one, without the card slip, names the store.
+        let text = beside_an_address(&[("PAIN 1,00", ""), ("LAIT 0,95", ""), ("TOTAL 9,99", "")]);
+        let r = parse_receipt(&text);
+        assert_eq!(
+            r.items,
+            vec![item("PAIN", 1.0, None, 100), item("LAIT", 1.0, None, 95)],
+            "{text}"
+        );
+        assert_eq!(r.total_cents, Some(999), "{text}");
+        assert_eq!(r.store.as_deref(), Some("ENSEIGNE"), "{text}");
+    }
+
     #[test]
     fn a_right_column_needs_three_lines_and_a_gap_of_two_spaces() {
         // Two lines alone that far right make no column.
@@ -3322,6 +3380,7 @@ ENSEIGNE
             "PAIN DE MIE COMPLET 1,55"
         );
         assert_eq!(left_of("PAIN 1,55   DEBIT", 10), "PAIN 1,55   ");
+        assert_eq!(left_of("PAIN 1,55  DEBIT", 10), "PAIN 1,55  ");
         assert_eq!(left_of("            DEBIT", 10), "            ");
     }
 
