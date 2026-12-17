@@ -394,15 +394,19 @@ impl<'a> State<'a> {
         }
     }
 
-    /// A name left above an article priced on its line: the department
-    /// heading it (#1125) — or an article that lost its price, which only
-    /// the ticket's total tells. Before the articles, a name in mixed case
-    /// is part of the header and dropped (see `flush_label`).
+    /// A name without a digit left above an article priced on its line:
+    /// the department heading it (#1125) — or an article that lost its
+    /// price, which only the ticket's total tells. A name with a digit may
+    /// hold a misread price (`SALADE 1,1O`): among the articles, it is
+    /// reported (see `flush_label`), and so it is before them, where a name
+    /// in mixed case is part of the header and dropped.
     fn flush_heading(&mut self) {
-        if let Some(label) = self.pending_label.take() {
-            if self.in_articles() || is_department(label) {
+        match self.pending_label {
+            Some(label) if self.in_articles() && !label.contains(|c: char| c.is_ascii_digit()) => {
+                self.pending_label = None;
                 self.departments.push(label);
             }
+            _ => self.flush_label(),
         }
     }
 
@@ -3115,6 +3119,24 @@ ENSEIGNE
             r.unreadable,
             vec!["Droguerie Parfumerie Hygiène", "Épicerie sucrée"]
         );
+    }
+
+    #[test]
+    fn a_name_with_a_digit_above_an_article_is_reported_even_when_the_total_agrees() {
+        // A misread price (`1,1O`) is no department title: the line is
+        // reported, whatever the total says.
+        let r = parse_receipt(
+            "ENSEIGNE\nLAIT 1,15\nSALADE BATAVIA      1,1O\nPAIN DE MIE 1,89\nTOTAL 3,04\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("LAIT", 1.0, None, 115),
+                item("PAIN DE MIE", 1.0, None, 189)
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert_eq!(r.unreadable, vec!["SALADE BATAVIA      1,1O"]);
     }
 
     #[test]
