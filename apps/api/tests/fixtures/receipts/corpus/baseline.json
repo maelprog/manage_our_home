@@ -40,10 +40,10 @@
     "store": false
   },
   "match-2026-12-09": {
-    "exact": 0,
+    "exact": 6,
     "expected": 6,
-    "false": 1,
-    "total": false,
+    "false": 0,
+    "total": true,
     "date": true,
     "store": false
   }
