@@ -1,0 +1,26 @@
+{
+  "source": "synthétique (#1126) — mise en page de mémoire, à confirmer sur un vrai ticket",
+  "store": "Picard",
+  "purchased_on": "2026-11-29",
+  "total_cents": 1496,
+  "items": [
+    {
+      "label": "POELEE CAMPAGNARDE 1KG",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 450
+    },
+    {
+      "label": "GALETTES SARRASIN X8",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 790
+    },
+    {
+      "label": "BATONNETS VANILLE X6",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 256
+    }
+  ]
+}

@@ -29,6 +29,10 @@ date que l'OCR a mal lus restent attendus tels qu'imprimés.
 Ajouter un cas, c'est ajouter ces deux fichiers, puis sa ligne dans
 `baseline.json` (le test la donne).
 
+Les cas `synth-<enseigne>` (#1126) ne viennent pas d'un ticket : leur texte
+est écrit d'après la mise en page décrite dans `docs/receipt-formats.md`, et
+leur `.expected.json` le dit dans un champ `source`.
+
 ### Anonymisation
 
 Les originaux (PDF, photo) ne sont pas versionnés. Dans le texte, chaque
@@ -135,4 +139,6 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   en tête du ticket, l'enseigne n'est que dans le logo. Plafond de ce texte tant que l'analyseur
   ne corrige pas les libellés.
 
-Nouvelles enseignes : #1126.
+- **Cas synthétiques** (#1126) : 14 cas, un par format relevé, 39/55 ;
+  corpus à 94/113 (83,2 %), 2 faux. Scores et échecs classés par cause :
+  `docs/receipt-formats.md`.

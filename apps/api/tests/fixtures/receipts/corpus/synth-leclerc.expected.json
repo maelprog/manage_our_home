@@ -1,0 +1,38 @@
+{
+  "source": "synthétique (#1126) — mise en page de mémoire, à confirmer sur un vrai ticket",
+  "store": "E.Leclerc",
+  "purchased_on": "2026-11-12",
+  "total_cents": 1547,
+  "items": [
+    {
+      "label": "LAIT DEMI ECREME UHT 1L",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 210
+    },
+    {
+      "label": "BANANE CAVENDISH",
+      "quantity": 0.832,
+      "unit": "kg",
+      "price_cents": 163
+    },
+    {
+      "label": "PAIN DE MIE NATURE",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 139
+    },
+    {
+      "label": "LESSIVE LIQUIDE 2L",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 890
+    },
+    {
+      "label": "COMPOTE POMME X4",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 145
+    }
+  ]
+}

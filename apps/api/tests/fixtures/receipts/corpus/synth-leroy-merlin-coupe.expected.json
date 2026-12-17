@@ -1,0 +1,20 @@
+{
+  "source": "synthétique (#1126) — mise en page du ticket réel leroy-merlin-2026-09-19, coupe au mètre et quantité de mémoire, à confirmer",
+  "store": "Leroy Merlin",
+  "purchased_on": "2026-12-03",
+  "total_cents": 1878,
+  "items": [
+    {
+      "label": "CABLE R2V 3G2,5 COUPE",
+      "quantity": 2.5,
+      "unit": "m",
+      "price_cents": 498
+    },
+    {
+      "label": "VIS AGGLO 4X40 X200",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 1380
+    }
+  ]
+}

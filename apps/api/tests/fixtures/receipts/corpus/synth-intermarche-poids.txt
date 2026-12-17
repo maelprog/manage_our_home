@@ -1,0 +1,25 @@
+          INTERMARCHE SUPER
+     Zone Artisanale de l'Exemple
+             00000 VILLE-EST
+           Tel: 00.00.00.00.00
+
+    TOMATE GRAPPE             2,12 EUR A
+      0,850 kg x 2,49 EUR/kg
+    JAMBON BLANC X4           2,79 EUR A
+    YAOURT NATURE X8          1,98 EUR A
+      2 X 0,99 EUR
+    PAPIER ESSUIE-TOUT        3,45 EUR B
+    REMISE IMMEDIATE         -0,70 EUR
+       MONTANT DU              9,64 EUR
+      CB SANS CONTACT          9,64 EUR
+
+Nombre d'articles vendus= 5
+
+----------------------------------------
+          RECAPITULATIF TVA
+CODE TVA   MT. HT   MT. TVA    MT. TTC
+A 5,50%     6,54     0,35       6,89
+B 20,00%    2,29     0,46       2,75
+
+         10:12:03     14/11/2026
+          MERCI DE VOTRE VISITE

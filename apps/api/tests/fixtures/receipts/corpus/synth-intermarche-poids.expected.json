@@ -1,0 +1,32 @@
+{
+  "source": "synthétique (#1126) — mise en page du ticket réel intermarche-2026-12-05, poids et remise de mémoire, à confirmer",
+  "store": "Intermarché",
+  "purchased_on": "2026-11-14",
+  "total_cents": 964,
+  "items": [
+    {
+      "label": "TOMATE GRAPPE",
+      "quantity": 0.85,
+      "unit": "kg",
+      "price_cents": 212
+    },
+    {
+      "label": "JAMBON BLANC X4",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 279
+    },
+    {
+      "label": "YAOURT NATURE X8",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 198
+    },
+    {
+      "label": "PAPIER ESSUIE-TOUT",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 275
+    }
+  ]
+}
