@@ -95,12 +95,12 @@ const SHOWN: usize = 200;
 /// - the sub-total, the VAT, the payment, the loyalty points, the phone and
 ///   the courtesy lines without an article's price (`MERCI FARINE DE BLE
 ///   0,96` is an article, #1127) and the loyalty stamp lines (`10E=1Vignette`)
-///   are left out, and so is a department title between
+///   no count follows are left out, and so is a department title between
 ///   stars (`*** ALIMENTAIRE ***`, #1124); the total ends the articles
 ///   (`TOTAL APRES PROMOTIONS` included);
 /// - the store is the first name of the header that is no greeting
 ///   (`BIENVENUE`, `BONJOUR`…), no address (see `is_address`) and no
-///   payment mention (`FACTURETTE PAIEMENT`); a supermarket named in a
+///   payment mention (`FACTURETTE PAIEMENT`); a known brand named in a
 ///   sentence (`dans votre supermarché Match de`) replaces it unless it
 ///   holds that name; without one, the ticket's site (`www.intermarche-
 ///   villeest.com`) names it, else none (#1127);
@@ -243,7 +243,7 @@ fn read_lines(lines: &[&str], reading: Reading) -> ParsedReceipt {
 }
 
 /// The store, from `header`, the name the header gave, and the ticket's
-/// `lines` (#1127): a supermarket named in a sentence (see `supermarket`)
+/// `lines` (#1127): a known brand named in a sentence (see `supermarket`)
 /// unless `header` holds its name already, more precisely; else `header`;
 /// else the name of the ticket's site (see `site`). The site comes last:
 /// it may be the group's (`www.magasins-u.com`) rather than the store's.
@@ -260,24 +260,43 @@ fn store(header: Option<String>, lines: &[&str]) -> Option<String> {
 /// The words that name a supermarket, in capitals without accents.
 const SUPERMARKETS: &[&str] = &["SUPERMARCHE", "SUPERMARCHES", "HYPERMARCHE", "HYPERMARCHES"];
 
-/// The words after `SUPERMARKETS` that open no name.
-const NOT_A_NAME: &[&str] = &["D'", "DE", "DES", "DU", "LA", "LE", "LES", "L'"];
+/// The brands of one word a supermarket sentence may name, in capitals
+/// without accents: any other word after `SUPERMARKETS` is part of a
+/// sentence (`VOTRE SUPERMARCHE VOUS REMERCIE`, `SUPERMARCHE OUVERT LE
+/// DIMANCHE`), never the store.
+const BRANDS: &[&str] = &[
+    "MATCH",
+    "INTERMARCHE",
+    "CARREFOUR",
+    "CASINO",
+    "LECLERC",
+    "AUCHAN",
+    "LIDL",
+    "ALDI",
+    "MONOPRIX",
+    "FRANPRIX",
+    "CORA",
+    "SPAR",
+    "NETTO",
+    "COLRUYT",
+    "SIMPLY",
+    "ATAC",
+    "GEANT",
+    "PROXI",
+    "VIVAL",
+];
 
 /// The name `line` gives a supermarket (`dans votre supermarché Match de`,
-/// `SUPERMARCHE MATCH`): the word after `SUPERMARKETS`, a capital first,
-/// no stop word (`HYPERMARCHE DES TILLEULS` names none: that name is the
-/// header's). A sentence cut after the word (`de nos supermarchés, vous`)
-/// names none.
+/// `SUPERMARCHE MATCH`): the word after `SUPERMARKETS`, as printed, when it
+/// is one of `BRANDS`; else none (`HYPERMARCHE DES TILLEULS`: that name is
+/// the header's). A sentence cut after the word (`de nos supermarchés,
+/// vous`) names none.
 fn supermarket(line: &str) -> Option<String> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     tokens.windows(2).find_map(|pair| {
         let [word, name] = pair else { return None };
-        let capital = name.chars().next().is_some_and(char::is_uppercase);
-        (SUPERMARKETS.contains(&fold(word).as_str())
-            && capital
-            && name.chars().all(char::is_alphabetic)
-            && !NOT_A_NAME.contains(&fold(name).as_str()))
-        .then(|| name.to_string())
+        (SUPERMARKETS.contains(&fold(word).as_str()) && BRANDS.contains(&fold(name).as_str()))
+            .then(|| name.to_string())
     })
 }
 
@@ -442,15 +461,16 @@ const ADDRESSES: &[&[&str]] = &[
 
 /// Whether `line`, a name of the header, is an address (#1127): it opens
 /// with one of `ADDRESSES`, after a street number or not (`12 RUE DES
-/// LILAS`, `Parc d'Activite Centre`), or it holds a postal code (`00000
-/// VILLE-EST`, `FR00000 VILLEBOURG`).
+/// LILAS`, `Parc d'Activite Centre`), or with a postal code, its town after
+/// it (`00000 VILLE-EST`, `FR00000 VILLEBOURG`). A name followed by a
+/// postal code (`SUPER U 35000 RENNES`) stays a name.
 fn is_address(line: &str) -> bool {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let postal = |t: &&str| {
         let code = t.strip_prefix("FR").unwrap_or(t);
         code.len() == 5 && code.bytes().all(|b| b.is_ascii_digit())
     };
-    if tokens.iter().any(postal) {
+    if tokens.first().is_some_and(postal) {
         return true;
     }
     let numbered = tokens
@@ -632,6 +652,13 @@ impl<'a> State<'a> {
     fn read(&mut self, line: &'a str, kind: Kind, next: Option<&str>) {
         match kind {
             Kind::Skip | Kind::Total(None) => {}
+            Kind::Stamps => {
+                let counted = next
+                    .is_some_and(|next| matches!(classify(next, self.reading), Kind::Detail(_)));
+                if counted {
+                    self.read(line, Kind::Label, next);
+                }
+            }
             // A discount whose amount the OCR misread: its article's price
             // is no longer sure.
             Kind::Discount(None, _) => {
@@ -870,6 +897,11 @@ enum Kind {
     PriceOnly(i64),
     /// A name alone, without a price.
     Label,
+    /// A line about loyalty stamps without a price (`10E=1Vignette`,
+    /// #1127): left out, unless a count or a weight follows it, which
+    /// makes it the name of an article (`VIGNETTE AUTOROUTE` above `1 x
+    /// 40,00  40,00`).
+    Stamps,
     /// An amount after something that cannot be a name.
     Unreadable,
     /// No name, no amount.
@@ -1063,8 +1095,13 @@ fn classify(line: &str, reading: Reading) -> Kind {
     }
     // A courtesy or loyalty stamp line carries no article's price; one that
     // does is an article.
-    if (opens(COURTESY) || mentions_stamps(&tokens)) && trailing_price(&tokens).is_none() {
-        return Kind::Skip;
+    if trailing_price(&tokens).is_none() {
+        if opens(COURTESY) {
+            return Kind::Skip;
+        }
+        if mentions_stamps(&tokens) {
+            return Kind::Stamps;
+        }
     }
 
     if let Some(detail) = parse_detail(&tokens) {
@@ -3639,7 +3676,8 @@ ENSEIGNE
         // A header that holds the name stands, more precise.
         let r = parse_receipt("SUPERMARCHE MATCH VILLEBOURG\nPAIN 1,00\nTOTAL 1,00\n");
         assert_eq!(r.store.as_deref(), Some("SUPERMARCHE MATCH VILLEBOURG"));
-        // No name after the word: a lower-case word, a stop word, a sign.
+        // No known brand after the word: a lower-case word, a stop word, a
+        // sign.
         for tail in [
             "de nos supermarchés, vous pouvez",
             "Votre supermarché >",
@@ -3673,5 +3711,55 @@ ENSEIGNE
             "../../tests/fixtures/receipts/corpus/match-2026-12-09.txt"
         ));
         assert_eq!(r.store.as_deref(), Some("Match"));
+    }
+
+    #[test]
+    fn a_supermarket_sentence_names_the_store_only_with_a_known_brand() {
+        // A word after `SUPERMARCHE` that is no known brand leaves the
+        // header's name, in capitals as in lower case.
+        for tail in [
+            "VOTRE SUPERMARCHE VOUS REMERCIE",
+            "SUPERMARCHE OUVERT LE DIMANCHE",
+            "SUPERMARCHE ET DRIVE",
+            "Votre supermarché Ouvert le dimanche",
+        ] {
+            let r = parse_receipt(&format!("CASINO\nPAIN 1,00\nTOTAL 1,00\n{tail}\n"));
+            assert_eq!(r.store.as_deref(), Some("CASINO"), "{tail}");
+        }
+        // A known brand replaces a header that does not hold it, in
+        // capitals as in lower case.
+        for (tail, store) in [
+            ("SUPERMARCHE MATCH", "MATCH"),
+            ("dans votre hypermarché Intermarché de", "Intermarché"),
+        ] {
+            let r = parse_receipt(&format!("VILLEBOURG EST\nPAIN 1,00\nTOTAL 1,00\n{tail}\n"));
+            assert_eq!(r.store.as_deref(), Some(store), "{tail}");
+        }
+    }
+
+    #[test]
+    fn a_vignette_named_above_its_count_is_an_article() {
+        let r = parse_receipt("ENSEIGNE\nVIGNETTE AUTOROUTE\n1 x 40,00  40,00\nTOTAL 40,00\n");
+        assert_eq!(r.items, vec![item("VIGNETTE AUTOROUTE", 1.0, None, 4000)]);
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_name_followed_by_a_postal_code_stays_the_store() {
+        for (text, store) in [
+            (
+                "LEROY MERLIN 12345\nVille-Est\nPAIN 1,00\n",
+                "LEROY MERLIN 12345",
+            ),
+            ("SUPER U 35000 RENNES\nPAIN 1,00\n", "SUPER U 35000 RENNES"),
+        ] {
+            let r = parse_receipt(text);
+            assert_eq!(r.store.as_deref(), Some(store), "{text}");
+        }
+        // A postal code opening the line, with its town alone, is an
+        // address.
+        let r = parse_receipt("00000 VILLE-EST\nPAIN 1,00\n");
+        assert_eq!(r.store, None);
     }
 }
