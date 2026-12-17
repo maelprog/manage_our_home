@@ -46,5 +46,117 @@
     "total": true,
     "date": true,
     "store": true
+  },
+  "synth-action": {
+    "exact": 0,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-aldi": {
+    "exact": 5,
+    "expected": 5,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-auchan": {
+    "exact": 4,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-carrefour-fr": {
+    "exact": 3,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-colruyt": {
+    "exact": 0,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-delhaize": {
+    "exact": 4,
+    "expected": 4,
+    "false": 2,
+    "total": false,
+    "date": true,
+    "store": true
+  },
+  "synth-franprix": {
+    "exact": 3,
+    "expected": 3,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-geant-casino": {
+    "exact": 4,
+    "expected": 5,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-intermarche-poids": {
+    "exact": 4,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-leclerc": {
+    "exact": 5,
+    "expected": 5,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-leroy-merlin-coupe": {
+    "exact": 1,
+    "expected": 2,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-lidl-plus": {
+    "exact": 3,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-monoprix": {
+    "exact": 3,
+    "expected": 4,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
+  },
+  "synth-picard": {
+    "exact": 0,
+    "expected": 3,
+    "false": 0,
+    "total": true,
+    "date": true,
+    "store": true
   }
 }
