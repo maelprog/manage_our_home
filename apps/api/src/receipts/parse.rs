@@ -17,7 +17,11 @@ use manage_our_home_shared::validation::stocks::parse_pack_size;
 /// What `parse_receipt` read off a ticket.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ParsedReceipt {
-    /// The first line of the header that reads as a name.
+    /// The store (#1127): a known brand named in a sentence (`dans votre
+    /// supermarché Match de`) unless the header's name holds it; else the
+    /// first line of the header that reads as a name, neither a greeting,
+    /// nor an address, nor a payment mention; else the name of the
+    /// ticket's site (`www.intermarche-…`); else none. See `parse_receipt`.
     pub store: Option<String>,
     /// The first valid date anywhere on the ticket (`28/11/2026`,
     /// `21/11/26`, `05-10-2026`, `05.10.2026`, `2026-10-05`), its year from
