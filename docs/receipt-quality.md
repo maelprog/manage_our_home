@@ -115,19 +115,24 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   CB à droite, que `pdftotext -layout` garde côte à côte) est lue sans sa
   colonne de droite. Match passe à 6/6, 0 faux, total juste ; corpus à
   54/58 (93,1 %), 0 faux.
+- #1127 : une ligne de politesse (`MERCI`, `A BIENTOT`, `BONNE JOURNEE`)
+  n'est écartée que si elle ne porte pas de prix d'article (`MERCI FARINE DE
+  BLE 0,96 EUR A` est un article) ; les lignes de vignettes (`10E=1Vignette`,
+  `Total Vign.`) ne sont ni articles ni illisibles, sauf suivies d'une ligne
+  de quantité. Le magasin n'est jamais une adresse (mot de voie en tête,
+  code postal en tête de ligne) ni une mention de paiement (`FACTURETTE
+  PAIEMENT`) ; une enseigne connue nommée dans une phrase (« dans votre
+  supermarché Match de ») remplace le nom de tête qui ne la contient pas ;
+  sans nom, le site du ticket (`www.intermarche-…`) le donne.
+  Intermarché passe à 9/9, magasin juste ; Match, magasin juste ; corpus à
+  55/58 (94,8 %), 0 faux, magasin 5/6.
 
 ### Cas encore mal lus
 
-- **Match** (6/6) : seul le magasin reste faux ; en tête du ticket, l'enseigne
-  n'est que dans une phrase (« dans votre supermarché Match de »).
-- **Intermarché** (8/9) : « MERCI FARINE DE BLE » n'est pas lu ; le
-  magasin lu est l'adresse, l'enseigne n'étant imprimée que dans l'URL de
-  pied de ticket.
 - **Lidl, photo** (23/26) : les trois articles inexacts sont des libellés que
   l'OCR a mal lus (« saunon », « Croëtons », « aluminiun ») ; prix et
   quantités sont justes. La date est lue « 85.12.26 » et « 95-12-26 » ;
   en tête du ticket, l'enseigne n'est que dans le logo. Plafond de ce texte tant que l'analyseur
   ne corrige pas les libellés.
 
-Corrections de l'analyseur prévues : #1127 ; nouvelles
-enseignes : #1126.
+Nouvelles enseignes : #1126.
