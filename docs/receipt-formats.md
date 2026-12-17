@@ -115,6 +115,7 @@ total, date, magasin).
 | TVA | lettre par ligne ; tableau `Net / TVA / Brut` |
 | Rayons | non |
 | Date | `Date: 22.11.26 Heure: 11:42` en pied |
+| Remarque | le prix `1,78 A` seul sur sa ligne, sous `Lait entier 1L 2 x 0,89`, est signalé illisible bien que l'article soit lu juste : le score (exacts, faux, total) ne compte pas les lignes illisibles |
 | Source | de mémoire — à confirmer |
 | Cas | `synth-aldi` : 5/5, 0 faux, total, date et magasin justes |
 
@@ -295,7 +296,7 @@ mémoire, après confirmation sur un vrai ticket de l'enseigne.
 | 2 | En-tête de colonnes `Qté  Prix unit.  Montant` non reconnu | `synth-colruyt` | 4 articles : prix juste, quantité (ou poids) et prix unitaire laissés dans le libellé, quantité lue 1 | Reconnaître `Prix unit.` comme colonne de prix unitaire après `Qté`, et un poids `1,250 kg` dans la colonne quantité |
 | 3 | Quantité ou poids imprimés sur la ligne de l'article, avant le prix (`0,99 x 2  1,98`, `0,642 KG 3,49 €/KG 2,24`) | `synth-lidl-plus`, `synth-monoprix` | 2 articles : prix juste, quantité lue 1, le détail reste dans le libellé | Lire `pu x qté` et `poids unité pu €/unité` placés entre le libellé et le prix |
 | 4 | Ligne de poids écrite `0,612 KG A 2,85 E/KG` (`A` pour « x », `E` pour l'euro) | `synth-geant-casino` | 1 article : prix juste, poids non lu, ligne signalée illisible | Accepter `A` comme signe de multiplication et `E/KG` comme prix au kilo sur une ligne de poids |
-| 5 | Ligne de mesure séparée de son libellé par une ligne EAN (`H 0000000000017`) | `synth-leroy-merlin-coupe` | 1 article : la ligne de mesure devient l'article, le libellé `CABLE R2V 3G2,5 COUPE` est perdu | Rattacher une ligne de poids ou de mesure au libellé au-dessus de la ligne de référence |
+| 5 | Unité au mètre (`m`, `EUR/m`) non reconnue sur une ligne de détail (`2,50 m x 1.99 EUR/m 4.98`) | `synth-leroy-merlin-coupe` | 1 article : la ligne de mesure devient l'article, quantité 1 sans unité, et le libellé `CABLE R2V 3G2,5 COUPE` est perdu. La même ligne en `kg` et `EUR/kg` se rattache au libellé, ligne EAN comprise | Reconnaître le mètre (`m`, `EUR/m`) comme unité d'une ligne de détail, au même titre que le kilo |
 | 6 | Taux de TVA à deux chiffres après le prix (`1,49 € 20`) | `synth-carrefour-fr` | 1 article signalé illisible, sa remise aussi ; le total ne s'accordant plus, les titres de rayon sont signalés | Accepter un taux de TVA entier (`5`, `10`, `20`) après un prix suivi de `€` |
 | 7 | Vocabulaire néerlandais (`TOTAAL TE BETALEN`, `Bancontact`, `BTW`) | `synth-delhaize` | total non lu ; 2 faux articles (le total et le paiement) ; lignes du tableau BTW signalées | Ajouter le vocabulaire néerlandais du total, du paiement et de la TVA (tickets belges) |
 
