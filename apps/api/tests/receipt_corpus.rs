@@ -1,5 +1,6 @@
-//! How well `receipts::parse::parse_receipt` reads real till receipts
-//! (#1123): a bench over `tests/fixtures/receipts/corpus`, with a ratchet.
+//! How well `receipts::parse::parse_receipt` reads till receipts, real and
+//! synthetic (#1123, #1126): a bench over
+//! `tests/fixtures/receipts/corpus`, with a ratchet.
 //!
 //! Each case of the corpus is two files: `<case>.txt`, the text the OCR
 //! gave for a real ticket, anonymised — or, for a `synth-<brand>` case
