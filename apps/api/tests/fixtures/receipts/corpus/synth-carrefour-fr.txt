@@ -17,7 +17,7 @@ TOTAL A PAYER              10,73 €
 CB                         10,73 €
 
 Taux     HT      TVA     TTC
-5,5%    9,05    0,50    9,54
+5,5%    9,04    0,50    9,54
 20%     0,99    0,20    1,19
 
 Carte Carrefour : 0000000000000

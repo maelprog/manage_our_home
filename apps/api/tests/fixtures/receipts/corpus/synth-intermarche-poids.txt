@@ -18,7 +18,7 @@ Nombre d'articles vendus= 5
 ----------------------------------------
           RECAPITULATIF TVA
 CODE TVA   MT. HT   MT. TVA    MT. TTC
-A 5,50%     6,54     0,35       6,89
+A 5,50%     6,53     0,36       6,89
 B 20,00%    2,29     0,46       2,75
 
          10:12:03     14/11/2026
