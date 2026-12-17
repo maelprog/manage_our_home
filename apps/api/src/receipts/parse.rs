@@ -99,16 +99,18 @@ const SHOWN: usize = 200;
 /// - the store is the first name of the header that is no greeting
 ///   (`BIENVENUE`, `BONJOUR`…), else none;
 /// - a name in capitals without a digit left without its price is read as
-///   a department title, and so is a name alone above an article priced
-///   on its line, in any case (#1125); either is reported unless the
-///   ticket's total agrees with the articles;
+///   a department title, and so is a name without a digit alone above an
+///   article priced on its line, in any case (#1125); either is reported
+///   unless the ticket's total agrees with the articles; a name with a
+///   digit among the articles may hold a misread price and is reported;
 /// - `<name> <count> TVA <rate> % <unit price> € <total> €` reads the
 ///   count, the unit price and the total, the rate being neither (#1125);
 /// - `Total hors avantages` is not the total: the lines between it and
 ///   the total are benefits, each coming off the article it names (#1125);
 /// - a page printed in two columns (a card slip beside the ticket, see
-///   `right_column`) is read without its right column, unless the ticket
-///   read whole agrees with its total and read cut does not (#1125).
+///   `right_column`) is read without its right column when the ticket
+///   read cut agrees with its total — or, neither reading agreeing, when
+///   the cut one keeps the total and as many articles (#1125).
 ///
 /// Never fails: an empty or meaningless text gives an empty receipt.
 pub fn parse_receipt(text: &str) -> ParsedReceipt {
@@ -120,10 +122,15 @@ pub fn parse_receipt(text: &str) -> ParsedReceipt {
     let left: Vec<&str> = page.iter().map(|line| left_of(line, edge)).collect();
     let cut = read_page(&left);
     let agrees = |r: &ParsedReceipt| r.total_cents.is_some() && r.total_mismatch.is_none();
-    if agrees(&whole) && !agrees(&cut) {
-        whole
-    } else {
+    // Neither agreeing, the cut reading must lose neither the total nor an
+    // article: a page in one column whose prices stand past an address
+    // block would lose them all.
+    let keeps_all = (cut.total_cents.is_some() || whole.total_cents.is_none())
+        && cut.items.len() >= whole.items.len();
+    if agrees(&cut) || (!agrees(&whole) && keeps_all) {
         cut
+    } else {
+        whole
     }
 }
 
@@ -3263,6 +3270,59 @@ ENSEIGNE
         assert_eq!(r.total_mismatch, None);
         // A ticket without text that far right has no right column.
         assert_eq!(right_column(&HYPER.lines().collect::<Vec<_>>()), None);
+    }
+
+    #[test]
+    fn a_wide_page_whose_total_disagrees_or_is_missing_is_not_read_cut() {
+        // An address block on the right of a page in one column, and the
+        // total wrong or missing: neither reading agrees, and the cut one
+        // would lose the prices and the total — the ticket is read whole.
+        let rows: &[(&str, &str)] = &[
+            ("ENSEIGNE", "M. CLIENT"),
+            ("", "RUE DES LILAS"),
+            ("", "VILLE EXEMPLE"),
+            ("", "75000 PARIS"),
+            ("PAIN", "     1,00"),
+            ("LAIT", "     0,95"),
+            ("BEURRE", "     2,10"),
+        ];
+        for total in [Some("     9,99"), None] {
+            let mut rows = rows.to_vec();
+            if let Some(total) = total {
+                rows.push(("TOTAL", total));
+            }
+            let text = two_columns(&rows);
+            let r = parse_receipt(&text);
+            assert_eq!(
+                r.items,
+                vec![
+                    item("PAIN", 1.0, None, 100),
+                    item("LAIT", 1.0, None, 95),
+                    item("BEURRE", 1.0, None, 210),
+                ],
+                "{text}"
+            );
+            assert_eq!(r.total_cents, total.map(|_| 999), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_right_column_needs_three_lines_and_a_gap_of_two_spaces() {
+        // Two lines alone that far right make no column.
+        let page = two_columns(&[
+            ("ENSEIGNE", ""),
+            ("", "RUE DES LILAS"),
+            ("", "VILLE EXEMPLE"),
+        ]);
+        assert_eq!(right_column(&page.lines().collect::<Vec<_>>()), None);
+        // A word past the edge one space from the text before it continues
+        // that text; two spaces part a column.
+        assert_eq!(
+            left_of("PAIN DE MIE COMPLET 1,55", 10),
+            "PAIN DE MIE COMPLET 1,55"
+        );
+        assert_eq!(left_of("PAIN 1,55   DEBIT", 10), "PAIN 1,55   ");
+        assert_eq!(left_of("            DEBIT", 10), "            ");
     }
 
     #[test]
