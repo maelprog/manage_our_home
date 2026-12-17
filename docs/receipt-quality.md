@@ -118,11 +118,12 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
 - #1127 : une ligne de politesse (`MERCI`, `A BIENTOT`, `BONNE JOURNEE`)
   n'est écartée que si elle ne porte pas de prix d'article (`MERCI FARINE DE
   BLE 0,96 EUR A` est un article) ; les lignes de vignettes (`10E=1Vignette`,
-  `Total Vign.`) ne sont ni articles ni illisibles. Le magasin n'est jamais
-  une adresse (mot de voie en tête, code postal) ni une mention de paiement
-  (`FACTURETTE PAIEMENT`) ; un supermarché nommé dans une phrase (« dans
-  votre supermarché Match de ») remplace le nom de tête qui ne le contient
-  pas ; sans nom, le site du ticket (`www.intermarche-…`) le donne.
+  `Total Vign.`) ne sont ni articles ni illisibles, sauf suivies d'une ligne
+  de quantité. Le magasin n'est jamais une adresse (mot de voie en tête,
+  code postal en tête de ligne) ni une mention de paiement (`FACTURETTE
+  PAIEMENT`) ; une enseigne connue nommée dans une phrase (« dans votre
+  supermarché Match de ») remplace le nom de tête qui ne la contient pas ;
+  sans nom, le site du ticket (`www.intermarche-…`) le donne.
   Intermarché passe à 9/9, magasin juste ; Match, magasin juste ; corpus à
   55/58 (94,8 %), 0 faux, magasin 5/6.
 
