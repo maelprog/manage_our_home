@@ -2,8 +2,10 @@
 //! (#1123): a bench over `tests/fixtures/receipts/corpus`, with a ratchet.
 //!
 //! Each case of the corpus is two files: `<case>.txt`, the text the OCR
-//! gave for a real ticket, anonymised, and `<case>.expected.json`, what the
-//! ticket says (store, date, total, articles). Adding a case is adding two
+//! gave for a real ticket, anonymised — or, for a `synth-<brand>` case
+//! (#1126), a text written after `docs/receipt-formats.md` —, and
+//! `<case>.expected.json`, what the ticket says (store, date, total,
+//! articles). Adding a case is adding two
 //! files. The method, and the scores the corpus started from, are in
 //! `docs/receipt-quality.md`.
 //!
