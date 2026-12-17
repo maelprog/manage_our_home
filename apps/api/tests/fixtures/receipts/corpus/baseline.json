@@ -16,12 +16,12 @@
     "store": true
   },
   "intermarche-2026-12-05": {
-    "exact": 8,
+    "exact": 9,
     "expected": 9,
     "false": 0,
     "total": true,
     "date": true,
-    "store": false
+    "store": true
   },
   "leroy-merlin-2026-09-19": {
     "exact": 4,
@@ -45,6 +45,6 @@
     "false": 0,
     "total": true,
     "date": true,
-    "store": false
+    "store": true
   }
 }
