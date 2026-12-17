@@ -99,14 +99,95 @@ const SHOWN: usize = 200;
 /// - the store is the first name of the header that is no greeting
 ///   (`BIENVENUE`, `BONJOUR`…), else none;
 /// - a name in capitals without a digit left without its price is read as
-///   a department title, and reported unless the ticket's total agrees
-///   with the articles.
+///   a department title, and so is a name without a digit alone above an
+///   article priced on its line, in any case (#1125); either is reported
+///   unless the ticket's total agrees with the articles; a name with a
+///   digit among the articles may hold a misread price and is reported;
+/// - `<name> <count> TVA <rate> % <unit price> € <total> €` reads the
+///   count, the unit price and the total, the rate being neither (#1125);
+/// - `Total hors avantages` is not the total: the lines between it and
+///   the total are benefits, each coming off the article it names (#1125);
+/// - a page printed in two columns (a card slip beside the ticket, see
+///   `right_column`) is read without its right column when the ticket
+///   read cut agrees with its total — or, neither reading agreeing, when
+///   the cut one keeps the total and as many articles (#1125).
 ///
 /// Never fails: an empty or meaningless text gives an empty receipt.
 pub fn parse_receipt(text: &str) -> ParsedReceipt {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
+    let page: Vec<&str> = text.lines().collect();
+    let whole = read_page(&page);
+    let Some(edge) = right_column(&page) else {
+        return whole;
+    };
+    let left: Vec<&str> = page.iter().map(|line| left_of(line, edge)).collect();
+    let cut = read_page(&left);
+    let agrees = |r: &ParsedReceipt| r.total_cents.is_some() && r.total_mismatch.is_none();
+    // Neither agreeing, the cut reading must lose neither the total nor an
+    // article: a page in one column whose prices stand past an address
+    // block would lose them all.
+    let keeps_all = (cut.total_cents.is_some() || whole.total_cents.is_none())
+        && cut.items.len() >= whole.items.len();
+    if agrees(&cut) || (!agrees(&whole) && keeps_all) {
+        cut
+    } else {
+        whole
+    }
+}
+
+/// The least indentation, in characters, of a right column: a ticket's
+/// own text, centred on its narrow width, never starts that far right.
+const RIGHT_COLUMN_FROM: usize = 40;
+
+/// How many lines of text a right column holds at least, alone on their
+/// line at its edge.
+const RIGHT_COLUMN_LINES: usize = 3;
+
+/// The column, in characters, where the right column of a page printed in
+/// two columns begins (`pdftotext -layout` keeps them side by side, #1125):
+/// the indentation, at least `RIGHT_COLUMN_FROM`, at which most lines of
+/// text (two letters or more) stand alone, `RIGHT_COLUMN_LINES` at least;
+/// the leftmost of equals. `None` for a page in one column.
+fn right_column(page: &[&str]) -> Option<usize> {
+    let mut lines_at = std::collections::BTreeMap::<usize, usize>::new();
+    for line in page {
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        let text = line[indent..].chars().filter(|c| c.is_alphabetic()).count();
+        if indent >= RIGHT_COLUMN_FROM && text >= 2 {
+            *lines_at.entry(indent).or_default() += 1;
+        }
+    }
+    lines_at
+        .into_iter()
+        .filter(|(_, lines)| *lines >= RIGHT_COLUMN_LINES)
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(edge, _)| edge)
+}
+
+/// `line` without the right column beginning at `edge`: cut before the
+/// first word at or past `edge` that two spaces or more part from the text
+/// before it. A word past `edge` that one space parts from the one before
+/// continues the left text (the left column's widest lines cross the edge
+/// of the right one, whose text then starts further right).
+fn left_of(line: &str, edge: usize) -> &str {
+    let mut spaces = 0;
+    for (n, (at, c)) in line.char_indices().enumerate() {
+        if c == ' ' {
+            spaces += 1;
+            continue;
+        }
+        if n >= edge && (spaces >= 2 || spaces == n) {
+            return &line[..at];
+        }
+        spaces = 0;
+    }
+    line
+}
+
+/// Reads `page`, the lines of a ticket as printed.
+fn read_page(page: &[&str]) -> ParsedReceipt {
+    let lines: Vec<&str> = page
+        .iter()
+        .map(|l| l.trim())
         .filter(|l| !l.is_empty())
         .collect();
     let reading = Reading {
@@ -281,6 +362,9 @@ struct State<'a> {
     /// The names read as department titles: reported unless the ticket's
     /// total agrees with the articles.
     departments: Vec<&'a str>,
+    /// Whether `Total hors avantages` was read: the lines priced below it
+    /// are benefits, not articles (#1125).
+    benefits: bool,
 }
 
 /// A misread amount read back, and its line.
@@ -317,6 +401,22 @@ impl<'a> State<'a> {
         }
     }
 
+    /// A name without a digit left above an article priced on its line:
+    /// the department heading it (#1125) — or an article that lost its
+    /// price, which only the ticket's total tells. A name with a digit may
+    /// hold a misread price (`SALADE 1,1O`): among the articles, it is
+    /// reported (see `flush_label`), and so it is before them, where a name
+    /// in mixed case is part of the header and dropped.
+    fn flush_heading(&mut self) {
+        match self.pending_label {
+            Some(label) if self.in_articles() && !label.contains(|c: char| c.is_ascii_digit()) => {
+                self.pending_label = None;
+                self.departments.push(label);
+            }
+            _ => self.flush_label(),
+        }
+    }
+
     fn flush_detail(&mut self) {
         if let Some((_, line)) = self.pending_detail.take() {
             self.report(line);
@@ -329,17 +429,18 @@ impl<'a> State<'a> {
         self.reported_at_last_item = self.receipt.unreadable.len();
     }
 
-    /// Takes a discount off the article it names, or else off the article
-    /// above it — unless a line was reported since that article, whose
-    /// discount it may be. A discount larger than its article's price is
-    /// misread — unless its euro digits the OCR makes of a 0, made 0, fit
-    /// (see `zeroed`), which the ticket's total must then confirm.
-    fn discount(&mut self, line: &'a str, amount: i64, name: Option<&str>) {
+    /// Takes a discount off the article it names, or else, when `above`,
+    /// off the article above it — unless a line was reported since that
+    /// article, whose discount it may be. A discount larger than its
+    /// article's price is misread — unless its euro digits the OCR makes of
+    /// a 0, made 0, fit (see `zeroed`), which the ticket's total must then
+    /// confirm.
+    fn discount(&mut self, line: &'a str, amount: i64, name: Option<&str>, above: bool) {
         self.flush_label();
         self.flush_detail();
         let items = &self.receipt.items;
         let named = name.and_then(|name| items.iter().rposition(|item| names(&item.label, name)));
-        let above = (self.receipt.unreadable.len() == self.reported_at_last_item)
+        let above = (above && self.receipt.unreadable.len() == self.reported_at_last_item)
             .then(|| items.len().checked_sub(1))
             .flatten();
         let Some(at) = named.or(above) else {
@@ -406,7 +507,19 @@ impl<'a> State<'a> {
                 self.receipt.total_cents = Some(total);
                 self.after_total = true;
             }
-            Kind::Discount(Some(amount), name) => self.discount(line, amount, name.as_deref()),
+            Kind::Discount(Some(amount), name) => {
+                self.discount(line, amount, name.as_deref(), true);
+            }
+            Kind::Benefits => {
+                self.flush_label();
+                self.flush_detail();
+                self.benefits = true;
+            }
+            // Below `Total hors avantages`, a name and an amount are a
+            // benefit: it comes off the article it names, or is reported.
+            Kind::Article(item, _) if self.benefits => {
+                self.discount(line, -item.price_cents.abs(), Some(&item.label), false);
+            }
             Kind::TicketDiscount(amount) => {
                 self.flush_label();
                 self.flush_detail();
@@ -415,11 +528,11 @@ impl<'a> State<'a> {
             }
             Kind::Detail(detail) => self.read_detail(line, detail, next),
             Kind::Article(item, detailed) => {
-                self.flush_label();
+                self.flush_heading();
                 self.push_article(item, detailed);
             }
             Kind::Recovered(item) => {
-                self.flush_label();
+                self.flush_heading();
                 self.push_article(item, true);
                 let at = self.receipt.items.len() - 1;
                 self.recovered.push(Recovery::Article(at, line));
@@ -598,6 +711,9 @@ enum Kind {
     /// courtesy, a date.
     Skip,
     Total(Option<i64>),
+    /// `Total hors avantages`: the total before the benefits printed below
+    /// it, not the total (#1125).
+    Benefits,
     /// A discount, its amount negative, and the article it names
     /// (`Rem <name> -0,36`).
     Discount(Option<i64>, Option<String>),
@@ -748,6 +864,11 @@ fn classify(line: &str, reading: Reading) -> Kind {
     };
     let opens = |phrases: &[&[&str]]| opening(phrases).is_some();
     if opens(TOTALS) {
+        if matches!(words.as_slice(), [_, hors, benefits]
+            if hors == "HORS" && benefits.starts_with("AVANTAGE"))
+        {
+            return Kind::Benefits;
+        }
         // `TOTAL APRES PROMOTIONS` is the total, the promotions taken off.
         let after = tokens.iter().take(4).any(|t| fold(t) == "APRES");
         let other = tokens
@@ -777,6 +898,9 @@ fn classify(line: &str, reading: Reading) -> Kind {
             None if !line.contains(|c: char| c.is_ascii_digit()) => Kind::Skip,
             None => Kind::Discount(None, None),
         };
+    }
+    if let Some(kind) = vat_rate_line(&tokens) {
+        return kind;
     }
     let tva = tokens.iter().any(|t| {
         t.trim_matches(|c: char| !c.is_alphanumeric())
@@ -860,6 +984,52 @@ fn classify(line: &str, reading: Reading) -> Kind {
             None => Kind::Skip,
         },
     }
+}
+
+/// `tokens` as an article printed with its VAT rate (#1125): `<name>
+/// <count> TVA <rate> % <unit price> € <total> €`, the `%` spaced or glued,
+/// the currencies optional. The count stands when it is a whole number that
+/// gives the total from the unit price; else the line is reported. `None`
+/// for any other line — a row of the VAT table has no name.
+fn vat_rate_line(tokens: &[&str]) -> Option<Kind> {
+    let at = tokens.iter().position(|t| fold(t) == "TVA")?;
+    let prices = match &tokens[at + 1..] {
+        [r, percent, rest @ ..]
+            if *percent == "%" && number(r).is_some_and(|(_, u)| u.is_empty()) =>
+        {
+            rest
+        }
+        [r, rest @ ..] if number(r).is_some_and(|(_, u)| u == "%") => rest,
+        _ => return None,
+    };
+    let (total, end) = trailing_price(prices)?;
+    let unit_price = match &prices[..end] {
+        [unit_price] => price_token(unit_price)?,
+        [unit_price, currency] if is_currency(currency) => price_token(unit_price)?,
+        _ => return None,
+    };
+    let [name @ .., count] = &tokens[..at] else {
+        return None;
+    };
+    if letters(name) < 2 {
+        return None;
+    }
+    let count = Some(*count)
+        .filter(|c| (1..=3).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|c| c.parse::<i64>().ok())
+        .filter(|&n| n > 0 && unit_price.checked_mul(n) == Some(total));
+    Some(match count {
+        Some(n) => Kind::Article(
+            ReceiptItem {
+                label: name.join(" "),
+                quantity: n as f64,
+                unit: None,
+                price_cents: total,
+            },
+            n != 1,
+        ),
+        None => Kind::Unreadable,
+    })
 }
 
 /// `line` opened by stars and with stars further on (`*** ALIMENTAIRE
@@ -2895,5 +3065,333 @@ ENSEIGNE
         assert_eq!(starred("**************"), None);
         assert_eq!(starred("************0000"), None);
         assert_eq!(starred("PAIN 1,00"), None);
+    }
+
+    #[test]
+    fn a_line_with_its_vat_rate_reads_its_count_unit_price_and_total() {
+        // `<name>  <count> TVA <rate> % <unit price> € <total> €` (#1125):
+        // the rate is neither a count nor a price.
+        let r = parse_receipt(
+            "ENSEIGNE\nORANGE A JUS I 5/6         1 TVA 5.5 % 3.29 € 3.29 €\n\
+             SACHET MAOCROQUI 2         1   TVA 20 % 1.99 € 1.99 €\n\
+             EAU SOURC.GAZ.6X1L         2 TVA 5.5% 2.04 € 4.08 €\n\
+             TOTAL 9.36 €\nTVA à 5.5 %   0.41 €\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("ORANGE A JUS I 5/6", 1.0, None, 329),
+                item("SACHET MAOCROQUI 2", 1.0, None, 199),
+                item("EAU SOURC.GAZ.6X1L", 2.0, None, 408),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_vat_rate_line_whose_count_does_not_give_its_total_is_reported() {
+        let line = "EAU SOURC.GAZ.6X1L         3 TVA 5.5 % 2.04 € 4.08 €";
+        let r = parse_receipt(&format!("ENSEIGNE\nPAIN 1,00\n{line}\nTOTAL 5.08 €\n"));
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert_eq!(r.unreadable, vec![line.to_string()]);
+        // A VAT row has no name: it stays left out.
+        let r = parse_receipt("ENSEIGNE\nPAIN 1,00\nTVA 5.5 % 0.95 € 0.05 €\nTOTAL 1,00\n");
+        assert_eq!(r.items, vec![item("PAIN", 1.0, None, 100)]);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_department_title_above_an_article_is_reported_unless_the_total_vouches() {
+        // A line of text alone, without a price, followed by an article
+        // priced on its line: a department title, in any case (#1125).
+        let text = "ENSEIGNE\nFruits\nORANGE A JUS 3,29\nDroguerie Parfumerie Hygiène\n\
+                    BATONN.OUATES PPX 0,42\nÉpicerie sucrée\nSACHET MAOCROQUI 1,99\n\
+                    TOTAL 5,70\n";
+        let r = parse_receipt(text);
+        assert_eq!(
+            r.items,
+            vec![
+                item("ORANGE A JUS", 1.0, None, 329),
+                item("BATONN.OUATES PPX", 1.0, None, 42),
+                item("SACHET MAOCROQUI", 1.0, None, 199),
+            ]
+        );
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        // The total disagreeing, either may be an article that lost its
+        // price: both are reported.
+        let r = parse_receipt(&text.replace("TOTAL 5,70", "TOTAL 7,70"));
+        assert_eq!(r.items.len(), 3);
+        assert_eq!(
+            r.unreadable,
+            vec!["Droguerie Parfumerie Hygiène", "Épicerie sucrée"]
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_digit_above_an_article_is_reported_even_when_the_total_agrees() {
+        // A misread price (`1,1O`) is no department title: the line is
+        // reported, whatever the total says.
+        let r = parse_receipt(
+            "ENSEIGNE\nLAIT 1,15\nSALADE BATAVIA      1,1O\nPAIN DE MIE 1,89\nTOTAL 3,04\n",
+        );
+        assert_eq!(
+            r.items,
+            vec![
+                item("LAIT", 1.0, None, 115),
+                item("PAIN DE MIE", 1.0, None, 189)
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert_eq!(r.unreadable, vec!["SALADE BATAVIA      1,1O"]);
+    }
+
+    #[test]
+    fn the_total_before_benefits_is_not_the_total_and_a_benefit_comes_off_its_article() {
+        // `Total hors avantages` is the total before the loyalty benefits;
+        // a benefit below it names the article it comes off — the last one
+        // so named — and `TOTAL` is the total (#1125).
+        let r = parse_receipt(
+            "ENSEIGNE\nPAIN MIE COMPLET C 1.55 €\nPAIN MIE COMPLET C 1.55 €\nEAU GAZ 2.04 €\n\
+             Total hors avantages    5.14 €\n  PAIN MIE COMPLET C     0.47 €\n\
+             TOTAL    4.67 €\n",
+        );
+        assert_eq!(r.total_cents, Some(467));
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN MIE COMPLET C", 1.0, None, 155),
+                item("PAIN MIE COMPLET C", 1.0, None, 108),
+                item("EAU GAZ", 1.0, None, 204),
+            ]
+        );
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+    }
+
+    #[test]
+    fn a_benefit_that_names_no_article_or_exceeds_it_is_reported() {
+        for benefit in ["  CAFE MOULU     0.47 €", "  EAU GAZ     3.00 €"] {
+            let text = format!(
+                "ENSEIGNE\nPAIN 1.55 €\nEAU GAZ 2.04 €\nTotal hors avantages 3.59 €\n\
+                 {benefit}\nTOTAL 3.12 €\n"
+            );
+            let r = parse_receipt(&text);
+            assert_eq!(
+                r.items,
+                vec![
+                    item("PAIN", 1.0, None, 155),
+                    item("EAU GAZ", 1.0, None, 204)
+                ],
+                "{text}"
+            );
+            assert_eq!(r.total_cents, Some(312), "{text}");
+            assert_eq!(r.unreadable, vec![benefit.trim().to_string()], "{text}");
+        }
+    }
+
+    /// `rows` as `pdftotext -layout` prints a page in two columns: each
+    /// left text padded to `RIGHT`, then the right text.
+    fn two_columns(rows: &[(&str, &str)]) -> String {
+        const RIGHT: usize = 57;
+        rows.iter()
+            .map(|(left, right)| {
+                let pad = RIGHT.saturating_sub(left.chars().count());
+                format!("{left}{}{right}\n", " ".repeat(pad))
+                    .trim_end()
+                    .to_string()
+                    + "\n"
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_right_column_of_a_page_in_two_columns_is_left_out() {
+        // A card slip printed beside the ticket (#1125): its lines are
+        // neither articles, nor unreadable, nor the store.
+        let text = two_columns(&[
+            ("", "       FACTURETTE PAIEMENT"),
+            ("ENSEIGNE", "    CARTE BANCAIRE"),
+            ("", "BANQUE TIERCE"),
+            ("", "SUPERMARCHE EXEMPLE"),
+            ("", "MONTANT"),
+            ("", "  4,67 EUR"),
+            ("Fruits", "DEBIT"),
+            (
+                "ORANGE A JUS         1 TVA 5.5 % 3.29 € 3.29 €",
+                "     A CONSERVER",
+            ),
+            ("", "Vous avez obtenu : 1 timbre"),
+            ("Épicerie sucrée", "N° visite: 7"),
+            (
+                "SACHET MAOCROQUI   1 TVA 20 % 1.38 € 1.38 €",
+                "Pour votre santé, mangez",
+            ),
+            ("", "légumes par jour."),
+            ("TOTAL                     4.67 €", ""),
+        ]);
+        let r = parse_receipt(&text);
+        assert_eq!(r.store.as_deref(), Some("ENSEIGNE"), "{text}");
+        assert_eq!(
+            r.items,
+            vec![
+                item("ORANGE A JUS", 1.0, None, 329),
+                item("SACHET MAOCROQUI", 1.0, None, 138),
+            ],
+            "{text}"
+        );
+        assert_eq!(r.total_cents, Some(467));
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        assert_eq!(right_column(&text.lines().collect::<Vec<_>>()), Some(57));
+    }
+
+    #[test]
+    fn a_page_in_one_wide_column_is_read_whole() {
+        // An address block on the right of a wide page reads as a right
+        // column; the prices beyond its edge tell it is none: the ticket
+        // read whole agrees with its total, read cut it does not.
+        let text = two_columns(&[
+            ("ENSEIGNE", "M. CLIENT"),
+            ("", "RUE DES LILAS"),
+            ("", "VILLE EXEMPLE"),
+            ("", "75000 PARIS"),
+            ("PAIN", "     1,00"),
+            ("LAIT", "     0,95"),
+            ("TOTAL", "     1,95"),
+        ]);
+        assert_eq!(right_column(&text.lines().collect::<Vec<_>>()), Some(57));
+        let r = parse_receipt(&text);
+        assert_eq!(
+            r.items,
+            vec![item("PAIN", 1.0, None, 100), item("LAIT", 1.0, None, 95)],
+            "{text}"
+        );
+        assert_eq!(r.total_mismatch, None);
+        // A ticket without text that far right has no right column.
+        assert_eq!(right_column(&HYPER.lines().collect::<Vec<_>>()), None);
+    }
+
+    #[test]
+    fn a_wide_page_whose_total_disagrees_or_is_missing_is_not_read_cut() {
+        // An address block on the right of a page in one column, and the
+        // total wrong or missing: neither reading agrees, and the cut one
+        // would lose the prices and the total — the ticket is read whole.
+        let rows: &[(&str, &str)] = &[
+            ("ENSEIGNE", "M. CLIENT"),
+            ("", "RUE DES LILAS"),
+            ("", "VILLE EXEMPLE"),
+            ("", "75000 PARIS"),
+            ("PAIN", "     1,00"),
+            ("LAIT", "     0,95"),
+            ("BEURRE", "     2,10"),
+        ];
+        for total in [Some("     9,99"), None] {
+            let mut rows = rows.to_vec();
+            if let Some(total) = total {
+                rows.push(("TOTAL", total));
+            }
+            let text = two_columns(&rows);
+            let r = parse_receipt(&text);
+            assert_eq!(
+                r.items,
+                vec![
+                    item("PAIN", 1.0, None, 100),
+                    item("LAIT", 1.0, None, 95),
+                    item("BEURRE", 1.0, None, 210),
+                ],
+                "{text}"
+            );
+            assert_eq!(r.total_cents, total.map(|_| 999), "{text}");
+        }
+    }
+
+    /// A page whose right column is an address block, then `rows`.
+    fn beside_an_address(rows: &[(&'static str, &'static str)]) -> String {
+        let mut page = vec![
+            ("ENSEIGNE", "FACTURETTE PAIEMENT"),
+            ("", "BANQUE TIERCE"),
+            ("", "SUPERMARCHE EXEMPLE"),
+            ("", "VILLEBOURG EST"),
+        ];
+        page.extend_from_slice(rows);
+        two_columns(&page)
+    }
+
+    #[test]
+    fn a_page_read_whole_that_agrees_wins_over_a_cut_one_that_does_not() {
+        // Cut, the milk keeps its article and the ticket its total, but its
+        // price past the edge is lost: only the page read whole agrees.
+        let text = beside_an_address(&[
+            ("PAIN 1,00", ""),
+            ("LAIT  0,95", "1,95"),
+            ("TOTAL 2,95", ""),
+        ]);
+        let r = parse_receipt(&text);
+        assert_eq!(
+            r.items,
+            vec![
+                item("PAIN", 1.0, None, 100),
+                item("LAIT 0,95", 1.0, None, 195)
+            ],
+            "{text}"
+        );
+        assert_eq!(r.total_mismatch, None, "{text}");
+    }
+
+    #[test]
+    fn neither_reading_agreeing_the_one_that_keeps_the_total_wins() {
+        // Cut, the total loses its amount: the page is read whole, total
+        // and all, though it disagrees with the articles.
+        let text = beside_an_address(&[("PAIN 1,00", ""), ("LAIT 0,95", ""), ("TOTAL", "9,99")]);
+        let r = parse_receipt(&text);
+        assert_eq!(r.items.len(), 2, "{text}");
+        assert_eq!(r.total_cents, Some(999), "{text}");
+    }
+
+    #[test]
+    fn neither_reading_agreeing_the_cut_one_wins_with_as_many_articles() {
+        // The total misread, both readings give the same articles: the cut
+        // one, without the card slip, names the store.
+        let text = beside_an_address(&[("PAIN 1,00", ""), ("LAIT 0,95", ""), ("TOTAL 9,99", "")]);
+        let r = parse_receipt(&text);
+        assert_eq!(
+            r.items,
+            vec![item("PAIN", 1.0, None, 100), item("LAIT", 1.0, None, 95)],
+            "{text}"
+        );
+        assert_eq!(r.total_cents, Some(999), "{text}");
+        assert_eq!(r.store.as_deref(), Some("ENSEIGNE"), "{text}");
+    }
+
+    #[test]
+    fn a_right_column_needs_three_lines_and_a_gap_of_two_spaces() {
+        // Two lines alone that far right make no column.
+        let page = two_columns(&[
+            ("ENSEIGNE", ""),
+            ("", "RUE DES LILAS"),
+            ("", "VILLE EXEMPLE"),
+        ]);
+        assert_eq!(right_column(&page.lines().collect::<Vec<_>>()), None);
+        // A word past the edge one space from the text before it continues
+        // that text; two spaces part a column.
+        assert_eq!(
+            left_of("PAIN DE MIE COMPLET 1,55", 10),
+            "PAIN DE MIE COMPLET 1,55"
+        );
+        assert_eq!(left_of("PAIN 1,55   DEBIT", 10), "PAIN 1,55   ");
+        assert_eq!(left_of("PAIN 1,55  DEBIT", 10), "PAIN 1,55  ");
+        assert_eq!(left_of("            DEBIT", 10), "            ");
+    }
+
+    #[test]
+    fn the_match_ticket_of_the_corpus_agrees_with_its_total() {
+        let r = parse_receipt(include_str!(
+            "../../tests/fixtures/receipts/corpus/match-2026-12-09.txt"
+        ));
+        assert_eq!(r.items.len(), 6, "{:?}", r.items);
+        assert_eq!(r.total_cents, Some(1037));
+        assert_eq!(r.total_mismatch, None);
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
     }
 }

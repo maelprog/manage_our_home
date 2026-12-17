@@ -106,14 +106,20 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   (`Qté. P.pc/kg Montant`), la quantité est lue et retirée du libellé ; les
   titres et sous-totaux de rayon entre étoiles sont écartés. Carrefour Market
   passe à 8/8, 0 faux ; corpus à 48/58 (82,8 %), 1 faux.
+- #1125 : l'e-ticket Match. Une ligne `libellé  qté TVA x % pu € total €`
+  lit sa quantité et son prix, le taux n'étant ni l'un ni l'autre ; une
+  ligne de texte seule, sans chiffre, au-dessus d'un article est un titre de rayon,
+  signalé seulement si le total ne s'accorde pas ; `Total hors avantages`
+  n'est pas le total, et chaque avantage imprimé sous lui vient en
+  déduction de l'article qu'il nomme ; une page sur deux colonnes (le reçu
+  CB à droite, que `pdftotext -layout` garde côte à côte) est lue sans sa
+  colonne de droite. Match passe à 6/6, 0 faux, total juste ; corpus à
+  54/58 (93,1 %), 0 faux.
 
 ### Cas encore mal lus
 
-- **Match** (0/6) : le ticket est imprimé sur deux colonnes, le reçu CB à
-  droite. Aucun article lu ; « MONTANT » 10,37 € (reçu CB) lu comme article ;
-  total 10,84 € au lieu de 10,37 € (« Total hors avantages » pris pour le
-  total) ; magasin lu « FACTURETTE PAIEMENT ». Les titres de rayon sont
-  déclarés illisibles.
+- **Match** (6/6) : seul le magasin reste faux ; en tête du ticket, l'enseigne
+  n'est que dans une phrase (« dans votre supermarché Match de »).
 - **Intermarché** (8/9) : « MERCI FARINE DE BLE » n'est pas lu ; le
   magasin lu est l'adresse, l'enseigne n'étant imprimée que dans l'URL de
   pied de ticket.
@@ -123,5 +129,5 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   en tête du ticket, l'enseigne n'est que dans le logo. Plafond de ce texte tant que l'analyseur
   ne corrige pas les libellés.
 
-Corrections de l'analyseur prévues : #1125, #1127 ; nouvelles
+Corrections de l'analyseur prévues : #1127 ; nouvelles
 enseignes : #1126.
