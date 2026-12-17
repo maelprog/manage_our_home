@@ -108,7 +108,7 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   passe à 8/8, 0 faux ; corpus à 48/58 (82,8 %), 1 faux.
 - #1125 : l'e-ticket Match. Une ligne `libellé  qté TVA x % pu € total €`
   lit sa quantité et son prix, le taux n'étant ni l'un ni l'autre ; une
-  ligne de texte seule au-dessus d'un article est un titre de rayon,
+  ligne de texte seule, sans chiffre, au-dessus d'un article est un titre de rayon,
   signalé seulement si le total ne s'accorde pas ; `Total hors avantages`
   n'est pas le total, et chaque avantage imprimé sous lui vient en
   déduction de l'article qu'il nomme ; une page sur deux colonnes (le reçu
