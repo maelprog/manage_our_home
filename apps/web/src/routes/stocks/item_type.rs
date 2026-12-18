@@ -248,6 +248,20 @@ pub(crate) fn needs_search(label: &str) -> bool {
     !label.is_empty() && !is_non_food(label) && search_query_fits(label)
 }
 
+/// Whether `name` holds a word as apps/api keys a link by it
+/// (`ingredient_links::link_key`, `taxonomy::normalize`): a run of letters
+/// or digits other than `d`, `de`, `du`, `des`, once the leading `l`, `le`,
+/// `la`, `les` are dropped. A name without one takes no type: apps/api
+/// refuses its link (`name_required`, #1156).
+pub(crate) fn holds_a_word(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !matches!(*w, "d" | "de" | "du" | "des"))
+        .skip_while(|w| matches!(*w, "l" | "le" | "la" | "les"));
+    words.next().is_some()
+}
+
 fn is_non_food(label: &str) -> bool {
     label.trim().to_lowercase() == NON_FOOD_LABEL.to_lowercase()
 }
@@ -407,6 +421,38 @@ pub(crate) async fn read(
         Choice::Tag(tag) => Ok(Some(tag)),
         // What the search found is offered in the datalist.
         Choice::Unknown => Err((TypeError::Unknown, found.unwrap_or_default())),
+    }
+}
+
+/// What the searches of a page's fields answered (#1156), by
+/// [`search_key`]; `None` for a search that did not answer.
+pub(crate) type Answers = std::collections::HashMap<String, Option<Vec<Found>>>;
+
+/// The key of a text in [`Answers`]: one search per text, case and the
+/// spaces around it aside.
+pub(crate) fn search_key(label: &str) -> String {
+    label.trim().to_lowercase()
+}
+
+/// [`read`], from the [`Answers`] of the searches already run: a text
+/// that takes a search and has no answer reads as one that did not answer.
+pub(crate) fn read_with(
+    label: &str,
+    hint: &str,
+    answers: &Answers,
+) -> Result<Option<String>, (TypeError, Vec<Found>)> {
+    let found = if needs_search(label) {
+        match answers.get(&search_key(label)) {
+            Some(Some(found)) => Some(found.as_slice()),
+            _ => return Err((TypeError::Unavailable, Vec::new())),
+        }
+    } else {
+        None
+    };
+    match choose(label, hint, found) {
+        Choice::Nothing => Ok(None),
+        Choice::Tag(tag) => Ok(Some(tag)),
+        Choice::Unknown => Err((TypeError::Unknown, found.unwrap_or_default().to_vec())),
     }
 }
 
@@ -907,6 +953,82 @@ mod tests {
             guess_note(TypeGuess::NonFood, "le nom"),
             "Aucun type reconnu d'après le nom : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment."
         );
+    }
+
+    /// #1156: the texts to search are taken once each, case and spaces
+    /// aside; a field is then read from their answers as `read` reads it.
+    #[test]
+    fn a_field_is_read_from_the_answers_of_its_search() {
+        let pastas = found(&[
+            ("en:pastas", "Pâtes"),
+            ("en:fresh-pastas", "Pâtes fraîches"),
+        ]);
+        let mut answers = Answers::new();
+        answers.insert(search_key("  PÂTES "), Some(pastas.clone()));
+        answers.insert(search_key("Riz"), None);
+        assert_eq!(search_key("  PÂTES "), "pâtes");
+        assert_eq!(
+            read_with("pâtes", "", &answers),
+            Ok(Some("en:pastas".into()))
+        );
+        assert_eq!(read_with("", "en:pastas", &answers), Ok(None));
+        assert_eq!(
+            read_with("non alimentaire", "", &answers),
+            Ok(Some(NON_FOOD.into()))
+        );
+        assert_eq!(
+            read_with("Riz", "en:rices", &answers),
+            Err((TypeError::Unavailable, vec![]))
+        );
+        // A text never searched reads as a search that did not answer.
+        assert_eq!(
+            read_with("Lait", "", &answers),
+            Err((TypeError::Unavailable, vec![]))
+        );
+        answers.insert(search_key("Pâtes au blé"), Some(pastas.clone()));
+        assert_eq!(
+            read_with("Pâtes au blé", "en:pastas", &answers),
+            Err((TypeError::Unknown, pastas))
+        );
+        // Too long to search: the hidden id stands for it.
+        let long = "p".repeat(200);
+        assert_eq!(
+            read_with(&long, "en:pastas", &answers),
+            Ok(Some("en:pastas".into()))
+        );
+    }
+
+    /// #1156: a name takes a type only if it holds a word, as apps/api's
+    /// `link_key` reads one — `d`, `de`, `du`, `des` are none, nor a
+    /// leading `l`, `le`, `la`, `les`.
+    #[test]
+    fn a_name_holds_a_word_as_apps_api_keys_a_link() {
+        for name in [
+            "Pâtes",
+            "LAIT 1/2 ÉCR.",
+            "  œufs ",
+            "3",
+            "La vache qui rit",
+            "Pomme de terre",
+        ] {
+            assert!(holds_a_word(name), "{name}");
+        }
+        for name in [
+            "",
+            "   ",
+            "!!!",
+            "*** — ***",
+            "de",
+            "Des",
+            "d'",
+            "Le",
+            "les la",
+            "L' de",
+            "Le de la",
+            "De la",
+        ] {
+            assert!(!holds_a_word(name), "{name}");
+        }
     }
 
     /// The field that proposes a type as the name is typed names where to

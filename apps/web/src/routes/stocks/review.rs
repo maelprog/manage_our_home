@@ -62,7 +62,7 @@ use crate::state::{api_request_auth, AppState};
 use crate::routes::account::allergies::Found;
 
 use super::fields::{expiry_field, merge_label, mode_choice};
-use super::item_type::{self, guess_note, type_field_in, Choice, Propose, TypeError, TypeField};
+use super::item_type::{self, guess_note, type_field_in, Propose, TypeError, TypeField};
 use super::new::{combo_control, datalist, PLACES, PLACE_COMBO, UNITS, UNIT_COMBO};
 use super::receipt::{budget_options, BudgetChoices, BudgetOptions};
 use super::{family_context, fmt_date, fmt_num, stocks_cookie, FamilyContext};
@@ -275,8 +275,9 @@ const UNAVAILABLE: &str =
     "La recherche est indisponible. Réessayez, ou importez sans type : vous pourrez le poser plus tard sur la fiche.";
 
 /// The longest name a type takes: apps/api writes it as the name's link,
-/// whose name is bound (`ingredient_links::LINK_NAME_MAX`).
-const LINK_NAME_MAX: usize = 200;
+/// whose name is bound (`ingredient_links::LINK_NAME_MAX`, a test checks
+/// they agree). Also the reception's (`grocery_list::reception`).
+pub(crate) const LINK_NAME_MAX: usize = 200;
 
 /// What stops a line from being imported as typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +298,9 @@ pub(crate) enum LineError {
     /// A name past the links' bound (apps/api's `LINK_NAME_MAX`) with a
     /// type: the link would not be written.
     NameTooLongForType,
+    /// A name without a word (`***`, `item_type::holds_a_word`) with a
+    /// type: apps/api would refuse its link (#1156).
+    NameWithoutWordForType,
 }
 
 impl LineError {
@@ -316,6 +320,9 @@ impl LineError {
             LineError::TypeInvalid => "Le type d'article n'est pas reconnu.",
             LineError::NameTooLongForType => {
                 "Avec un type d'article, le nom ne peut pas dépasser 200 caractères."
+            }
+            LineError::NameWithoutWordForType => {
+                "Avec un type d'article, le nom doit contenir au moins un mot : complétez-le, ou videz le type."
             }
         }
     }
@@ -693,6 +700,10 @@ pub(crate) fn validate_line(
         ("", _) | (_, "") => None,
         (_, tag) => Some(tag.to_string()),
     };
+    // In apps/api's order (`validate_link`): a word, then the bound.
+    if item_type.is_some() && !item_type::holds_a_word(name) {
+        return Err(LineError::NameWithoutWordForType);
+    }
     if item_type.is_some() && name.chars().count() > LINK_NAME_MAX {
         return Err(LineError::NameTooLongForType);
     }
@@ -1452,42 +1463,50 @@ pub(crate) fn page_body(
     )
 }
 
-/// Reads « Type d'article » on each line ticked (#1136), as the article
-/// forms read it (`item_type::choose`): a type left as proposed is taken
-/// as it is; any other text is searched, once per text. `type_tag` then
-/// holds the type read, or the line its `type_error`.
-async fn resolve_types(state: &AppState, cookie: Option<&str>, review: &mut Review) {
-    let mut searched: std::collections::HashMap<String, Option<Vec<Found>>> =
-        std::collections::HashMap::new();
+/// The texts « Type d'article » is searched for (#1156), once each
+/// (`item_type::search_key`): on the lines ticked whose type is no longer
+/// the one proposed, those that take a search (`item_type::needs_search`).
+pub(crate) fn type_searches(review: &Review) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    review
+        .lines
+        .iter()
+        .filter(|l| l.included && !untouched(l) && item_type::needs_search(&l.type_label))
+        .map(|l| l.type_label.trim().to_string())
+        .filter(|label| keys.insert(item_type::search_key(label)))
+        .collect()
+}
+
+/// Reads « Type d'article » on each line ticked whose type is no longer
+/// the one proposed, from the `answers` of [`type_searches`]
+/// (`item_type::read_with`): `type_tag` then holds the type read, or, with
+/// no id left, the line its `type_error` (#1156).
+pub(crate) fn apply_types(review: &mut Review, answers: &item_type::Answers) {
     for line in review.lines.iter_mut().filter(|l| l.included) {
         if untouched(line) {
             continue;
         }
-        let label = line.type_label.trim().to_string();
-        let found = if item_type::needs_search(&label) {
-            let key = label.to_lowercase();
-            if !searched.contains_key(&key) {
-                let answer = item_type::search(state, cookie, &label).await;
-                searched.insert(key.clone(), answer);
-            }
-            match &searched[&key] {
-                Some(found) => Some(found.clone()),
-                None => {
-                    line.type_error = Some((TypeError::Unavailable, Vec::new()));
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
-        match item_type::choose(&label, &line.type_tag, found.as_deref()) {
-            Choice::Nothing => line.type_tag.clear(),
-            Choice::Tag(tag) => line.type_tag = tag,
-            Choice::Unknown => {
-                line.type_error = Some((TypeError::Unknown, found.unwrap_or_default()))
+        match item_type::read_with(&line.type_label, &line.type_tag, answers) {
+            Ok(tag) => line.type_tag = tag.unwrap_or_default(),
+            Err(error) => {
+                line.type_tag.clear();
+                line.type_error = Some(error);
             }
         }
     }
+}
+
+/// Reads « Type d'article » on each line ticked (#1136), as the article
+/// forms read it (`item_type::choose`): a type left as proposed is taken
+/// as it is; any other text is searched, once per text ([`type_searches`],
+/// [`apply_types`]).
+async fn resolve_types(state: &AppState, cookie: Option<&str>, review: &mut Review) {
+    let mut answers = item_type::Answers::new();
+    for label in type_searches(review) {
+        let found = item_type::search(state, cookie, &label).await;
+        answers.insert(item_type::search_key(&label), found);
+    }
+    apply_types(review, &answers);
 }
 
 /// The whole page.
@@ -2676,6 +2695,52 @@ mod tests {
         assert!(!body(&review, &[], None).contains("Le total lu"));
     }
 
+    /// #1156: a gap of zero, as posted back, is no gap — neither above the
+    /// lines nor by the lines not read.
+    #[test]
+    fn a_gap_of_zero_is_not_told() {
+        let mut review = with_unread_and_discount();
+        review.total_cents = Some(390);
+        review.total_mismatch = Some(-10);
+        let html = body(&review, &[], None);
+        assert!(
+            html.contains("Le total lu") && html.contains("Écart de total"),
+            "{html}"
+        );
+        review.total_mismatch = Some(0);
+        let html = body(&review, &[], None);
+        assert!(!html.contains("Le total lu"), "{html}");
+        assert!(!html.contains("Écart de total"), "{html}");
+        let posted = parse_review(
+            &pairs(&[("total_cents", "390"), ("total_mismatch", "0")]),
+            true,
+        );
+        assert_eq!(posted.total_mismatch, Some(0));
+    }
+
+    /// #1156 (debt of #1138): the line added by hand proposes its type
+    /// from the name typed in it, for the page's family; without one, it
+    /// proposes none.
+    #[test]
+    fn the_line_added_by_hand_proposes_its_type_from_its_name() {
+        let gid = Uuid::from_u128(77);
+        let html = page_body(
+            Uuid::from_u128(1044),
+            &read_review(),
+            &[],
+            "",
+            None,
+            Some(gid),
+        );
+        assert!(html.contains(&format!(
+            r#"data-propose="/stocks/types/proposal" data-propose-group="{gid}" data-propose-from="name.new""#
+        )), "{html}");
+        // Once: the lines read carry the type apps/api proposed.
+        assert_eq!(html.matches("data-propose=").count(), 1);
+        assert!(html.contains(r#"name="name.new""#));
+        assert!(!body(&read_review(), &[], None).contains("data-propose"));
+    }
+
     // -- the lines not read, the ticket's discount (#1103) -----------------------
 
     fn with_unread_and_discount() -> Review {
@@ -3542,6 +3607,130 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    /// #1156: the bound is apps/api's, as its source writes it.
+    #[test]
+    fn the_names_bound_is_apps_api_s() {
+        let api = include_str!("../../../../api/src/stocks/ingredient_links.rs");
+        assert!(
+            api.contains(&format!(
+                "pub const LINK_NAME_MAX: usize = {LINK_NAME_MAX};"
+            )),
+            "apps/api's LINK_NAME_MAX is no longer {LINK_NAME_MAX}"
+        );
+        assert!(LineError::NameTooLongForType
+            .text()
+            .contains(&format!("{LINK_NAME_MAX} caractères")));
+    }
+
+    /// #1156: a name without a word (`***`) takes no type — apps/api
+    /// would refuse its link, and the whole lot with it; without one, it
+    /// is a stock line like any other.
+    #[test]
+    fn a_name_without_a_word_takes_no_type() {
+        let stars = ReviewLine {
+            name: "*** ***".into(),
+            ..proposed_line(TypeOrigin::NonFood)
+        };
+        assert_eq!(
+            validate_line(&stars, false),
+            Err(LineError::NameWithoutWordForType)
+        );
+        assert!(validate_line(
+            &ReviewLine {
+                type_label: String::new(),
+                ..stars
+            },
+            false
+        )
+        .is_ok());
+    }
+
+    /// #1156: the texts to search, once each, on the lines ticked whose
+    /// type is no longer the one proposed.
+    #[test]
+    fn the_types_to_search_are_those_changed_on_the_lines_ticked() {
+        let r = review(
+            vec![
+                proposed_line(TypeOrigin::Ticket),
+                ReviewLine {
+                    type_label: "Pâtes".into(),
+                    ..line("Coquillettes")
+                },
+                ReviewLine {
+                    type_label: " pâtes ".into(),
+                    ..line("Spaghetti")
+                },
+                ReviewLine {
+                    type_label: "Riz".into(),
+                    included: false,
+                    ..line("Riz")
+                },
+                ReviewLine {
+                    type_label: "Non alimentaire".into(),
+                    ..line("Lessive")
+                },
+            ],
+            false,
+        );
+        assert_eq!(type_searches(&r), ["Pâtes"]);
+    }
+
+    /// #1156: each line's type is read from the answers; one in error
+    /// keeps no id, so that `item_type_tag` is sent back empty.
+    #[test]
+    fn each_type_is_read_from_the_answers_and_one_in_error_keeps_no_id() {
+        let pastas = vec![Found {
+            tag: "en:pastas".into(),
+            label: "Pâtes".into(),
+        }];
+        let mut answers = item_type::Answers::new();
+        answers.insert("pâtes".into(), Some(pastas.clone()));
+        answers.insert("pâtes au blé".into(), Some(pastas.clone()));
+        answers.insert("riz".into(), None);
+        let with = |label: &str, tag: &str| ReviewLine {
+            type_label: label.into(),
+            type_tag: tag.into(),
+            ..line("Article")
+        };
+        let mut r = review(
+            vec![
+                proposed_line(TypeOrigin::Ticket),
+                with("Pâtes", ""),
+                with("Pâtes au blé", "en:old"),
+                with("Riz", "en:rices"),
+                with("", "en:pastas"),
+                ReviewLine {
+                    included: false,
+                    ..with("Pâtes au blé", "en:old")
+                },
+            ],
+            false,
+        );
+        apply_types(&mut r, &answers);
+        let got: Vec<(&str, Option<TypeError>)> = r
+            .lines
+            .iter()
+            .map(|l| (l.type_tag.as_str(), l.type_error.as_ref().map(|(e, _)| *e)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("en:semi-skimmed-milks", None),
+                ("en:pastas", None),
+                ("", Some(TypeError::Unknown)),
+                ("", Some(TypeError::Unavailable)),
+                ("", None),
+                ("en:old", None),
+            ]
+        );
+        assert_eq!(r.lines[2].type_error, Some((TypeError::Unknown, pastas)));
+        let html = line_item(2, &r.lines[2], Some(LineError::TypeInvalid), None);
+        assert!(
+            html.contains(r#"name="item_type_tag.2" value="""#),
+            "{html}"
+        );
     }
 
     #[test]
