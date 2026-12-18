@@ -549,13 +549,15 @@ const ADDRESSES: &[&[&str]] = &[
 const AMBIGUOUS_ADDRESSES: &[&str] = &["PARC", "PLACE", "ZONE"];
 
 /// The words that make one of `AMBIGUOUS_ADDRESSES` an address (`Parc
-/// d'Activite`, `ZONE COMMERCIALE`, `PLACE DU MARCHE`), `D'` cut at its
+/// d'Activite`, `ZONE ACTIVITES`, `ZONE COMMERCIALE`, `PLACE DU MARCHE`), `D'` cut at its
 /// apostrophe.
 const ADDRESS_COMPLEMENTS: &[&str] = &[
     "D",
     "DE",
     "DU",
     "DES",
+    "ACTIVITE",
+    "ACTIVITES",
     "COMMERCIAL",
     "COMMERCIALE",
     "INDUSTRIEL",
@@ -4076,6 +4078,20 @@ ENSEIGNE
             "ZONE COMMERCIALE NORD",
             "Zone Industrielle Est",
             "ZONE D'ACTIVITES DU MOULIN",
+        ] {
+            let text = format!("{address}\nENSEIGNE\nPAIN 1,00\nTOTAL 1,00\n");
+            let r = parse_receipt(&text);
+            assert_eq!(r.store.as_deref(), Some("ENSEIGNE"), "{address}");
+        }
+    }
+
+    #[test]
+    fn an_activity_zone_without_its_preposition_is_an_address() {
+        for address in [
+            "ZONE ACTIVITES LES PINS",
+            "ZONE ACTIVITE NORD",
+            "PARC ACTIVITES",
+            "Parc Activite du Moulin",
         ] {
             let text = format!("{address}\nENSEIGNE\nPAIN 1,00\nTOTAL 1,00\n");
             let r = parse_receipt(&text);
