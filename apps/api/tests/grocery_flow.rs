@@ -1522,6 +1522,99 @@ async fn the_list_counts_lines_in_packs_of_scanned_articles(db: PgPool) {
     );
 }
 
+/// #1155: a scanned article the family linked to `non-food` (#1134) does
+/// not set the packs of a grocery line of its name, nor does one Open Food
+/// Facts says is « Non alimentaire » (#1138); an unlinked article still
+/// does.
+#[sqlx::test]
+async fn an_article_linked_to_no_food_sets_no_packs(db: PgPool) {
+    let router = test_router(db.clone());
+    let cookie = register_verify_login(
+        &router,
+        &db,
+        "grocery-packs-links@example.test",
+        "owner-password1",
+    )
+    .await;
+    let group_id = create_group(&router, &cookie, "Foyer").await;
+
+    // What a scan would have cached (#402), written directly.
+    for (code, name, quantity, tags) in [
+        ("3038350208002", "Coquillettes", "500 g", vec!["en:pastas"]),
+        ("3256220000017", "Bicarbonate", "500 g", vec![]),
+        (
+            "3045320094084",
+            "Sucre",
+            "1 kg",
+            vec!["en:non-food-products"],
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO off_products (code, name, quantity, categories_tags) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(code)
+        .bind(name)
+        .bind(quantity)
+        .bind(tags)
+        .execute(&db)
+        .await
+        .unwrap();
+        let res = call(
+            &router,
+            Method::POST,
+            &format!("/groups/{group_id}/stock-items"),
+            Some(&cookie),
+            Some(serde_json::json!({"name": name, "quantity": 0.0, "unit": "g", "barcode": code})),
+        )
+        .await;
+        assert_status(&res, StatusCode::CREATED);
+    }
+    let res = call(
+        &router,
+        Method::PUT,
+        &format!("/groups/{group_id}/ingredient-links/Bicarbonate"),
+        Some(&cookie),
+        Some(serde_json::json!({"tag": "non-food"})),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    for (name, quantity) in [
+        ("Coquillettes", 380.0),
+        ("Bicarbonate", 300.0),
+        ("Sucre", 500.0),
+    ] {
+        let res = call(
+            &router,
+            Method::POST,
+            &format!("/groups/{group_id}/grocery-items"),
+            Some(&cookie),
+            Some(serde_json::json!({"name": name, "quantity": quantity, "unit": "g"})),
+        )
+        .await;
+        assert_status(&res, StatusCode::CREATED);
+    }
+
+    let res = call(
+        &router,
+        Method::GET,
+        &format!("/groups/{group_id}/grocery-items"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    let items = json_body(res).await["items"].as_array().unwrap().clone();
+    let item = |name: &str| items.iter().find(|i| i["name"] == name).unwrap().clone();
+    assert_eq!(
+        item("Coquillettes")["pack"],
+        serde_json::json!({"count": 1, "size": {"quantity": 500.0, "unit": "g"}})
+    );
+    let soda = item("Bicarbonate");
+    assert!(soda.get("pack").is_none(), "{soda:?}");
+    let sugar = item("Sucre");
+    assert!(sugar.get("pack").is_none(), "{sugar:?}");
+}
+
 /// AC #866: the edit and the delete of a grocery item follow the family's `grocery_edit` threshold, the creator
 /// keeping the hand on what they wrote (`common::thresholds`).
 #[sqlx::test]
