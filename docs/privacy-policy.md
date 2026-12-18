@@ -709,8 +709,9 @@ de la purge dépasserait.
   identifiant technique rattaché à aucune identité.
 - **Ce qu'elle laisse en place** : le contenu que vous avez créé au sein
   d'un groupe familial — événements et pièces jointes, tâches cochées,
-  messages, stocks, recettes et historique des repas, liste de courses,
-  budget, et les groupes que vous avez créés — reste visible pour les
+  messages, stocks, recettes, sélections de recettes et historique des
+  repas, liste de courses, budget, et les groupes que vous avez créés —
+  reste visible pour les
   autres membres de ce groupe, mais n'est plus rattaché à votre identité.
   C'est un choix intentionnel, cohérent avec le fonctionnement d'un espace
   familial partagé, et un engagement contractuel autant qu'une
