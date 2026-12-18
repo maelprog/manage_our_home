@@ -36,8 +36,8 @@
 //! and within the avatar's bound
 //! (`avatar::DECODE_PEAK_BYTES`; `tests/receipt_ocr_memory.rs` counted
 //! 32.0 MiB at most for a reduction on 2026-11-28, on 28 cores as on one,
-//! a CMYK JPEG of 16 384²; 39.5 MiB for an enlargement on 2026-12-10, on
-//! 7 cores, a progressive CMYK JPEG of 153 × 16 337 enlarged twice to
+//! a CMYK JPEG of 16 384²; 38.2 MiB for an enlargement on 2026-12-18, on
+//! 7 cores, a progressive CMYK JPEG of 479 × 5219 enlarged twice to
 //! `UPSCALED_MAX_PIXELS`): a JPEG in
 //! the inverse DCT to `REDUCED_JPEG_MAX_PIXELS` up to 200 Mpx, to 4.2 Mpx
 //! at most past it (`avatar::decode_jpeg_reduced`), a PNG row by row to
@@ -106,13 +106,28 @@ pub const MAX_UPSCALE: u32 = 4;
 /// four times to this bound, was read with 1.8 to 2.4 s of `TIME_BUDGET`
 /// to spare at 12 Mpx (119 × 6300), 2.7 to 5.5 s at 10 Mpx (119 × 5252):
 /// release builds on development machines, 2026-12-09 and 10, not the
-/// staging node (`tests/receipt_ocr.rs`). This bound does not keep a
-/// reading within `TIME_BUDGET`: Tesseract's time follows the lines of the
-/// ticket rather than the enlarged pixels, and a narrow ticket dense with
-/// text, enlarged three or four times (119 × 9337, 80 × 7812), runs past
-/// it.
+/// staging node (`tests/receipt_ocr.rs`). This bound alone does not keep a
+/// reading within `TIME_BUDGET`: `UPSCALED_MAX_SIDE` does.
 pub const UPSCALED_MAX_PIXELS: u64 = 10_000_000;
 const _: () = assert!(UPSCALED_MAX_PIXELS <= MAX_PIXELS);
+
+/// The longest an enlarged picture's side may be, in pixels (#1158).
+/// Tesseract's time follows the lines of text it finds rather than the
+/// enlarged pixels, and these are bounded by the enlarged long side: a
+/// ticket 119 px wide dense with text, enlarged three times to 357 ×
+/// 28 011 (under `UPSCALED_MAX_PIXELS`), took 20.2 s of Tesseract alone,
+/// one 80 px wide enlarged four times to 320 × 31 248, 23.6 s; at this
+/// bound the slowest, 119 × 6000 enlarged twice, 8.2 s, and 16 384 px
+/// gave up to 11.9 s (release build on a development machine,
+/// 2026-12-18, `tests/receipt_ocr.rs`). It keeps the enlarged picture
+/// under `TESSERACT_MAX_SIDE` too.
+pub const UPSCALED_MAX_SIDE: u32 = 12_000;
+
+/// The longest side Tesseract reads, in pixels: past it, it refuses the
+/// picture (« Image too large », 5.3.0, 238 × 32 768 refused and 238 ×
+/// 32 767 read on 2026-12-18), which the reading reports `Unreadable`.
+pub const TESSERACT_MAX_SIDE: u32 = 32_767;
+const _: () = assert!(UPSCALED_MAX_SIDE <= TESSERACT_MAX_SIDE);
 
 /// The most pages a PDF may have (arbitrage of 2026-11-28). A longer one is
 /// refused on its page count, before anything is rendered.
@@ -983,16 +998,19 @@ pub fn reduction_factor(width: u32, height: u32, max_pixels: u64) -> u32 {
 /// The whole factor a `width` × `height` picture is enlarged by before
 /// Tesseract: 1 when its short side is `UPSCALE_SHORT_SIDE` or more, else
 /// the smallest that brings it there, `MAX_UPSCALE` at most, and no more
-/// than keeps the enlarged picture within `UPSCALED_MAX_PIXELS` — 1 when
-/// even twice is past it.
+/// than keeps the enlarged picture within `UPSCALED_MAX_PIXELS` and its
+/// long side within `UPSCALED_MAX_SIDE` — 1 when even twice is past
+/// either.
 pub fn upscale_factor(width: u32, height: u32) -> u32 {
     let short = width.min(height);
     if short == 0 || short >= UPSCALE_SHORT_SIDE {
         return 1;
     }
+    let long = u64::from(width.max(height));
     let fits = |factor: u32| {
         u64::from(width) * u64::from(height) * u64::from(factor) * u64::from(factor)
             <= UPSCALED_MAX_PIXELS
+            && long * u64::from(factor) <= u64::from(UPSCALED_MAX_SIDE)
     };
     let mut factor = UPSCALE_SHORT_SIDE.div_ceil(short).min(MAX_UPSCALE);
     while factor > 1 && !fits(factor) {
@@ -1384,19 +1402,64 @@ mod tests {
     fn an_enlarged_picture_stays_under_its_pixel_bound() {
         // 242 × 16 000 twice as large is 15.5 Mpx: not enlarged.
         assert_eq!(upscale_factor(242, 16_000), 1);
-        // 200 × 12 000: thrice is 21.6 Mpx, twice 9.6 Mpx.
-        assert_eq!(upscale_factor(200, 12_000), 2);
-        for width in [1, 7, 100, 159, 160, 239, 240, 241, 479] {
-            for height in [1, 300, 1600, 6000, 12_000, 25_000, 65_535, u32::MAX] {
-                let factor = upscale_factor(width, height);
-                assert!((1..=MAX_UPSCALE).contains(&factor), "{width}x{height}");
-                if factor > 1 {
-                    let pixels = u64::from(width * factor) * u64::from(height) * u64::from(factor);
-                    assert!(pixels <= UPSCALED_MAX_PIXELS, "{width}x{height}");
-                    assert!(pixels <= MAX_PIXELS, "{width}x{height}");
+        // 479 × 5219 twice as large is 958 × 10 438, 9.99 Mpx; one row
+        // more is past `UPSCALED_MAX_PIXELS`.
+        assert_eq!(upscale_factor(479, 5_219), 2);
+        assert_eq!(upscale_factor(479, 5_220), 1);
+        for width in [1, 7, 80, 100, 119, 159, 160, 239, 240, 241, 479] {
+            for height in [
+                1,
+                300,
+                1600,
+                3000,
+                4000,
+                5252,
+                6000,
+                7812,
+                9337,
+                12_000,
+                21_008,
+                25_000,
+                32_767,
+                65_535,
+                u32::MAX,
+            ] {
+                for (width, height) in [(width, height), (height, width)] {
+                    let factor = upscale_factor(width, height);
+                    assert!((1..=MAX_UPSCALE).contains(&factor), "{width}x{height}");
+                    if factor > 1 {
+                        let pixels =
+                            u64::from(width * factor) * u64::from(height) * u64::from(factor);
+                        assert!(pixels <= UPSCALED_MAX_PIXELS, "{width}x{height}");
+                        assert!(pixels <= MAX_PIXELS, "{width}x{height}");
+                        let long = width.max(height) * factor;
+                        assert!(long <= UPSCALED_MAX_SIDE, "{width}x{height}");
+                        assert!(long <= TESSERACT_MAX_SIDE, "{width}x{height}");
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_narrow_ticket_is_enlarged_less_or_not_at_all() {
+        // Dense with text, enlarged three or four times within
+        // `UPSCALED_MAX_PIXELS`, they ran past `TIME_BUDGET` (#1158).
+        assert_eq!(upscale_factor(119, 9_337), 1);
+        assert_eq!(upscale_factor(80, 7_812), 1);
+        // Twice as large, past what Tesseract reads (42 016 px): read as
+        // it is, as before #1083.
+        assert_eq!(upscale_factor(119, 21_008), 1);
+        assert_eq!(upscale_factor(21_008, 119), 1);
+        // Enlarged as much as `UPSCALED_MAX_SIDE` lets it be.
+        assert_eq!(upscale_factor(119, 3_000), 4);
+        assert_eq!(upscale_factor(119, 3_001), 3);
+        assert_eq!(upscale_factor(119, 4_000), 3);
+        assert_eq!(upscale_factor(119, 5_252), 2);
+        assert_eq!(upscale_factor(119, 6_000), 2);
+        assert_eq!(upscale_factor(119, 6_001), 1);
+        // The screenshot of #1083 is enlarged as it was.
+        assert_eq!(upscale_factor(242, 1600), 2);
     }
 
     fn far() -> std::time::Instant {
