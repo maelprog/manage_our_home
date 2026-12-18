@@ -51,9 +51,9 @@ use crate::routes::account::allergies::Found;
 use crate::routes::agenda::new::is_form_urlencoded;
 use crate::routes::stocks::fields::{expiry_field, merge_label, mode_choice};
 use crate::routes::stocks::fmt_num;
-use crate::routes::stocks::item_type::{
-    self, guess_note, type_field_in, Choice, TypeError, TypeField,
-};
+use crate::routes::stocks::item_type::{self, guess_note, type_field_in, TypeError, TypeField};
+// The links' bound, as the till receipt's review keeps it.
+use crate::routes::stocks::review::LINK_NAME_MAX;
 use manage_our_home_shared::dto::stocks::{ScannedType, TypeGuess};
 // Tested here since the reception's merge choice names its stock line so.
 #[cfg(test)]
@@ -96,6 +96,10 @@ pub(crate) struct FormLine {
     /// The field in error once read, and what the search found; set by
     /// `resolve_types`, never posted.
     pub type_error: Option<(TypeError, Vec<Found>)>,
+    /// The name of the stock line the article would merge into, as that
+    /// line writes it (a hidden field): the one the note quotes when the
+    /// type comes from it (#1156). Empty without one.
+    pub stock_name: String,
 }
 
 /// Where the type a line proposes comes from (#1137).
@@ -142,9 +146,10 @@ impl TypeFrom {
 const UNAVAILABLE: &str =
     "La recherche est indisponible. Réessayez, ou réceptionnez sans type : vous pourrez le poser plus tard sur la fiche.";
 
-/// The longest name a type takes: apps/api writes it as the name's link,
-/// whose name is bound (`ingredient_links::LINK_NAME_MAX`).
-const LINK_NAME_MAX: usize = 200;
+/// What the note adds when a type received as a new line also becomes the
+/// existing line's (#1156).
+const NEW_LINE_TOO: &str =
+    " En nouvelle ligne, ce type devient aussi celui de la ligne existante, qui porte le même nom.";
 
 /// Whether « Type d'article » still holds the type proposed, as proposed:
 /// no search reads it again, and the note still says where it comes from.
@@ -166,6 +171,20 @@ pub(crate) fn type_note(line: &FormLine) -> Option<String> {
     } else {
         TypeFrom::None
     };
+    // The stock line the type comes from, by its own name; a form posted
+    // without it quotes the article's.
+    let stock = if line.stock_name.is_empty() {
+        &line.name
+    } else {
+        &line.stock_name
+    };
+    // The type goes to the name: received as a new line, an article gives
+    // it to the existing line too (#1156) — unless it is that line's own
+    // (`Stock`) or the family's (`Link`) already, or none is written.
+    let too = match from {
+        TypeFrom::Guess(_) | TypeFrom::None if !line.type_label.trim().is_empty() => NEW_LINE_TOO,
+        _ => "",
+    };
     match (from, may_merge) {
         (TypeFrom::Link, false) => Some(
             "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.".to_string(),
@@ -174,21 +193,19 @@ pub(crate) fn type_note(line: &FormLine) -> Option<String> {
             "Le type que la famille a déjà donné à ce nom : sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.".to_string(),
         ),
         (TypeFrom::Stock, false) => Some(format!(
-            "Repris de la ligne de stock « {} » : vous pouvez le modifier.",
-            line.name
+            "Repris de la ligne de stock « {stock} » : vous pouvez le modifier."
         )),
         (TypeFrom::Stock, true) => Some(format!(
-            "Repris de la ligne de stock « {} » : sans effet si vous l'ajoutez à cette ligne.",
-            line.name
+            "Repris de la ligne de stock « {stock} » : sans effet si vous l'ajoutez à cette ligne."
         )),
         (TypeFrom::Guess(guess), false) => Some(guess_note(guess, "le nom")),
         (TypeFrom::Guess(guess), true) => Some(format!(
-            "{} Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.",
+            "{} Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.{too}",
             guess_note(guess, "le nom")
         )),
-        (TypeFrom::None, true) => Some(
-            "Sans effet si vous ajoutez à la ligne existante : elle garde son type.".to_string(),
-        ),
+        (TypeFrom::None, true) => Some(format!(
+            "Sans effet si vous ajoutez à la ligne existante : elle garde son type.{too}"
+        )),
         (TypeFrom::None, false) => None,
     }
 }
@@ -229,6 +246,9 @@ pub(crate) enum LineError {
     /// A name past the links' bound with a type: the link would not be
     /// written.
     NameTooLongForType,
+    /// A name without a word (`***`, `item_type::holds_a_word`) with a
+    /// type: apps/api would refuse its link (#1156).
+    NameWithoutWordForType,
 }
 
 impl LineError {
@@ -248,6 +268,9 @@ impl LineError {
             }
             LineError::NameTooLongForType => {
                 "Avec un type d'article, le nom ne peut pas dépasser 200 caractères : raccourcissez-le sur la liste de courses, ou videz le champ."
+            }
+            LineError::NameWithoutWordForType => {
+                "Avec un type d'article, le nom doit contenir au moins un mot : renommez l'article sur la liste de courses, ou videz le champ."
             }
         }
     }
@@ -289,6 +312,11 @@ pub(crate) fn form_line(line: &ReceptionLine) -> FormLine {
             None => TypeFrom::None,
         },
         type_error: None,
+        stock_name: line
+            .stock_item
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -335,6 +363,7 @@ pub(crate) fn parse_form(pairs: &[(String, String)]) -> Vec<FormLine> {
                 proposed_label: text("proposed_label"),
                 type_from: TypeFrom::read(f.get("type_from").copied().unwrap_or_default()),
                 type_error: None,
+                stock_name: text("stock_name"),
             })
         })
         .collect()
@@ -447,6 +476,11 @@ pub(crate) fn validate_lines(
             ("", _) | (_, "") => None,
             (_, tag) => Some(tag.to_string()),
         };
+        // In apps/api's order (`validate_link`): a word, then the bound.
+        if item_type.is_some() && !item_type::holds_a_word(&line.name) {
+            errors.push(Some(LineError::NameWithoutWordForType));
+            continue;
+        }
         if item_type.is_some() && line.name.trim().chars().count() > LINK_NAME_MAX {
             errors.push(Some(LineError::NameTooLongForType));
             continue;
@@ -528,6 +562,7 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
 <input type="hidden" name="proposed.{i}" value="{proposed}"/>
 <input type="hidden" name="proposed_label.{i}" value="{proposed_label}"/>
 <input type="hidden" name="type_from.{i}" value="{type_from}"/>
+<input type="hidden" name="stock_name.{i}" value="{stock_name}"/>
 {type_field}
 <label>Quantité <input type="number" name="quantity.{i}" step="any" value="{quantity}"{described}/></label>
 <label>Unité <input type="text" name="unit.{i}" value="{unit}" placeholder="unité si vide (ex. kg, L)"/></label>
@@ -543,6 +578,7 @@ fn line_fieldset(i: usize, line: &FormLine, error: Option<LineError>) -> String 
         proposed = html_escape(&line.proposed),
         proposed_label = html_escape(&line.proposed_label),
         type_from = line.type_from.code(),
+        stock_name = html_escape(&line.stock_name),
         type_field = type_field_in(&line_type_field(line), &i.to_string(), UNAVAILABLE),
         quantity = html_escape(&line.quantity),
         unit = html_escape(&line.unit),
@@ -643,42 +679,109 @@ pub(crate) async fn stock_lines(
     }
 }
 
-/// Reads « Type d'article » on each line received (#1137), as the article
-/// forms read it (`item_type::choose`): a type left as proposed is taken as
-/// it is; any other text is searched, once per text. `type_tag` then holds
-/// the type read, or the line its `type_error`.
-async fn resolve_types(state: &AppState, cookie: Option<&str>, lines: &mut [FormLine]) {
-    let mut searched: std::collections::HashMap<String, Option<Vec<Found>>> =
-        std::collections::HashMap::new();
+/// The texts « Type d'article » is searched for (#1156), once each
+/// (`item_type::search_key`): on the lines received whose type is no
+/// longer the one proposed, those that take a search
+/// (`item_type::needs_search`).
+pub(crate) fn type_searches(lines: &[FormLine]) -> Vec<String> {
+    once_each(
+        lines
+            .iter()
+            .filter(|l| !l.excluded && !untouched(l) && item_type::needs_search(&l.type_label)),
+    )
+}
+
+/// The texts of `lines`' types, once each, case aside.
+fn once_each<'a>(lines: impl Iterator<Item = &'a FormLine>) -> Vec<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    lines
+        .map(|l| l.type_label.trim().to_string())
+        .filter(|label| keys.insert(item_type::search_key(label)))
+        .collect()
+}
+
+/// Reads « Type d'article » on each line received whose type is no longer
+/// the one proposed, from the `answers` of [`type_searches`]
+/// (`item_type::read_with`): `type_tag` then holds the type read, or, with
+/// no id left, the line its `type_error` (#1156).
+pub(crate) fn apply_types(lines: &mut [FormLine], answers: &item_type::Answers) {
     for line in lines.iter_mut().filter(|l| !l.excluded) {
         if untouched(line) {
             continue;
         }
-        let label = line.type_label.trim().to_string();
-        let found = if item_type::needs_search(&label) {
-            let key = label.to_lowercase();
-            if !searched.contains_key(&key) {
-                let answer = item_type::search(state, cookie, &label).await;
-                searched.insert(key.clone(), answer);
-            }
-            match &searched[&key] {
-                Some(found) => Some(found.clone()),
-                None => {
-                    line.type_error = Some((TypeError::Unavailable, Vec::new()));
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
-        match item_type::choose(&label, &line.type_tag, found.as_deref()) {
-            Choice::Nothing => line.type_tag.clear(),
-            Choice::Tag(tag) => line.type_tag = tag,
-            Choice::Unknown => {
-                line.type_error = Some((TypeError::Unknown, found.unwrap_or_default()))
+        match item_type::read_with(&line.type_label, &line.type_tag, answers) {
+            Ok(tag) => line.type_tag = tag.unwrap_or_default(),
+            Err(error) => {
+                line.type_tag.clear();
+                line.type_error = Some(error);
             }
         }
     }
+}
+
+/// Whether `line` sends a type whose text a search can check again.
+fn sends_searchable_type(line: &FormLine) -> bool {
+    !line.excluded
+        && !line.type_tag.trim().is_empty()
+        && line.type_tag != item_type::NON_FOOD
+        && item_type::needs_search(&line.type_label)
+}
+
+/// After apps/api refused a type it does not know (`unknown_tag`, #1156):
+/// the texts of every type sent, the ones proposed included, to search
+/// again, once each.
+pub(crate) fn sent_type_searches(lines: &[FormLine]) -> Vec<String> {
+    once_each(lines.iter().filter(|l| sends_searchable_type(l)))
+}
+
+/// The lines whose type sent no search for its text bears any more, from
+/// the `answers` of [`sent_type_searches`]: each in error, with no id left
+/// and what was found offered. A search that did not answer points at no
+/// line; « Non alimentaire » is always one.
+pub(crate) fn gone_types(
+    lines: &mut [FormLine],
+    answers: &item_type::Answers,
+) -> Vec<Option<LineError>> {
+    lines
+        .iter_mut()
+        .map(|line| {
+            if !sends_searchable_type(line) {
+                return None;
+            }
+            let found = answers
+                .get(&item_type::search_key(&line.type_label))?
+                .as_ref()?;
+            if found.iter().any(|f| f.tag == line.type_tag) {
+                return None;
+            }
+            line.type_tag.clear();
+            line.type_error = Some((TypeError::Unknown, found.clone()));
+            Some(LineError::TypeUnknown)
+        })
+        .collect()
+}
+
+/// `labels` searched, once each, by their [`item_type::search_key`].
+async fn search_all(
+    state: &AppState,
+    cookie: Option<&str>,
+    labels: Vec<String>,
+) -> item_type::Answers {
+    let mut answers = item_type::Answers::new();
+    for label in labels {
+        let found = item_type::search(state, cookie, &label).await;
+        answers.insert(item_type::search_key(&label), found);
+    }
+    answers
+}
+
+/// Reads « Type d'article » on each line received (#1137), as the article
+/// forms read it (`item_type::choose`): a type left as proposed is taken as
+/// it is; any other text is searched, once per text ([`type_searches`],
+/// [`apply_types`]).
+async fn resolve_types(state: &AppState, cookie: Option<&str>, lines: &mut [FormLine]) {
+    let answers = search_all(state, cookie, type_searches(lines)).await;
+    apply_types(lines, &answers);
 }
 
 /// `POST /grocery-list/reception`: checks the lines, sends the lot, and
@@ -778,6 +881,18 @@ pub async fn post(
                     .and_then(|e| e.as_str())
                     .unwrap_or("unavailable"),
             };
+            // A type gone since it was read (#1156): pointed at on its
+            // line, when a search finds which.
+            if code == "unknown_tag" {
+                let answers =
+                    search_all(&state, cookie.as_deref(), sent_type_searches(&lines)).await;
+                let mut rechecked = lines.clone();
+                let errors = gone_types(&mut rechecked, &answers);
+                if errors.iter().any(Option::is_some) {
+                    let body = page_body(&rechecked, &errors, &banner(code));
+                    return (status, render(&fam.header, &body)).into_response();
+                }
+            }
             again(status, &[], code)
         }
         Err(_) => again(StatusCode::SERVICE_UNAVAILABLE, &[], "unavailable"),
@@ -1663,7 +1778,7 @@ mod tests {
         ));
         assert_eq!(
             type_note(&l).as_deref(),
-            Some("Suggéré d'après une partie du nom : à confirmer, vous pouvez le modifier. Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.")
+            Some("Suggéré d'après une partie du nom : à confirmer, vous pouvez le modifier. Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien. En nouvelle ligne, ce type devient aussi celui de la ligne existante, qui porte le même nom.")
         );
         for guess in [TypeGuess::Name, TypeGuess::Suggestion, TypeGuess::NonFood] {
             let from = TypeFrom::Guess(guess);
@@ -1684,7 +1799,7 @@ mod tests {
         assert!(!untouched(&l));
         assert_eq!(
             type_note(&l).as_deref(),
-            Some("Sans effet si vous ajoutez à la ligne existante : elle garde son type.")
+            Some("Sans effet si vous ajoutez à la ligne existante : elle garde son type. En nouvelle ligne, ce type devient aussi celui de la ligne existante, qui porte le même nom.")
         );
         let mut l = form_line(&proposal_typed(
             ReceptionMode::New,
@@ -1865,8 +1980,243 @@ mod tests {
     #[test]
     fn a_type_refused_by_apps_api_has_its_words() {
         let unavailable = banner("unavailable");
-        for code in ["unknown_tag", "name_too_long", "link_limit_reached"] {
+        for code in [
+            "unknown_tag",
+            "name_too_long",
+            "link_limit_reached",
+            "name_required",
+        ] {
             assert_ne!(banner(code), unavailable, "{code}");
         }
+    }
+
+    // -- #1156 ------------------------------------------------------------------
+
+    /// The stock line's type is said to come from that line, by its own
+    /// name — which may differ from the article's in its case — and that
+    /// name round-trips through the form.
+    #[test]
+    fn the_stock_line_s_type_note_names_that_line() {
+        let mut proposal =
+            proposal_typed(ReceptionMode::Merge, scanned("en:coffees", "Cafés", false));
+        proposal.stock_item = Some(stock_item(10, "CAFÉ moulu", "paquet", None));
+        let l = form_line(&proposal);
+        assert_eq!(l.stock_name, "CAFÉ moulu");
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Repris de la ligne de stock « CAFÉ moulu » : sans effet si vous l'ajoutez à cette ligne.")
+        );
+        let html = page_body(&[l], &[None], "");
+        assert!(
+            html.contains(r#"<input type="hidden" name="stock_name.0" value="CAFÉ moulu"/>"#),
+            "{html}"
+        );
+        let back = parse_form(&pairs(&[
+            ("id.0", &id(1).to_string()),
+            ("stock_name.0", "CAFÉ moulu"),
+        ]));
+        assert_eq!(back[0].stock_name, "CAFÉ moulu");
+        // No stock line to merge into: none named.
+        assert_eq!(
+            form_line(&proposal_typed(ReceptionMode::New, None)).stock_name,
+            ""
+        );
+    }
+
+    /// The article may merge: a type that is not the existing line's own
+    /// (read from the name, or changed) is said to become that line's too
+    /// once received as a new line — the type goes to the name.
+    #[test]
+    fn a_type_received_as_a_new_line_is_said_to_reach_the_existing_one() {
+        const TOO: &str = " En nouvelle ligne, ce type devient aussi celui de la ligne existante, qui porte le même nom.";
+        let guessed = Some(ScannedType {
+            guess: Some(TypeGuess::Suggestion),
+            ..scanned("en:coffees", "Cafés", false).unwrap()
+        });
+        let l = form_line(&proposal_typed(ReceptionMode::Merge, guessed));
+        assert_eq!(
+            type_note(&l),
+            Some(format!("Suggéré d'après une partie du nom : à confirmer, vous pouvez le modifier. Sans effet si vous l'ajoutez à la ligne existante, qui garde le sien.{TOO}"))
+        );
+        let mut l = form_line(&proposal_typed(
+            ReceptionMode::Merge,
+            scanned("en:coffees", "Cafés", false),
+        ));
+        l.type_label = "Thés".into();
+        l.type_tag = "en:teas".into();
+        assert_eq!(
+            type_note(&l),
+            Some(format!(
+                "Sans effet si vous ajoutez à la ligne existante : elle garde son type.{TOO}"
+            ))
+        );
+        // An empty field writes no type; the line's own type, or the
+        // family's, is already the existing line's.
+        l.type_label.clear();
+        assert_eq!(
+            type_note(&l).as_deref(),
+            Some("Sans effet si vous ajoutez à la ligne existante : elle garde son type.")
+        );
+        for from_link in [false, true] {
+            let l = form_line(&proposal_typed(
+                ReceptionMode::Merge,
+                scanned("en:coffees", "Cafés", from_link),
+            ));
+            assert!(!type_note(&l).unwrap().contains(TOO), "{from_link}");
+        }
+        // No existing line: nothing to say.
+        let mut l = form_line(&proposal_typed(ReceptionMode::New, None));
+        l.type_label = "Thés".into();
+        assert_eq!(type_note(&l), None);
+    }
+
+    /// A name without a word (`***`) takes no type — apps/api would refuse
+    /// its link, and the whole lot with it.
+    #[test]
+    fn a_name_without_a_word_takes_no_type() {
+        let mut a = line(1, "*** ***", ReceptionMode::New);
+        assert!(validate_lines(&[a.clone()], &[], &[]).is_ok());
+        a.type_label = "Non alimentaire".into();
+        a.type_tag = "non-food".into();
+        assert_eq!(
+            validate_lines(&[a], &[], &[]),
+            Err(LotError::Lines(vec![Some(
+                LineError::NameWithoutWordForType
+            )]))
+        );
+    }
+
+    fn typed_line(n: u128, label: &str, tag: &str) -> FormLine {
+        FormLine {
+            type_label: label.into(),
+            type_tag: tag.into(),
+            ..line(n, "Article", ReceptionMode::New)
+        }
+    }
+
+    fn pastas() -> Vec<Found> {
+        vec![Found {
+            tag: "en:pastas".into(),
+            label: "Pâtes".into(),
+        }]
+    }
+
+    /// The texts to search: once each, on the lines received whose type is
+    /// no longer the one proposed.
+    #[test]
+    fn the_types_to_search_are_those_changed_on_the_lines_received() {
+        let proposed = form_line(&proposal_typed(
+            ReceptionMode::New,
+            scanned("en:coffees", "Cafés", true),
+        ));
+        let lines = [
+            proposed,
+            typed_line(2, "Pâtes", ""),
+            typed_line(3, " PÂTES", ""),
+            FormLine {
+                excluded: true,
+                ..typed_line(4, "Riz", "")
+            },
+            typed_line(5, "non alimentaire", ""),
+            typed_line(6, "", "en:rices"),
+        ];
+        assert_eq!(type_searches(&lines), ["Pâtes"]);
+    }
+
+    /// Each type is read from the answers; one in error keeps no id.
+    #[test]
+    fn each_type_is_read_from_the_answers_and_one_in_error_keeps_no_id() {
+        let mut answers = item_type::Answers::new();
+        answers.insert("pâtes".into(), Some(pastas()));
+        answers.insert("pâtes au blé".into(), Some(pastas()));
+        answers.insert("riz".into(), None);
+        let proposed = form_line(&proposal_typed(
+            ReceptionMode::New,
+            scanned("en:coffees", "Cafés", true),
+        ));
+        let mut lines = [
+            proposed,
+            typed_line(2, "Pâtes", ""),
+            typed_line(3, "Pâtes au blé", "en:old"),
+            typed_line(4, "Riz", "en:rices"),
+            typed_line(5, "", "en:pastas"),
+            FormLine {
+                excluded: true,
+                ..typed_line(6, "Pâtes au blé", "en:old")
+            },
+        ];
+        apply_types(&mut lines, &answers);
+        let got: Vec<(&str, Option<TypeError>)> = lines
+            .iter()
+            .map(|l| (l.type_tag.as_str(), l.type_error.as_ref().map(|(e, _)| *e)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("en:coffees", None),
+                ("en:pastas", None),
+                ("", Some(TypeError::Unknown)),
+                ("", Some(TypeError::Unavailable)),
+                ("", None),
+                ("en:old", None),
+            ]
+        );
+        assert_eq!(lines[2].type_error, Some((TypeError::Unknown, pastas())));
+    }
+
+    /// apps/api refused a type that no longer exists (`unknown_tag`): every
+    /// type sent is searched again, the one proposed included, and the
+    /// lines whose type no search bears any more are pointed at.
+    #[test]
+    fn a_type_apps_api_no_longer_knows_is_pointed_at_on_its_line() {
+        let proposed = |tag: &str, label: &str| {
+            form_line(&proposal_typed(
+                ReceptionMode::New,
+                scanned(tag, label, true),
+            ))
+        };
+        let mut lines = vec![
+            proposed("en:gone-pastas", "Pâtes"),
+            proposed("en:coffees", "Cafés"),
+            typed_line(3, "Non alimentaire", "non-food"),
+            typed_line(4, "", ""),
+            FormLine {
+                excluded: true,
+                ..proposed("en:gone-pastas", "Pâtes")
+            },
+            proposed("en:rices", "Riz"),
+            typed_line(7, &"r".repeat(200), "en:rices"),
+        ];
+        assert_eq!(sent_type_searches(&lines), ["Pâtes", "Cafés", "Riz"]);
+        let mut answers = item_type::Answers::new();
+        answers.insert("pâtes".into(), Some(pastas()));
+        answers.insert(
+            "cafés".into(),
+            Some(vec![Found {
+                tag: "en:coffees".into(),
+                label: "Cafés".into(),
+            }]),
+        );
+        // The search did not answer: the line is not pointed at.
+        answers.insert("riz".into(), None);
+        let errors = gone_types(&mut lines, &answers);
+        assert_eq!(
+            errors,
+            [
+                Some(LineError::TypeUnknown),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(lines[0].type_tag, "");
+        assert_eq!(lines[0].type_error, Some((TypeError::Unknown, pastas())));
+        assert_eq!(lines[1].type_tag, "en:coffees");
+        // Nothing found to point at: no line in error.
+        let mut lines = vec![proposed("en:coffees", "Cafés")];
+        assert_eq!(gone_types(&mut lines, &answers), [None]);
     }
 }

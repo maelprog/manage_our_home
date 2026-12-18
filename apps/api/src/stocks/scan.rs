@@ -12,10 +12,11 @@
 //! takes the EAN/UPC path, and the date it carries comes back in
 //! `expires_on`, for the page to pre-fill — never written here. Without
 //! such a date, a known product's category may give one (#404,
-//! `shelf_life`), proposed the same way — unless the family linked the
-//! product's name to `non-food` (#1134, `ingredient_links`). A known
-//! product also comes with the type the form proposes for the article
-//! (#1135, `scanned_type`), else the one its name reads as, to be
+//! `shelf_life`), proposed the same way — unless the product is no food:
+//! its name linked to `non-food` (#1134, `ingredient_links`), or it falls
+//! under Open Food Facts' « Non alimentaire » (#1156, `dated_categories`).
+//! A known product also comes with the type the form proposes for the
+//! article (#1135, `scanned_type`), else the one its name reads as, to be
 //! confirmed (#1138, `product_type`).
 
 use axum::extract::{Path, State};
@@ -28,8 +29,9 @@ use uuid::Uuid;
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::groups::require_role;
+use crate::recipes::suggestions::stock_entry;
 use crate::recipes::taxonomy::{taxonomy, Taxonomy};
-use crate::stocks::ingredient_links::{family_links, link_key, name_type, LinkTag, NON_FOOD};
+use crate::stocks::ingredient_links::{family_links, link_key, name_type, LinkTag};
 use crate::stocks::{barcode, gs1, openfoodfacts, shelf_life};
 use crate::AppState;
 
@@ -100,21 +102,16 @@ pub async fn scan_stock_item(
         None => None,
     };
 
-    // A product its name's link says is no food gets no date from its
-    // category; a GS1 date is its own and stays.
-    let categories_tags = product
+    // A product that is no food gets no date from its category; a GS1
+    // date is its own and stays.
+    let link = product
         .as_ref()
-        .filter(|p| links.get(&link_key(&p.name)).map(String::as_str) != Some(NON_FOOD))
-        .map(|p| p.categories_tags.as_slice())
-        .unwrap_or_default();
+        .and_then(|p| links.get(&link_key(&p.name)))
+        .map(String::as_str);
+    let categories_tags = dated_categories(taxonomy(), link, product.as_ref());
     let proposed = shelf_life::proposed_expiry(gs1_date, categories_tags, today);
     let (item_type, unmatched_category) = match &product {
-        Some(p) => product_type(
-            taxonomy(),
-            links.get(&link_key(&p.name)).map(String::as_str),
-            &p.categories_tags,
-            &p.name,
-        ),
+        Some(p) => product_type(taxonomy(), link, &p.categories_tags, &p.name),
         None => (None, None),
     };
 
@@ -208,6 +205,23 @@ async fn product_for(state: &AppState, code: &str) -> AppResult<Option<ScannedPr
     }
 }
 
+/// The categories a scanned `product` may take a date from (#404): none
+/// for a product that is no food (#1156, user arbitration of 2026-12-18),
+/// as the recipes read it (`suggestions::stock_entry`) — its name's `link`
+/// to `non-food` (#1134), or to Open Food Facts' « Non alimentaire »
+/// (`en:non-food-products`) or what descends from it; without a link, its
+/// own categories under that one.
+pub(crate) fn dated_categories<'a>(
+    taxonomy: &Taxonomy,
+    link: Option<&str>,
+    product: Option<&'a ScannedProduct>,
+) -> &'a [String] {
+    product
+        .filter(|p| !stock_entry(taxonomy, &p.name, link, &p.categories_tags).non_food)
+        .map(|p| p.categories_tags.as_slice())
+        .unwrap_or_default()
+}
+
 /// The type the form proposes for a scanned product of that `name` (#1138):
 /// [`scanned_type`]'s, else the one read from its name, to be confirmed
 /// (`name_type`: its category, its suggestion, else « Non alimentaire »);
@@ -271,6 +285,7 @@ pub(crate) fn scanned_type(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stocks::ingredient_links::{NON_FOOD, NON_FOOD_PRODUCTS};
 
     fn tags(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
@@ -392,6 +407,38 @@ mod tests {
             product_type(t, Some(NON_FOOD), &[], "Lait"),
             (proposed(NON_FOOD, true), None)
         );
+    }
+
+    /// #1156 (debt of #1138): a product that is no food gets no date from
+    /// its categories, whether its name's link says so (`non-food`, or
+    /// Open Food Facts' « Non alimentaire ») or its own categories do —
+    /// user arbitration of 2026-12-18.
+    #[test]
+    fn a_product_that_is_no_food_gets_no_date_from_its_categories() {
+        let t = taxonomy();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let product = |categories: &[&str]| ScannedProduct {
+            name: "Riz long".to_string(),
+            quantity: None,
+            categories_tags: tags(categories),
+        };
+        let dated = |link: Option<&str>, p: &ScannedProduct| {
+            shelf_life::proposed_expiry(None, dated_categories(t, link, Some(p)), today)
+        };
+        let rice = product(&["en:cereals-and-their-products", "en:rices"]);
+        assert!(dated(None, &rice).is_some());
+        assert!(dated(Some("en:rices"), &rice).is_some());
+        // Linked as no food: `non-food`, or the taxonomy's own category.
+        assert_eq!(dated(Some(NON_FOOD), &rice), None);
+        assert_eq!(dated(Some(NON_FOOD_PRODUCTS), &rice), None);
+        // Scanned as no food, a food category beside it or not.
+        let soap = product(&["en:rices", "en:non-food-products"]);
+        assert_eq!(dated(None, &soap), None);
+        assert_eq!(dated_categories(t, None, Some(&soap)), &[] as &[String]);
+        // The family's link to a food comes first, as for the type.
+        assert!(dated(Some("en:rices"), &soap).is_some());
+        // No product, no categories.
+        assert_eq!(dated_categories(t, None, None), &[] as &[String]);
     }
 
     #[test]
