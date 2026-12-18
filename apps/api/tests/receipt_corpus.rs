@@ -484,8 +484,8 @@ mod scoring {
     #[test]
     fn an_article_paired_but_misread_lowers_the_score() {
         // Read right, then the same ticket with one article misread: the
-        // pairing still finds it, so it is neither exact nor false, and
-        // only `inexact` sees the loss.
+        // pairing still finds it, so it is not false; `exact` falls, as it
+        // did before #1154, and `inexact` rises.
         let ticket = expected(&[
             ("FIESTA COLA 1,5L", 2.0, None, 158),
             ("MELON GALIA", 1.0, None, 249),
@@ -508,8 +508,8 @@ mod scoring {
         assert_eq!((misread.exact, misread.inexact), (1, 1));
         assert!(matches!(verdict(&right, &misread), Verdict::Worse(_)));
 
-        // With `exact` and `false` unchanged, a rise of `inexact` alone
-        // fails the ratchet too.
+        // An article read nowhere that comes back misread: `exact` and
+        // `false` do not move, a rise of `inexact` alone fails the ratchet.
         let baseline = Score {
             exact: 1,
             inexact: 0,

@@ -76,10 +76,12 @@ Par cas :
   alors à cet article (lu de travers, non faux).
 - **appariés inexacts** (#1154) : les articles du ticket appariés par la
   deuxième ou la troisième passe (libellé, puis prix), donc appariés moins
-  exacts. Sans ce compte, un article bien lu qui se met à être lu de travers
-  ne baisse que les exacts, et une lecture fausse qui se met à s'apparier à
-  un article manquant, sans le lire juste, baisse les faux : le banc y
-  voyait un progrès. Un article du ticket qui ne s'apparie à rien
+  exacts. Un article bien lu qui se met à être lu de travers fait baisser
+  les exacts : le cliquet le voyait déjà. Sans ce compte, trois changements
+  lui échappaient : une lecture fausse qui s'apparie à un article manquant,
+  sans le lire juste (les faux baissent : le banc y voyait un progrès) ; un
+  article manquant qui revient lu de travers (rien ne bougeait) ; un article
+  lu de travers qui cesse d'être lu (rien ne bougeait). Un article du ticket qui ne s'apparie à rien
   n'est ni exact ni inexact : il manque (attendus − exacts − inexacts).
 - **total**, **date** justes ; **magasin** juste quand le nom lu contient
   l'enseigne attendue normalisée (`CARREFOUR MARKET <ville>` pour
@@ -100,8 +102,11 @@ Par cas :
 Les appariés inexacts ont leur propre cliquet (#1154), à côté de celui des
 exacts et des faux, qui reste tel quel : par cas, `inexact` ne doit pas
 monter, et `exact` ne doit toujours pas baisser. Pas de pondération entre les
-comptes. Un article qui passe d'inexact à exact fait monter `exact` et
-baisser `inexact` : la base est à relever. Un article inexact qui cesse
+comptes. Un article manquant qui revient lu de travers, ou une lecture
+fausse qui s'apparie à lui, fait monter `inexact` : le test échoue (« the
+corpus reads worse than its baseline »), même si les faux baissent. Un
+article qui passe d'inexact à exact fait monter `exact` et baisser
+`inexact` : la base est à relever. Un article inexact qui cesse
 d'être lu ne fait que baisser `inexact` : le test demande aussi de relever la
 base, et c'est la relecture de ce relèvement (des inexacts en moins sans
 exacts en plus) qui le montre.
