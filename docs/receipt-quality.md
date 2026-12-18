@@ -74,6 +74,15 @@ Par cas :
   paiement pris pour un article est faux, sauf s'il porte le prix d'un
   article du ticket resté sans lecture : la passe « même prix » l'apparie
   alors à cet article (lu de travers, non faux).
+- **appariés inexacts** (#1154) : les articles du ticket appariés par la
+  deuxième ou la troisième passe (libellé, puis prix), donc appariés moins
+  exacts. Un article bien lu qui se met à être lu de travers fait baisser
+  les exacts : le cliquet le voyait déjà. Sans ce compte, trois changements
+  lui échappaient : une lecture fausse qui s'apparie à un article manquant,
+  sans le lire juste (les faux baissent : le banc y voyait un progrès) ; un
+  article manquant qui revient lu de travers (rien ne bougeait) ; un article
+  lu de travers qui cesse d'être lu (rien ne bougeait). Un article du ticket qui ne s'apparie à rien
+  n'est ni exact ni inexact : il manque (attendus − exacts − inexacts).
 - **total**, **date** justes ; **magasin** juste quand le nom lu contient
   l'enseigne attendue normalisée (`CARREFOUR MARKET <ville>` pour
   `Carrefour Market`).
@@ -89,6 +98,18 @@ Par cas :
 - si un compte monte sans rien qui baisse : relever la base dans le même
   changement (le message d'échec donne le fichier à jour) ;
 - si un cas manque à la base, ou la base à un cas.
+
+Les appariés inexacts ont leur propre cliquet (#1154), à côté de celui des
+exacts et des faux, qui reste tel quel : par cas, `inexact` ne doit pas
+monter, et `exact` ne doit toujours pas baisser. Pas de pondération entre les
+comptes. Un article manquant qui revient lu de travers, ou une lecture
+fausse qui s'apparie à lui, fait monter `inexact` : le test échoue (« the
+corpus reads worse than its baseline »), même si les faux baissent. Un
+article qui passe d'inexact à exact fait monter `exact` et baisser
+`inexact` : la base est à relever. Un article inexact qui cesse
+d'être lu ne fait que baisser `inexact` : le test demande aussi de relever la
+base, et c'est la relecture de ce relèvement (des inexacts en moins sans
+exacts en plus) qui le montre.
 
 ## Scores de départ
 
@@ -130,6 +151,14 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   sans nom, le site du ticket (`www.intermarche-…`) le donne.
   Intermarché passe à 9/9, magasin juste ; Match, magasin juste ; corpus à
   55/58 (94,8 %), 0 faux, magasin 5/6.
+- #1154 : le banc compte les appariés inexacts, analyseur inchangé. Mesuré
+  le 2026-12-18 : 18 sur le corpus, dont 3 sur les cas réels (la photo
+  Lidl) et 15 sur les cas synthétiques (`synth-action` 4, `synth-colruyt` 4,
+  `synth-picard` 3, `synth-geant-casino`, `synth-leroy-merlin-coupe`,
+  `synth-lidl-plus` et `synth-monoprix` 1 chacun). 94 exacts et 18
+  inexacts sur 113 attendus : le seul article manquant est dans
+  `synth-carrefour-fr`. Exacts, faux, total, date et magasin
+  inchangés.
 
 ### Cas encore mal lus
 

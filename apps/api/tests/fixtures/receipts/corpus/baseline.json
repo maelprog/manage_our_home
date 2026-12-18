@@ -3,6 +3,7 @@
     "exact": 8,
     "expected": 8,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -11,6 +12,7 @@
     "exact": 5,
     "expected": 5,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -19,6 +21,7 @@
     "exact": 9,
     "expected": 9,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -27,6 +30,7 @@
     "exact": 4,
     "expected": 4,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -35,6 +39,7 @@
     "exact": 23,
     "expected": 26,
     "false": 0,
+    "inexact": 3,
     "total": true,
     "date": false,
     "store": false
@@ -43,6 +48,7 @@
     "exact": 6,
     "expected": 6,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -51,6 +57,7 @@
     "exact": 0,
     "expected": 4,
     "false": 0,
+    "inexact": 4,
     "total": true,
     "date": true,
     "store": true
@@ -59,6 +66,7 @@
     "exact": 5,
     "expected": 5,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -67,6 +75,7 @@
     "exact": 4,
     "expected": 4,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -75,6 +84,7 @@
     "exact": 3,
     "expected": 4,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -83,6 +93,7 @@
     "exact": 0,
     "expected": 4,
     "false": 0,
+    "inexact": 4,
     "total": true,
     "date": true,
     "store": true
@@ -91,6 +102,7 @@
     "exact": 4,
     "expected": 4,
     "false": 2,
+    "inexact": 0,
     "total": false,
     "date": true,
     "store": true
@@ -99,6 +111,7 @@
     "exact": 3,
     "expected": 3,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -107,6 +120,7 @@
     "exact": 4,
     "expected": 5,
     "false": 0,
+    "inexact": 1,
     "total": true,
     "date": true,
     "store": true
@@ -115,6 +129,7 @@
     "exact": 4,
     "expected": 4,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -123,6 +138,7 @@
     "exact": 5,
     "expected": 5,
     "false": 0,
+    "inexact": 0,
     "total": true,
     "date": true,
     "store": true
@@ -131,6 +147,7 @@
     "exact": 1,
     "expected": 2,
     "false": 0,
+    "inexact": 1,
     "total": true,
     "date": true,
     "store": true
@@ -139,6 +156,7 @@
     "exact": 3,
     "expected": 4,
     "false": 0,
+    "inexact": 1,
     "total": true,
     "date": true,
     "store": true
@@ -147,6 +165,7 @@
     "exact": 3,
     "expected": 4,
     "false": 0,
+    "inexact": 1,
     "total": true,
     "date": true,
     "store": true
@@ -155,6 +174,7 @@
     "exact": 0,
     "expected": 3,
     "false": 0,
+    "inexact": 3,
     "total": true,
     "date": true,
     "store": true
