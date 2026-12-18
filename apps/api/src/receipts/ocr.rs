@@ -107,7 +107,7 @@ pub const MAX_UPSCALE: u32 = 4;
 /// to spare at 12 Mpx (119 × 6300), 2.7 to 5.5 s at 10 Mpx (119 × 5252):
 /// release builds on development machines, 2026-12-09 and 10, not the
 /// staging node (`tests/receipt_ocr.rs`). This bound alone does not keep a
-/// reading within `TIME_BUDGET`: `UPSCALED_MAX_SIDE` does.
+/// reading within `TIME_BUDGET`; `UPSCALED_MAX_SIDE` bounds it further.
 pub const UPSCALED_MAX_PIXELS: u64 = 10_000_000;
 const _: () = assert!(UPSCALED_MAX_PIXELS <= MAX_PIXELS);
 
@@ -116,11 +116,14 @@ const _: () = assert!(UPSCALED_MAX_PIXELS <= MAX_PIXELS);
 /// enlarged pixels, and these are bounded by the enlarged long side: a
 /// ticket 119 px wide dense with text, enlarged three times to 357 ×
 /// 28 011 (under `UPSCALED_MAX_PIXELS`), took 20.2 s of Tesseract alone,
-/// one 80 px wide enlarged four times to 320 × 31 248, 23.6 s; at this
-/// bound the slowest, 119 × 6000 enlarged twice, 8.2 s, and 16 384 px
-/// gave up to 11.9 s (release build on a development machine,
-/// 2026-12-18, `tests/receipt_ocr.rs`). It keeps the enlarged picture
-/// under `TESSERACT_MAX_SIDE` too.
+/// one 80 px wide enlarged four times to 320 × 31 248, 23.6 s. At this
+/// bound, a measured margin, not a guarantee: the slowest of
+/// `receipt.png` stacked, 119 × 6000 enlarged twice, took 8.2 s (16 384 px
+/// gave up to 11.9 s); random text in DejaVu Mono, 150 × 6000 and
+/// 110 × 6000 enlarged twice, 12.5 and 12.4 s (Tesseract alone, two
+/// development machines, 2026-12-18). A machine 1.6 times
+/// slower, as some of #1102's were, would reach `TIME_BUDGET`. It keeps
+/// the enlarged picture under `TESSERACT_MAX_SIDE` too.
 pub const UPSCALED_MAX_SIDE: u32 = 12_000;
 
 /// The longest side Tesseract reads, in pixels: past it, it refuses the
