@@ -1,6 +1,6 @@
 # Politique de confidentialité — Manage Our Home
 
-Dernière mise à jour : 2026-12-05.
+Dernière mise à jour : 2026-12-18.
 
 ## Qui est responsable de vos données ?
 
@@ -450,8 +450,9 @@ de la purge dépasserait.
   avec elle crée un nouveau compte. Les invitations qu'il a envoyées, ses
   imports calendrier et les entrées des logs d'audit de ses actions sont
   supprimés avec lui. S'il a créé un contenu partagé avec une famille
-  (événement, pièce jointe, tâche cochée, message, article, recette, repas,
-  liste de courses, dépense, groupe), ce contenu appartient à la famille et
+  (événement, pièce jointe, tâche cochée, message, article, recette,
+  sélection de recettes, repas, liste de courses, dépense, groupe), ce
+  contenu appartient à la famille et
   reste : le compte n'est alors pas supprimé mais purgé dans le même délai
   de 7 jours, comme un compte dont la suppression a été demandée — email
   et nom remplacés, mot de passe haché, photo de profil, déclaration d'âge
