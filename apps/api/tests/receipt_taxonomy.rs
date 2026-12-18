@@ -373,7 +373,7 @@ const BASELINE: &[(&str, Counts)] = &[
     (
         "Approximate",
         Counts {
-            exact: 5,
+            exact: 4,
             broader: 2,
             wrong: 1,
             missed: 0,
@@ -383,7 +383,7 @@ const BASELINE: &[(&str, Counts)] = &[
     (
         "Exact",
         Counts {
-            exact: 12,
+            exact: 13,
             broader: 0,
             wrong: 0,
             missed: 0,

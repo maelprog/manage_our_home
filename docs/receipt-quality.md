@@ -159,6 +159,20 @@ Mesurés le 2026-12-11 sur `main` (`533aa91`), analyseur inchangé :
   inexacts sur 113 attendus : le seul article manquant est dans
   `synth-carrefour-fr`. Exacts, faux, total, date et magasin
   inchangés.
+- #1151 : reliquats de #1127, #1125 et #1124. Un nom ouvert par `MERCI`
+  au-dessus d'un montant seul est un article ; une ligne de vignettes
+  au-dessus du décompte de l'article précédent, ou en tête avant tout nom,
+  est signalée, jamais article ni magasin ; l'enseigne d'une phrase se lit
+  sans sa ponctuation finale et en plusieurs mots (`Carrefour Market`,
+  `AD Delhaize`), l'en-tête ne la contenant que par mots entiers ; le code
+  postal se lit en minuscules (`fr35000`), le numéro de rue avec `BIS`/`TER`,
+  `PARC`/`PLACE`/`ZONE` n'ouvrent une adresse qu'après un numéro ou devant
+  un complément (`DE`, `D'`, `COMMERCIALE`…) ; le site se lit après
+  `https://` ; une taille entre parenthèses (`MELON GALIA (800G)`) est lue
+  par la reconnaissance et retirée du nom, que le banc ne mesure pas.
+  Aucun cas du corpus n'imprime les formes corrigées dans l'analyseur :
+  mesuré le 2026-12-18, banc inchangé (94/113 exacts, 18 inexacts,
+  2 faux).
 
 ### Cas encore mal lus
 
