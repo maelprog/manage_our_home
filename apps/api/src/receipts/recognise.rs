@@ -72,7 +72,8 @@ pub struct Recognition {
     pub category: Option<TagId>,
     pub confidence: Confidence,
     /// The quantity the label prints: a size (`1L`, `500 G`, `4X125G` is
-    /// 500 g), a count (`X6`, `6X`), or both multiplied (`1,5L X6` is 9 L).
+    /// 500 g, `(800G)` between parentheses, #1151), a count (`X6`, `6X`),
+    /// or both multiplied (`1,5L X6` is 9 L).
     pub quantity: Option<f64>,
     /// The size's metric unit, written as `parse_pack_size` writes it (`L`,
     /// `g`, `kg`…); `None` for a count alone, which the stock form takes as
@@ -505,6 +506,23 @@ mod tests {
         assert_eq!(quantity("EAU 1000000000L X2"), (None, None));
         assert_eq!(quantity("OEUFS X1000000000"), (Some(MAX_QUANTITY), None));
         assert_eq!(quantity("OEUFS X2000000000"), (None, None));
+    }
+
+    #[test]
+    fn a_size_between_parentheses_is_read_and_left_out_of_the_name() {
+        // `MELON GALIA (800G)`, the Carrefour ticket of the corpus (#1124,
+        // #1151): the size, glued or spaced, is no word of the name.
+        for label in ["MELON GALIA (800G)", "MELON GALIA (800 G)"] {
+            let r = recognise(label);
+            assert_eq!(
+                (r.quantity, r.unit.as_deref()),
+                (Some(800.0), Some("g")),
+                "{label}"
+            );
+            assert_eq!(r.name, "Melon galia", "{label}");
+        }
+        // Words between parentheses that are no size stay in the name.
+        assert_eq!(recognise("PAIN (BIO)").name, "Pain (bio)");
     }
 
     // -- the suggestion (#1138) -------------------------------------------
