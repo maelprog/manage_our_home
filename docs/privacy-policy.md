@@ -452,18 +452,17 @@ de la purge dépasserait.
   supprimés avec lui. S'il a créé un contenu partagé avec une famille
   (événement, pièce jointe, tâche cochée, message, article, recette,
   sélection de recettes, repas, liste de courses, dépense, groupe), ce
-  contenu appartient à la famille et
-  reste : le compte n'est alors pas supprimé mais purgé dans le même délai
-  de 7 jours, comme un compte dont la suppression a été demandée — email
-  et nom remplacés, mot de passe haché, photo de profil, déclaration d'âge
-  et acceptation des conditions effacés, tickets de caisse, sessions,
-  jetons, invitations, imports calendrier et entrées des logs d'audit de
-  ses actions supprimés —, et le contenu reste dans le groupe sous le nom
-  « Utilisateur supprimé » ; l'adresse est de même libre. Un compte relié à
-  Google, membre d'un groupe, qui a accepté une invitation, ou désactivé
-  par l'administrateur du service, n'est jamais supprimé ni purgé ainsi ;
-  un compte qui a envoyé un ticket de caisse sans avoir créé de contenu
-  partagé non plus.
+  contenu appartient à la famille et reste : le compte n'est alors pas
+  supprimé mais purgé dans le même délai de 7 jours, comme un compte dont
+  la suppression a été demandée — email et nom remplacés, mot de passe
+  haché, photo de profil, déclaration d'âge et acceptation des conditions
+  effacés, tickets de caisse, sessions, jetons, invitations, imports
+  calendrier et entrées des logs d'audit de ses actions supprimés —, et le
+  contenu reste dans le groupe sous le nom « Utilisateur supprimé » ;
+  l'adresse est de même libre. Un compte relié à Google, membre d'un
+  groupe, qui a accepté une invitation, ou désactivé par l'administrateur
+  du service, n'est jamais supprimé ni purgé ainsi ; un compte qui a
+  envoyé un ticket de caisse sans avoir créé de contenu partagé non plus.
 - **Photo de profil** : jusqu'à ce que vous la remplaciez ou la
   supprimiez, et au plus tard jusqu'à la purge du compte, qui la supprime.
   Le fichier d'une photo remplacée ou supprimée est effacé aussitôt ; si
