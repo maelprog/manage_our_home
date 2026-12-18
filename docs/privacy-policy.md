@@ -1,6 +1,6 @@
 # Politique de confidentialité — Manage Our Home
 
-Dernière mise à jour : 2026-12-05.
+Dernière mise à jour : 2026-12-18.
 
 ## Qui est responsable de vos données ?
 
@@ -450,19 +450,19 @@ de la purge dépasserait.
   avec elle crée un nouveau compte. Les invitations qu'il a envoyées, ses
   imports calendrier et les entrées des logs d'audit de ses actions sont
   supprimés avec lui. S'il a créé un contenu partagé avec une famille
-  (événement, pièce jointe, tâche cochée, message, article, recette, repas,
-  liste de courses, dépense, groupe), ce contenu appartient à la famille et
-  reste : le compte n'est alors pas supprimé mais purgé dans le même délai
-  de 7 jours, comme un compte dont la suppression a été demandée — email
-  et nom remplacés, mot de passe haché, photo de profil, déclaration d'âge
-  et acceptation des conditions effacés, tickets de caisse, sessions,
-  jetons, invitations, imports calendrier et entrées des logs d'audit de
-  ses actions supprimés —, et le contenu reste dans le groupe sous le nom
-  « Utilisateur supprimé » ; l'adresse est de même libre. Un compte relié à
-  Google, membre d'un groupe, qui a accepté une invitation, ou désactivé
-  par l'administrateur du service, n'est jamais supprimé ni purgé ainsi ;
-  un compte qui a envoyé un ticket de caisse sans avoir créé de contenu
-  partagé non plus.
+  (événement, pièce jointe, tâche cochée, message, article, recette,
+  sélection de recettes, repas, liste de courses, dépense, groupe), ce
+  contenu appartient à la famille et reste : le compte n'est alors pas
+  supprimé mais purgé dans le même délai de 7 jours, comme un compte dont
+  la suppression a été demandée — email et nom remplacés, mot de passe
+  haché, photo de profil, déclaration d'âge et acceptation des conditions
+  effacés, tickets de caisse, sessions, jetons, invitations, imports
+  calendrier et entrées des logs d'audit de ses actions supprimés —, et le
+  contenu reste dans le groupe sous le nom « Utilisateur supprimé » ;
+  l'adresse est de même libre. Un compte relié à Google, membre d'un
+  groupe, qui a accepté une invitation, ou désactivé par l'administrateur
+  du service, n'est jamais supprimé ni purgé ainsi ; un compte qui a
+  envoyé un ticket de caisse sans avoir créé de contenu partagé non plus.
 - **Photo de profil** : jusqu'à ce que vous la remplaciez ou la
   supprimiez, et au plus tard jusqu'à la purge du compte, qui la supprime.
   Le fichier d'une photo remplacée ou supprimée est effacé aussitôt ; si
@@ -708,8 +708,9 @@ de la purge dépasserait.
   identifiant technique rattaché à aucune identité.
 - **Ce qu'elle laisse en place** : le contenu que vous avez créé au sein
   d'un groupe familial — événements et pièces jointes, tâches cochées,
-  messages, stocks, recettes et historique des repas, liste de courses,
-  budget, et les groupes que vous avez créés — reste visible pour les
+  messages, stocks, recettes, sélections de recettes et historique des
+  repas, liste de courses, budget, et les groupes que vous avez créés —
+  reste visible pour les
   autres membres de ce groupe, mais n'est plus rattaché à votre identité.
   C'est un choix intentionnel, cohérent avec le fonctionnement d'un espace
   familial partagé, et un engagement contractuel autant qu'une

@@ -1,6 +1,8 @@
 # Registre des traitements — Manage Our Home
 
 Registre tenu au titre de l'article 30 du RGPD. Dernière mise à jour :
+2026-12-18 (sélections de recettes citées parmi le contenu partagé que la
+purge du compte conserve, « Droit à l'effacement », #1160) ;
 2026-12-05 (compte jamais vérifié, auteur d'un contenu partagé avec une
 famille, anonymisé 7 jours après sa création au lieu d'être conservé,
 son contenu restant, ligne 1, #1068) ;
@@ -607,10 +609,12 @@ Arbitrage du responsable de traitement du 2026-09-19 (#139) : est
 supprimé tout ce qui n'est pas du contenu partagé avec le groupe. Le
 contenu partagé reste, rattaché à la ligne anonymisée : événements, pièces
 jointes et leurs fichiers, tâches cochées
-(`event_occurrence_completions`), messages, stocks, recettes, historique
-des repas, liste de courses, budget, et les groupes créés par le compte.
+(`event_occurrence_completions`), messages, stocks, recettes, sélections
+de recettes (`recipe_selections`), historique des repas, liste de courses,
+budget, et les groupes créés par le compte.
 Cette conservation est portée par les conditions générales
-d'utilisation (« Vos contenus »). Exception (arbitrage du
+d'utilisation (« Vos contenus »), qui nomment les recettes sans encore
+citer leurs sélections (à reprendre avec #1165). Exception (arbitrage du
 responsable de traitement du 2026-10-04, #323) : un groupe que la purge
 laisse sans aucun membre est supprimé, avec tout son contenu — plus
 personne ne peut le voir ni le supprimer. Les lignes partent dans la
