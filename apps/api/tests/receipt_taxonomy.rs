@@ -808,4 +808,27 @@ en:grenaille-potatoes\ten:potatoes\tPomme de terre Grenaille
         );
         assert_eq!(names.suggest(&t, &words("papier toilette"), true), None);
     }
+
+    #[test]
+    fn a_truncation_takes_three_letters_and_a_typo_five() {
+        let t = fixture();
+        let names = Names::new(&t, FIXTURE, "");
+        let set =
+            |words: &[&str]| -> HashSet<String> { words.iter().map(|w| (*w).to_owned()).collect() };
+        // A truncation of two letters stands for nothing; of three, for
+        // every word of the names it begins.
+        assert_eq!(names.candidates("ec", true), set(&[]));
+        assert_eq!(names.candidates("ecr", true), set(&["ecreme"]));
+        assert_eq!(names.candidates("pom", true), set(&["pomme"]));
+        // One edit away: not at four letters, from five on.
+        assert_eq!(names.candidates("lair", true), set(&[]));
+        assert_eq!(names.candidates("pomne", true), set(&["pomme"]));
+        assert_eq!(names.candidates("terrr", true), set(&["terre"]));
+        // Never without `fuzzy`, nor for a word that holds a digit.
+        assert_eq!(names.candidates("pomne", false), set(&[]));
+        assert_eq!(names.candidates("ecr1", true), set(&[]));
+        // A word of the names stands for itself only.
+        assert_eq!(names.candidates("lait", true), set(&["lait"]));
+    }
 }
+
