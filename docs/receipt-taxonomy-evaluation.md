@@ -188,9 +188,10 @@ Search-a-licious.
 
 **Écart à cette demande** : l'en-tête envoyé nomme l'application et sa
 version, mais pointe vers le dépôt au lieu d'une adresse de contact. C'est
-l'en-tête de toute l'application (`stocks/openfoodfacts.rs`, import de
-recettes) tant que l'adresse de contact dédiée, publiée sous pseudonyme,
-n'est pas choisie : le test
+celui du scan (`stocks/openfoodfacts.rs`) ; l'import de recettes envoie le
+même, la mention `recipe import` en plus, vers le même dépôt. Les deux
+restent ainsi tant que l'adresse de contact dédiée, publiée sous
+pseudonyme, n'est pas choisie : le test
 `the_user_agents_carry_the_contact_address_once_it_is_filled` impose d'y
 mettre cette adresse le jour où la politique de confidentialité la porte.
 L'écart relève de #604 (pseudonymiser l'éditeur partout, en-têtes sortants
