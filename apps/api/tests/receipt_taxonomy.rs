@@ -347,8 +347,10 @@ fn label_words(label: &str, in_sample: bool) -> Vec<String> {
                 .then(|| IN_SAMPLE_ABBREVIATIONS.iter().find(|(a, _)| *a == w))
                 .flatten()
                 .map_or(w, |(_, m)| *m);
+            // Read alone, a word may normalize to nothing (`l` of `l'ail`).
             normalize(spelled, true)
                 .split(' ')
+                .filter(|w| !w.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
@@ -807,5 +809,38 @@ en:grenaille-potatoes\ten:potatoes\tPomme de terre Grenaille
             Some(tag(&t, "en:grenaille-potatoes"))
         );
         assert_eq!(names.suggest(&t, &words("papier toilette"), true), None);
+    }
+
+    #[test]
+    fn a_truncation_takes_three_letters_and_a_typo_five() {
+        let t = fixture();
+        let names = Names::new(&t, FIXTURE, "");
+        let set =
+            |words: &[&str]| -> HashSet<String> { words.iter().map(|w| (*w).to_owned()).collect() };
+        // A truncation of two letters stands for nothing; of three, for
+        // every word of the names it begins.
+        assert_eq!(names.candidates("ec", true), set(&[]));
+        assert_eq!(names.candidates("ecr", true), set(&["ecreme"]));
+        assert_eq!(names.candidates("pom", true), set(&["pomme"]));
+        // One edit away: not at four letters, from five on.
+        assert_eq!(names.candidates("lair", true), set(&[]));
+        assert_eq!(names.candidates("pomne", true), set(&["pomme"]));
+        assert_eq!(names.candidates("terrr", true), set(&["terre"]));
+        // Never without `fuzzy`, nor for a word that holds a digit.
+        assert_eq!(names.candidates("pomne", false), set(&[]));
+        assert_eq!(names.candidates("pomm1", true), set(&[]));
+        // A word of the names stands for itself only.
+        assert_eq!(names.candidates("lait", true), set(&["lait"]));
+    }
+}
+
+#[test]
+fn a_label_has_no_empty_word() {
+    // `l'ail`: the article `l`, a word of its own once the label is
+    // normalized, normalizes to nothing when read alone.
+    for in_sample in [false, true] {
+        let words = label_words("Croûtons à l'ail pou", in_sample);
+        assert!(words.iter().all(|w| !w.is_empty()), "{words:?}");
+        assert!(words.contains(&"ail".to_owned()), "{words:?}");
     }
 }
