@@ -347,8 +347,10 @@ fn label_words(label: &str, in_sample: bool) -> Vec<String> {
                 .then(|| IN_SAMPLE_ABBREVIATIONS.iter().find(|(a, _)| *a == w))
                 .flatten()
                 .map_or(w, |(_, m)| *m);
+            // Read alone, a word may normalize to nothing (`l` of `l'ail`).
             normalize(spelled, true)
                 .split(' ')
+                .filter(|w| !w.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
@@ -832,3 +834,13 @@ en:grenaille-potatoes\ten:potatoes\tPomme de terre Grenaille
     }
 }
 
+#[test]
+fn a_label_has_no_empty_word() {
+    // `l'ail`: the article `l`, a word of its own once the label is
+    // normalized, normalizes to nothing when read alone.
+    for in_sample in [false, true] {
+        let words = label_words("Croûtons à l'ail pou", in_sample);
+        assert!(words.iter().all(|w| !w.is_empty()), "{words:?}");
+        assert!(words.contains(&"ail".to_owned()), "{words:?}");
+    }
+}
