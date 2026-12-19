@@ -828,7 +828,7 @@ en:grenaille-potatoes\ten:potatoes\tPomme de terre Grenaille
         assert_eq!(names.candidates("terrr", true), set(&["terre"]));
         // Never without `fuzzy`, nor for a word that holds a digit.
         assert_eq!(names.candidates("pomne", false), set(&[]));
-        assert_eq!(names.candidates("ecr1", true), set(&[]));
+        assert_eq!(names.candidates("pomm1", true), set(&[]));
         // A word of the names stands for itself only.
         assert_eq!(names.candidates("lait", true), set(&["lait"]));
     }
