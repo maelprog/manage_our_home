@@ -745,9 +745,14 @@ async fn a_known_product_comes_with_the_type_to_propose(db: PgPool) {
     assert_eq!(body["item_type"]["label"], "Non alimentaire", "{body}");
     assert_eq!(body["item_type"]["from_link"], true, "{body}");
 
-    // « Mouchoirs » has no category at all: neither a type nor a name.
+    // « Mouchoirs » has no category at all, and its name none either:
+    // « Non alimentaire », to be confirmed (#1138); no category named.
     let body = json_body(scan(&router, &cookie, &group_id, "0036000291452").await).await;
-    assert!(body["item_type"].is_null(), "{body}");
+    assert_eq!(
+        body["item_type"],
+        serde_json::json!({"tag": "non-food", "label": "Non alimentaire", "from_link": false, "guess": "non_food"}),
+        "{body}"
+    );
     assert!(body["unmatched_category"].is_null(), "{body}");
     // An unknown code has no product, hence no type.
     let body = json_body(scan(&router, &cookie, &group_id, UNKNOWN).await).await;

@@ -37,7 +37,7 @@ use std::io::Read;
 use std::sync::LazyLock;
 
 /// A category of the taxonomy: an index into [`Taxonomy`]'s tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TagId(u32);
 
 pub struct Taxonomy {
@@ -56,6 +56,9 @@ pub struct Taxonomy {
     /// Every word of those names and of the aliases that name a tag the
     /// taxonomy has, normalized with their accents folded (#1038).
     words: HashSet<String>,
+    /// Each of those names, and each of those aliases, as its words, with
+    /// its tag: what [`Taxonomy::names_covered`] reads (#1138).
+    names: Vec<(TagId, Vec<String>)>,
 }
 
 /// The embedded data: Open Food Facts' categories with a French name, and
@@ -246,6 +249,7 @@ impl Taxonomy {
             labels,
             searchable,
             words: HashSet::new(),
+            names: Vec::new(),
         };
         let mut errors = Vec::new();
         // (line, name, tag) of each alias whose tag the taxonomy has.
@@ -287,6 +291,18 @@ impl Taxonomy {
             .flat_map(|key| key.split(' '))
             .map(str::to_string)
             .collect();
+        let mut names: Vec<(TagId, Vec<String>)> = taxonomy
+            .searchable
+            .iter()
+            .enumerate()
+            .flat_map(|(i, keys)| keys.iter().map(move |key| (TagId(i as u32), key)))
+            .chain(valid.iter().map(|(_, _, tag)| *tag).zip(&alias_keys))
+            .filter(|(_, key)| !key.is_empty())
+            .map(|(tag, key)| (tag, key.split(' ').map(str::to_string).collect()))
+            .collect();
+        names.sort();
+        names.dedup();
+        taxonomy.names = names;
 
         // What each alias's name resolves to without the aliases, accents
         // kept then folded, as `canonical_ingredient` reads it.
@@ -441,6 +457,46 @@ impl Taxonomy {
 
     pub fn satisfies(&self, stock_tag: TagId, recipe_tag: TagId) -> bool {
         stock_tag == recipe_tag || self.ancestors_or_self(stock_tag).contains(&recipe_tag)
+    }
+
+    /// The category of the longest name whose every word is one of `words`
+    /// (#1138): in any order, each of `words` standing for one word of the
+    /// name, at most once, the others left aside. `words` are read as the
+    /// names are ([`normalize`], accents folded, one word each); the names
+    /// are the taxonomy's French names and the aliases whose tag it has. A
+    /// name of fewer than `min_words` words is no match. When names of
+    /// several categories share the longest length, the one every other
+    /// descends from, as for a name two categories share; else none.
+    pub fn names_covered(&self, words: &[&str], min_words: usize) -> Option<TagId> {
+        let mut held: HashMap<&str, usize> = HashMap::new();
+        for w in words {
+            *held.entry(w).or_default() += 1;
+        }
+        let mut best = min_words.max(1);
+        let mut tags: Vec<TagId> = Vec::new();
+        for (tag, name) in &self.names {
+            if name.len() < best || name.len() > words.len() {
+                continue;
+            }
+            let mut wanted: HashMap<&str, usize> = HashMap::new();
+            for w in name {
+                *wanted.entry(w.as_str()).or_default() += 1;
+            }
+            if !wanted
+                .iter()
+                .all(|(w, n)| held.get(w).is_some_and(|h| h >= n))
+            {
+                continue;
+            }
+            if name.len() > best {
+                best = name.len();
+                tags.clear();
+            }
+            if !tags.contains(tag) {
+                tags.push(*tag);
+            }
+        }
+        self.common_ancestor_among(&tags)
     }
 
     /// Whether `word`, read as a name is ([`normalize`], accents folded),
@@ -910,6 +966,84 @@ en:potatoes\t\tPommes de terre
             assert!(!t.satisfies(stock, tag), "{id} does not satisfy");
         }
         assert!(t.satisfies(tag, fermented));
+    }
+
+    // -- names_covered (#1138) ---------------------------------------------
+
+    /// `names_covered` for the words of `label`, read as a name is.
+    fn covered(t: &Taxonomy, label: &str, min_words: usize) -> Option<TagId> {
+        let read = normalize(label, true);
+        let words: Vec<&str> = read.split(' ').filter(|w| !w.is_empty()).collect();
+        t.names_covered(&words, min_words)
+    }
+
+    #[test]
+    fn the_longest_name_whose_words_the_label_holds_in_any_order_wins() {
+        let t = fixture();
+        assert_eq!(
+            covered(&t, "lactel ecreme demi lait", 2),
+            Some(tag(&t, "en:semi-skimmed-milks"))
+        );
+        assert_eq!(
+            covered(&t, "terre marque pomme", 2),
+            Some(tag(&t, "en:potatoes"))
+        );
+        // Accents folded on both sides.
+        assert_eq!(
+            covered(&t, "fraiche marque creme", 2),
+            Some(tag(&t, "en:creme-fraiche"))
+        );
+    }
+
+    #[test]
+    fn a_name_of_fewer_words_than_the_minimum_is_no_match() {
+        let t = fixture();
+        // `lait` alone covers one word.
+        assert_eq!(covered(&t, "lait marque", 2), None);
+        assert_eq!(covered(&t, "lait marque", 1), Some(tag(&t, "en:milks")));
+        assert_eq!(covered(&t, "", 1), None);
+        // Each word of the label covers one word of a name, once: one
+        // « agar » is not « Agar agar ».
+        let agar = Taxonomy::parse("en:agar-agar\t\tAgar agar\n");
+        assert_eq!(covered(&agar, "agar gelifiant", 2), None);
+        assert_eq!(
+            covered(&agar, "gelifiant agar agar", 2),
+            Some(tag(&agar, "en:agar-agar"))
+        );
+    }
+
+    #[test]
+    fn names_of_one_length_resolve_to_their_common_ancestor_or_to_none() {
+        let tsv = "\
+en:cheeses\t\tFromage blanc|Blanc fromage
+en:fresh-cheeses\ten:cheeses\tFromage frais|Frais fromage
+en:quark\ten:fresh-cheeses\tFromage frais blanc
+en:wines\t\tVin blanc
+";
+        let t = Taxonomy::parse(tsv);
+        // Two names of three words, one category the ancestor of the other.
+        let t2 = Taxonomy::parse(&format!("{tsv}en:quark-2\ten:quark\tBlanc frais fromage\n"));
+        assert_eq!(
+            covered(&t2, "blanc frais fromage", 2),
+            Some(tag(&t2, "en:quark"))
+        );
+        // Two unrelated categories at the longest length: none.
+        assert_eq!(covered(&t, "blanc fromage vin", 2), None);
+        // The longest wins over the shorter ones it holds.
+        assert_eq!(
+            covered(&t, "frais blanc fromage", 2),
+            Some(tag(&t, "en:quark"))
+        );
+    }
+
+    #[test]
+    fn an_alias_is_one_more_name_to_cover() {
+        let (t, errors) = Taxonomy::parse_with_aliases(FIXTURE, "Lait entier cru\ten:milks\n");
+        assert_eq!(errors, vec![]);
+        assert_eq!(
+            covered(&t, "cru marque entier lait", 2),
+            Some(tag(&t, "en:milks"))
+        );
     }
 
     #[test]

@@ -15,7 +15,10 @@
 // attribute, or the application's own downloads, which go without it
 // (`/account/export/download`, an attachment's `?download=1`) —, a link
 // that is no web page, nor an anchor of this page or this page itself:
-// none of them unloads it.
+// none of them unloads it. `_top` and `_parent` name this tab, like `_self`
+// (#1159): the page is never framed — infra/Caddyfile sends
+// `frame-ancestors 'none'` and `X-Frame-Options DENY` —, so its parent and
+// its top are itself.
 var MHomeLinkBusy = (function () {
   "use strict";
 
@@ -26,7 +29,7 @@ var MHomeLinkBusy = (function () {
 
   function waits(link, click, here) {
     if (click.button !== 0 || click.modified) return false;
-    if (link.download || (link.target && link.target.toLowerCase() !== "_self")) return false;
+    if (link.download || (link.target && !/^_(self|top|parent)$/i.test(link.target))) return false;
     var url = /^https?:\/\/[^/?#]*([^?#]*)(\?[^#]*)?/.exec(link.href);
     if (!url) return false;
     if (/(^|\/)download(\/|$)/.test(url[1]) || /[?&]download(=|&|$)/.test(url[2] || "")) return false;

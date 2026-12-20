@@ -458,6 +458,10 @@ pub fn build_router(state: AppState) -> Router {
             get(stocks::ingredient_links::list_ingredient_links),
         )
         .route(
+            "/groups/{id}/type-proposal",
+            post(stocks::ingredient_links::propose_type),
+        )
+        .route(
             "/groups/{id}/ingredient-links/{name}",
             put(stocks::ingredient_links::put_ingredient_link)
                 .delete(stocks::ingredient_links::delete_ingredient_link),

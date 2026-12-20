@@ -1,0 +1,15 @@
+              COLRUYT
+       Meilleurs prix / Laagste prijzen
+          Rue de l'Exemple 1
+           0000 VILLEBOURG
+
+Article               Qté  Prix unit.  Montant
+LAIT DEMI-ECREME 1L     6      0,92       5,52
+POMMES JONAGOLD   1,250 kg     2,29       2,86
+PATES PENNE 500G        2      0,85       1,70
+LESSIVE 3L              1     12,49      12,49
+                                     ---------
+TOTAL                                    22,57
+Bancontact                               22,57
+
+01/12/2026 09:30  Caisse 000
