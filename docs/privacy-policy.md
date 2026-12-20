@@ -1,6 +1,6 @@
 # Politique de confidentialité — Manage Our Home
 
-Dernière mise à jour : 2026-12-18.
+Dernière mise à jour : 2026-12-20.
 
 ## Qui est responsable de vos données ?
 
@@ -50,7 +50,7 @@ données sont-elles conservées ? ».
 | Agenda | événements, tâches, pièces jointes, membres assignés à un événement | Exécution du contrat |
 | Rappels d'événements | délai choisi avant l'événement ; la façon dont vos rappels vous parviennent (notification, email ou les deux) ; pour chaque appareil où vous activez les notifications, l'adresse d'abonnement que le service de notification de votre navigateur lui attribue, les deux clés de cet abonnement avec lesquelles le message qui lui est envoyé est chiffré pour votre navigateur — ou, dans l'application Android, le jeton d'enregistrement que Firebase Cloud Messaging, le service de notification de Google, attribue au téléphone, sans clé —, et ses dates d'abonnement, de dernier renouvellement et de dernier envoi réussi, et le nombre et la date de début de ses envois échoués d'affilée, le nombre et le type des notifications qui lui ont été envoyées et qu'il n'a pas encore affichées (50 appareils au plus par compte). L'email de rappel porte le titre et la date de l'événement ; la notification n'affiche que « Rappel d'un événement à venir », ou « Nouvelle notification » quand l'appareil ne peut pas savoir laquelle il a reçue ; dans l'application Android, la notification est programmée sur le téléphone et affiche le titre de l'événement et son heure (voir « Application Android ») | Exécution du contrat |
 | Notifications dans l'application | pour chaque notification qui vous est adressée : son type (rappel d'événement, article bientôt périmé, récapitulatif quotidien des articles bientôt périmés ou périmés, message, invitation, ajout à la liste de courses, alerte de plafond du budget pour les propriétaires et administrateurs d'une famille), la famille concernée, l'élément visé, un texte court (titre de l'événement et sa date, nom de l'article, nom affiché du membre à l'origine de l'action, nom du groupe, nom de la catégorie de dépense — jamais le contenu d'un message), la date de création, la date à laquelle vous l'avez lue et le membre à l'origine de l'action ; l'heure à laquelle vous recevez le récapitulatif des articles bientôt périmés (9 h par défaut), le jour du dernier, et les articles qu'il vous a déjà annoncés, pour ne pas vous les annoncer deux fois | Exécution du contrat |
-| Stocks / recettes / liste de courses | articles (et leur code-barres quand il a été scanné ou saisi), recettes (et l'adresse de la page d'où une recette a été importée), ingrédients ; l'historique des repas : pour chaque recette marquée faite, le jour, le membre qui l'a marquée et son avis — aimé, neutre ou pas aimé, neutre par défaut, et, s'il en écrit un, un avis libre de 200 caractères au plus, que tous les membres de la famille peuvent lire (un texte libre : aucune information de santé n'y est demandée, mais il garde ce que vous y écrivez) ; la photo prise pour scanner un code-barres, lue puis oubliée (voir ci-dessous) | Exécution du contrat |
+| Stocks / recettes / liste de courses | articles (et leur code-barres quand il a été scanné ou saisi), recettes (et l'adresse de la page d'où une recette a été importée), ingrédients ; les liens d'un nom d'article vers un type d'aliment (« mon p'tit plaisir » → crème fraîche, ou « non alimentaire »), propres à la famille, avec le membre qui a posé chacun en dernier ; l'historique des repas : pour chaque recette marquée faite, le jour, le membre qui l'a marquée et son avis — aimé, neutre ou pas aimé, neutre par défaut, et, s'il en écrit un, un avis libre de 200 caractères au plus, que tous les membres de la famille peuvent lire (un texte libre : aucune information de santé n'y est demandée, mais il garde ce que vous y écrivez) ; la photo prise pour scanner un code-barres, lue puis oubliée (voir ci-dessous) | Exécution du contrat |
 | Bibliothèque de recettes | si vous publiez une recette : ce qui en est publié, lisible par tous les utilisateurs (nom, instructions, nombre de personnes, durée, ingrédients et leurs saisons, adresse de la page d'où la recette a été importée s'il y en a une, dates de publication et de dernière mise à jour), et, visibles de vous seul, le lien entre vous et cette publication et la recette de votre famille d'où elle vient ; si vous copiez une recette de la bibliothèque dans votre famille, la publication d'où vient la copie | **Consentement explicite** pour la publication : rien n'est publié sans que vous le confirmiez, recette par recette, et vous le retirez en retirant la recette (voir « La bibliothèque de recettes ») ; exécution du contrat pour la copie |
 | Signalements de la bibliothèque | si vous signalez une recette publiée : la recette visée, le motif choisi, votre commentaire facultatif (500 caractères au plus), la date, puis la décision prise et sa date | Intérêt légitime (modérer un contenu visible de tous les utilisateurs) |
 | Allergies alimentaires | si vous en déclarez : la catégorie d'aliment concernée (par exemple les arachides) et sa date d'ajout ; pour chaque famille dont vous êtes membre, ce que vous choisissez d'en dire — **rien** (le choix par défaut), **anonymement** (la famille sait seulement qu'un de ses membres est allergique), ou **publiquement** (la famille voit votre nom et l'allergie). Une allergie est une **donnée de santé** : vous seul la voyez et la modifiez, ni le propriétaire ni les administrateurs d'une famille n'y ont accès, et elle n'apparaît ni dans le journal d'audit, ni dans les journaux techniques, ni dans une notification. Elle ne sert qu'à écarter ou signaler les recettes qui ne vous conviennent pas, à vous ou à votre famille | **Consentement explicite** (art. 9(2)(a)) : vous la saisissez vous-même, après avoir coché, pour la première, une case de consentement distincte des conditions d'utilisation, et vous le retirez aussi simplement — retirer une allergie, la repasser à « rien » dans une famille, ou tout effacer d'un coup |
@@ -591,6 +591,11 @@ de la purge dépasserait.
   code, date de péremption, numéro de lot ou de série. Seuls le numéro du
   produit et la date sont utilisés. Un autre code 2D présent sur la photo
   (QR d'une marque, d'un réseau Wi-Fi…) est ignoré.
+- **Lien d'un nom d'article vers un type d'aliment** : tant que la famille
+  existe et que le membre qui l'a posé en dernier en reste membre. Il est
+  supprimé quand ce membre quitte la famille, en est retiré ou que son
+  compte est purgé, et avec la famille ; supprimer l'article ne le
+  supprime pas, puisqu'il vaut pour tous les articles de ce nom.
 - **Agenda, stocks, recettes, liste de courses, budget, messagerie** : tant
   que le contenu n'est pas supprimé, et au plus tant que le groupe existe —
   la suppression d'un groupe supprime son contenu. Quand le compte de son
@@ -698,7 +703,9 @@ de la purge dépasserait.
   (URL du flux comprise), les recettes que vous avez publiées dans la
   bibliothèque et les signalements que vous y avez faits, les tickets de
   caisse que vous avez envoyés et leurs fichiers (les dépenses importées
-  d'un ticket restent dans le budget, sans lien vers lui). Aucun moyen de
+  d'un ticket restent dans le budget, sans lien vers lui), les liens d'un
+  nom d'article vers un type d'aliment que vous avez posés en dernier dans
+  vos familles. Aucun moyen de
   connexion ne subsiste : ni mot de passe, ni connexion avec Google, ni
   session, et un jeton de vérification ou de réinitialisation qui viserait
   encore le compte est refusé. Se connecter ensuite avec le même compte
@@ -807,7 +814,10 @@ de la purge dépasserait.
   garde, ne servent qu'à chiffrer pour lui le contenu d'une notification ;
   l'une est secrète. Les recopier dans un fichier ne vous apprendrait rien
   sur vous et ferait circuler ce secret : l'export donne chaque appareil
-  sans elles.
+  sans elles. Les liens d'un nom d'article vers un type d'aliment n'y
+  figurent pas non plus : ce sont des réglages de la famille, que vous
+  voyez et modifiez par le type d'un article de stock, et qui ne vous
+  désignent que comme le membre qui a posé chacun en dernier.
 - **Droit à l'effacement (Art. 17)** : voir « Suppression de votre
   compte » ci-dessus.
 - **Droit de rectification** : modifiable directement depuis les paramètres
