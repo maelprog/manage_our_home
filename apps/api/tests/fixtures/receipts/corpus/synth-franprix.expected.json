@@ -1,0 +1,26 @@
+{
+  "source": "synthétique (#1126) — mise en page de mémoire, à confirmer sur un vrai ticket",
+  "store": "Franprix",
+  "purchased_on": "2026-11-27",
+  "total_cents": 687,
+  "items": [
+    {
+      "label": "BAGUETTE TRADITION",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 110
+    },
+    {
+      "label": "COCA COLA 1,5L",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 398
+    },
+    {
+      "label": "CHIPS NATURE 200G",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 179
+    }
+  ]
+}

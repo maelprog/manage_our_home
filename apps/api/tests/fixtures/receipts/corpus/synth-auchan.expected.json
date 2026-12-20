@@ -1,0 +1,32 @@
+{
+  "source": "synthétique (#1126) — mise en page de mémoire, à confirmer sur un vrai ticket",
+  "store": "Auchan",
+  "purchased_on": "2026-11-23",
+  "total_cents": 761,
+  "items": [
+    {
+      "label": "LAIT 1/2 ECREME BIO 1L",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 230
+    },
+    {
+      "label": "CAROTTES VRAC",
+      "quantity": 0.985,
+      "unit": "kg",
+      "price_cents": 117
+    },
+    {
+      "label": "RIZ BASMATI 1KG",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 215
+    },
+    {
+      "label": "LIQUIDE VAISSELLE 500ML",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 199
+    }
+  ]
+}

@@ -206,12 +206,18 @@ pub struct PackSize {
 /// - The decimals take a comma or a point; the amount is rounded to three
 ///   decimals, like `format_quantity` writes it.
 /// - A trailing estimated sign (`℮`) is dropped.
+/// - One pair of parentheses around the whole size is dropped (« (800G) »,
+///   as a till receipt prints a weighed article's, #1151).
 /// - Anything else is not read (`None`): a count of named things (« 6
 ///   tranches », « 12 oeufs » — no conversion to guess), other text before
 ///   or after the size, an amount of zero or above `MAX_QUANTITY`. The
 ///   caller then keeps the text as it is.
 pub fn parse_pack_size(raw: &str) -> Option<PackSize> {
     let text = raw.trim();
+    let text = match text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        Some(inner) => inner.trim(),
+        None => text,
+    };
     let text = text.strip_suffix('℮').unwrap_or(text).trim_end();
     let (first, rest) = leading_number(text)?;
     let rest = rest.trim_start();
@@ -1071,6 +1077,19 @@ mod tests {
             "x 75 g",
             "500 g 2",
         ] {
+            assert_eq!(parse_pack_size(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_size_between_parentheses_is_read() {
+        // A till receipt prints the size of a weighed article between
+        // parentheses (`MELON GALIA (800G)`, #1151).
+        assert_eq!(parse_pack_size("(800G)"), pack(800.0, "g"));
+        assert_eq!(parse_pack_size("(800 g)"), pack(800.0, "g"));
+        assert_eq!(parse_pack_size(" ( 2 x 75 g ) "), pack(150.0, "g"));
+        // One pair, around the whole size, and nothing else.
+        for raw in ["(800G", "800G)", "((800G))", "(800G) 2", "()", "(12 oeufs)"] {
             assert_eq!(parse_pack_size(raw), None, "{raw:?}");
         }
     }

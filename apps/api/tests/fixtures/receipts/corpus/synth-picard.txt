@@ -1,0 +1,16 @@
+              PICARD
+        6 rue de l'Exemple
+         00000 VILLEBOURG
+
+012345 POELEE CAMPAGNARDE 1KG     4,50
+067890 GALETTES SARRASIN X8       7,90
+   2 x 3,95
+054321 BATONNETS VANILLE X6       3,20
+   Remise Picard & Moi           -0,64
+                            --------
+TOTAL TTC                        14,96
+CB                               14,96
+
+TVA 5,5%  HT 14,18  TVA 0,78
+
+29/11/2026 15:47  Caisse 00  Ticket 0000

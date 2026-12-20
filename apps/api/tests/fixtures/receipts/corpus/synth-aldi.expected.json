@@ -1,0 +1,38 @@
+{
+  "source": "synthétique (#1126) — mise en page de mémoire, à confirmer sur un vrai ticket",
+  "store": "Aldi",
+  "purchased_on": "2026-11-22",
+  "total_cents": 903,
+  "items": [
+    {
+      "label": "Bananes",
+      "quantity": 1.06,
+      "unit": "kg",
+      "price_cents": 158
+    },
+    {
+      "label": "Lait entier 1L",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 178
+    },
+    {
+      "label": "Beurre doux 250g",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 219
+    },
+    {
+      "label": "Chips nature 150g",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "Essuie-tout x2",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 249
+    }
+  ]
+}

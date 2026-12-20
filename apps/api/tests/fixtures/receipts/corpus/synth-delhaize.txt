@@ -1,0 +1,22 @@
+             DELHAIZE
+        Supermarkt Villebourg
+         Voorbeeldstraat 1
+          0000 VILLEBOURG
+        BTW BE0000000000
+
+Omschrijving                      Bedrag
+HALFVOLLE MELK 1L     2 x 1,09    2,18 A
+BANANEN
+  0,964 kg x 1,99 EUR/kg          1,92 A
+VOLKORENBROOD                     2,45 A
+  KORTING                        -0,50
+WASPOEDER                         9,99 C
+                              ---------
+TOTAAL TE BETALEN                16,04
+Bancontact                       16,04
+
+BTW   %     Excl.   BTW    Incl.
+A     6     5,71    0,34   6,05
+C    21     8,26    1,73   9,99
+
+30/11/2026 10:15  Kassa 000  Ticket 0000

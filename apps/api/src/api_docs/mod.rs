@@ -213,6 +213,7 @@ pub const SESSION_SCHEME: &str = "session_cookie";
         crate::stocks::ingredient_links::delete_ingredient_link,
         crate::stocks::ingredient_links::get_item_ingredient,
         crate::stocks::ingredient_links::list_ingredient_links,
+        crate::stocks::ingredient_links::propose_type,
         crate::stocks::ingredient_links::put_ingredient_link,
         crate::stocks::items::create_stock_item,
         crate::stocks::items::delete_stock_item,

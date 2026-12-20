@@ -1,0 +1,32 @@
+{
+  "source": "synthétique (#1126) — e-ticket de l'application Lidl Plus de mémoire, à confirmer",
+  "store": "Lidl",
+  "purchased_on": "2026-11-21",
+  "total_cents": 682,
+  "items": [
+    {
+      "label": "Lait demi-écrémé",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 198
+    },
+    {
+      "label": "Pommes Gala",
+      "quantity": 1.186,
+      "unit": "kg",
+      "price_cents": 236
+    },
+    {
+      "label": "Pain complet",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 99
+    },
+    {
+      "label": "Gel douche",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 149
+    }
+  ]
+}
