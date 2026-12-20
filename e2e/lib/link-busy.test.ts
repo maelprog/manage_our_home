@@ -64,6 +64,19 @@ test("un téléchargement n'attend pas", () => {
   assert.equal(L.waits(link("https://mhome.example/x?downloaded=1"), PLAIN, HERE), true);
 });
 
+// `_top` et `_parent` (#1159) : la page n'est jamais encadrée — Caddy envoie
+// `frame-ancestors 'none'` et `X-Frame-Options DENY` —, donc ces cibles
+// désignent cet onglet, comme `_self`.
+test("un lien vers _top ou _parent attend, comme _self", () => {
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_top" }), PLAIN, HERE), true);
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_parent" }), PLAIN, HERE), true);
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_TOP" }), PLAIN, HERE), true);
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_Parent" }), PLAIN, HERE), true);
+  // Le reste des règles tient : la page elle-même, un téléchargement.
+  assert.equal(L.waits(link("https://mhome.example/stocks", { target: "_top" }), PLAIN, HERE), false);
+  assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_parent", download: true }), PLAIN, HERE), false);
+});
+
 test("un lien vers une autre fenêtre n'attend pas", () => {
   assert.equal(L.waits(link("https://mhome.example/agenda", { target: "_blank" }), PLAIN, HERE), false);
   assert.equal(L.waits(link("https://mhome.example/agenda", { target: "viewer" }), PLAIN, HERE), false);

@@ -23,10 +23,15 @@
 //! its row are deleted. A ticket imported already is a 409 — or a 404 once
 //! deleted, as a ticket of another family.
 //!
+//! A line may carry the article's type (#1136, `item_type`): written as the
+//! family's link for the line's name (`stocks::ingredient_links`), as the
+//! article forms write it (#1135), within the same transaction.
+//!
 //! In that order: membership (403), the body (400), the budget's threshold
 //! with `to_budget` (403), the ticket, locked (404, 409), the budget
 //! category and the payer (404, 400), the stock (409 `no_stock_to_merge`,
-//! 400 `quantity_too_large`), the expenses, the ticket's row, its object.
+//! 400 `quantity_too_large`), the links (409 `link_limit_reached`), the
+//! expenses, the ticket's row, its object.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -50,6 +55,8 @@ use crate::budget::entries::{
 use crate::error::{AppError, AppResult};
 use crate::groups::access::{min_role_for, Feature};
 use crate::groups::require_role;
+use crate::recipes::taxonomy::taxonomy;
+use crate::stocks::ingredient_links::{put_links, validate_link, LinkTag};
 use crate::stocks::items::{day_or_today, today, StockItemResponse, StockItemRow};
 use crate::stocks::reception::{candidates, in_scanned_unit, plan, write_line, Line, Target};
 use crate::AppState;
@@ -91,9 +98,9 @@ pub struct ReceiptImportResponse {
     request_body = ImportRequest,
     responses(
         (status = 200, description = "Lines written to the stock and, with `to_budget`, one expense per priced line, the ticket's discount taken off them; the ticket kept with `to_budget`, deleted without", body = ReceiptImportResponse),
-        (status = 400, description = "`lines_required`, `too_many_lines`, `name_required`, `quantity_must_be_positive`, `quantity_too_large`, `amount_must_be_non_negative`, `amount_too_large`, `ticket_discount_must_be_negative` or `paid_by_not_a_member`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 400, description = "`lines_required`, `too_many_lines`, `name_required`, `quantity_must_be_positive`, `quantity_too_large`, `amount_must_be_non_negative`, `amount_too_large`, `ticket_discount_must_be_negative`, `paid_by_not_a_member`, or, for a line's type, `unknown_tag`, `name_too_long` or `name_required`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
         (status = 404, description = "`not_found`: no such receipt in the family (or deleted by an import without `to_budget`), or no such budget category", body = manage_our_home_shared::dto::auth::ErrorResponse),
-        (status = 409, description = "`receipt_already_imported`, or `no_stock_to_merge`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
+        (status = 409, description = "`receipt_already_imported`, `no_stock_to_merge`, or `link_limit_reached`. Nothing written", body = manage_our_home_shared::dto::auth::ErrorResponse),
         crate::api_docs::MemberErrors,
     ),
     security(("session_cookie" = [])),
@@ -187,6 +194,9 @@ pub async fn import_receipt(
         landed.push(row.id);
         rows.push(row);
     }
+    // The types (#1136): the link of each name, as the article forms set
+    // it (#1135).
+    put_links(&mut tx, group_id, auth.user_id, &links_to_write(&articles)).await?;
 
     let spent_at = day_or_today(receipt.purchased_on, Utc::now());
     let mut alerted = Vec::new();
@@ -298,6 +308,12 @@ pub struct ImportLine {
     /// A line left out of the import: neither validated nor written.
     #[serde(default)]
     pub excluded: bool,
+    /// The article's type (#1136): a value `PUT …/ingredient-links/{name}`
+    /// takes — a category id the taxonomy has, or `non-food` — written as
+    /// the family's link for the line's name along with the stock. Blank or
+    /// left out: no link written, none removed.
+    #[serde(default)]
+    pub item_type: Option<String>,
 }
 
 /// An expense a line of the ticket gives.
@@ -316,6 +332,9 @@ pub(crate) struct Article {
     pub(crate) category: Option<String>,
     pub(crate) mode: Option<ReceptionMode>,
     pub(crate) expense: Option<Expense>,
+    /// The link its type gives its name (#1136): the name's key, and what
+    /// it points to.
+    pub(crate) link: Option<(String, LinkTag)>,
 }
 
 /// The lines of an import, validated and composed into what is written: the
@@ -324,8 +343,10 @@ pub(crate) struct Article {
 /// `quantity_too_large`) and its unit normalised. With `to_budget`, a line
 /// priced above 0 gives one expense, its price checked as an expense's
 /// amount (`amount_must_be_non_negative`, `amount_too_large`); without, the
-/// prices and the budget categories are not read. `lines_required` when no
-/// line is left to write, `too_many_lines` past [`LINES_MAX`].
+/// prices and the budget categories are not read. A line's type is checked
+/// last, as a link is (`unknown_tag`, `name_too_long`, `name_required`).
+/// `lines_required` when no line is left to write, `too_many_lines` past
+/// [`LINES_MAX`].
 pub(crate) fn compose(lines: &[ImportLine], to_budget: bool) -> AppResult<Vec<Article>> {
     if lines.len() > LINES_MAX {
         return Err(AppError::BadRequest("too_many_lines".into()));
@@ -354,6 +375,15 @@ pub(crate) fn compose(lines: &[ImportLine], to_budget: bool) -> AppResult<Vec<Ar
             }
             _ => None,
         };
+        // Last, as `PUT …/ingredient-links/{name}` checks it.
+        let link = match l.item_type.as_deref().map(str::trim) {
+            Some(tag) if !tag.is_empty() => {
+                let (_, key, tag) = validate_link(taxonomy(), name, tag)
+                    .map_err(|code| AppError::BadRequest(code.into()))?;
+                Some((key, tag))
+            }
+            _ => None,
+        };
         articles.push(Article {
             index,
             line: Line {
@@ -370,12 +400,30 @@ pub(crate) fn compose(lines: &[ImportLine], to_budget: bool) -> AppResult<Vec<Ar
                 .map(str::to_string),
             mode: l.mode,
             expense,
+            link,
         });
     }
     if articles.is_empty() {
         return Err(AppError::BadRequest("lines_required".into()));
     }
     Ok(articles)
+}
+
+/// The links an import writes (#1136): one per name, the type of the last
+/// line of that name, in the order the names first come.
+pub(crate) fn links_to_write(articles: &[Article]) -> Vec<(String, &str, LinkTag)> {
+    let mut links: Vec<(String, &str, LinkTag)> = Vec::new();
+    for article in articles {
+        let Some((key, tag)) = &article.link else {
+            continue;
+        };
+        let name = article.line.name.as_str();
+        match links.iter_mut().find(|(k, ..)| k == key) {
+            Some(link) => *link = (key.clone(), name, *tag),
+            None => links.push((key.clone(), name, *tag)),
+        }
+    }
+    links
 }
 
 /// Takes the ticket's discount (`REMISE CARTE`, #1103), negative or 0,
@@ -442,6 +490,8 @@ fn price(cents: i64) -> AppResult<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recipes::taxonomy::taxonomy;
+    use crate::stocks::ingredient_links::{link_key, LINK_NAME_MAX};
 
     fn line(name: &str, quantity: f64, unit: &str, price_cents: Option<i64>) -> ImportLine {
         ImportLine {
@@ -454,6 +504,7 @@ mod tests {
             price_cents,
             budget_category_id: None,
             excluded: false,
+            item_type: None,
         }
     }
 
@@ -494,6 +545,7 @@ mod tests {
                     category: Some("Produits laitiers".into()),
                     mode: Some(ReceptionMode::New),
                     expense: None,
+                    link: None,
                 },
                 Article {
                     index: 1,
@@ -506,6 +558,7 @@ mod tests {
                     category: None,
                     mode: None,
                     expense: None,
+                    link: None,
                 },
             ]
         );
@@ -734,6 +787,112 @@ mod tests {
         assert_eq!(
             bad_request(compose(&lines, true)),
             "quantity_must_be_positive"
+        );
+    }
+
+    /// A line's type (#1136) is checked as a link is, keyed on the line's
+    /// name; blank, or left out, it is no type.
+    #[test]
+    fn a_line_s_type_is_checked_and_keyed_on_its_name() {
+        let t = taxonomy();
+        let lines = [
+            ImportLine {
+                item_type: Some("en:pastas".into()),
+                ..line(" Spaghetti n°5 ", 1.0, "", None)
+            },
+            ImportLine {
+                item_type: Some("non-food".into()),
+                ..line("Lessive", 1.0, "", None)
+            },
+            ImportLine {
+                item_type: Some("  ".into()),
+                ..line("Pain", 1.0, "", None)
+            },
+            line("Riz", 1.0, "", None),
+        ];
+        let links: Vec<_> = compose(&lines, false)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.link)
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                Some((
+                    link_key("Spaghetti n°5"),
+                    LinkTag::Category(t.tag("en:pastas").unwrap())
+                )),
+                Some((link_key("Lessive"), LinkTag::NonFood)),
+                None,
+                None,
+            ]
+        );
+    }
+
+    /// A type no link takes refuses the whole import with the code of
+    /// `PUT …/ingredient-links/{name}`; a line left out is not checked.
+    #[test]
+    fn a_type_no_link_takes_refuses_the_import() {
+        let typed = |name: &str, tag: &str| ImportLine {
+            item_type: Some(tag.into()),
+            ..line(name, 1.0, "", None)
+        };
+        assert_eq!(
+            bad_request(compose(&[typed("Pâtes", "en:not-a-category")], false)),
+            "unknown_tag"
+        );
+        let long = "é".repeat(LINK_NAME_MAX + 1);
+        assert_eq!(
+            bad_request(compose(&[typed(&long, "en:pastas")], false)),
+            "name_too_long"
+        );
+        // The same name without a type is a stock line like any other.
+        assert!(compose(&[line(&long, 1.0, "", None)], false).is_ok());
+        assert_eq!(
+            bad_request(compose(&[typed("!!!", "en:pastas")], false)),
+            "name_required"
+        );
+        let excluded = [
+            ImportLine {
+                excluded: true,
+                ..typed("Pâtes", "en:not-a-category")
+            },
+            line("Pain", 1.0, "", None),
+        ];
+        assert!(compose(&excluded, false).is_ok());
+    }
+
+    /// One link per name: two lines of one name (as `link_key` reads it)
+    /// write the type of the last, as two links set one after the other.
+    #[test]
+    fn a_name_typed_twice_keeps_the_last_type() {
+        let t = taxonomy();
+        let lines = [
+            ImportLine {
+                item_type: Some("en:pastas".into()),
+                ..line("Pâtes", 1.0, "", None)
+            },
+            line("Riz", 1.0, "", None),
+            ImportLine {
+                item_type: Some("en:spaghetti".into()),
+                ..line("pâtes", 2.0, "", None)
+            },
+            ImportLine {
+                item_type: Some("non-food".into()),
+                ..line("Lessive", 1.0, "", None)
+            },
+        ];
+        let articles = compose(&lines, false).unwrap();
+        assert_eq!(
+            links_to_write(&articles),
+            vec![
+                (
+                    link_key("Pâtes"),
+                    "pâtes",
+                    LinkTag::Category(t.tag("en:spaghetti").unwrap())
+                ),
+                (link_key("Lessive"), "Lessive", LinkTag::NonFood),
+            ]
         );
     }
 }

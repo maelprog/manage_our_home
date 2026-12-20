@@ -13,7 +13,11 @@
 //! The category is never a guess: the label, or its leading words, must be
 //! a whole name of the taxonomy ([`Taxonomy::canonical_ingredient`]), so
 //! `CHOCOLAT` is `en:chocolates` and `CHOCOLAT CHAUD`, which the taxonomy
-//! does not name, is no category at all — not chocolate.
+//! does not name, is no category at all — not chocolate. Short of that,
+//! the label's words may hold, in any order, every word of a name of two
+//! words or more (`CAR OLIVES VERTES`): its category is then only a
+//! suggestion ([`Confidence::Suggestion`], #1138), which the member
+//! confirms or changes.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -28,6 +32,15 @@ const EMBEDDED_ABBREVIATIONS: &str = include_str!(concat!(
     "/data/receipt-abbreviations-fr.tsv"
 ));
 
+/// The fewest words a name of the taxonomy must have for the label's words,
+/// in any order, to suggest its category ([`Confidence::Suggestion`],
+/// #1138). Measured by #1129 (`docs/receipt-taxonomy-evaluation.md`): a
+/// suggestion of one word alone among unknown ones (« pomme » in
+/// `PYROS B.NRJ POMME CA`, « dessert » in `NESTLE DESSERT NOIR`) was wrong;
+/// `tests/receipt_taxonomy.rs` freezes what this minimum gives on the
+/// gold set.
+pub const SUGGESTION_MIN_WORDS: usize = 2;
+
 /// How [`recognise`] came to a category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confidence {
@@ -38,6 +51,11 @@ pub enum Confidence {
     /// Its leading words are one, once the trailing words the taxonomy's
     /// names never use (a brand, `GRAPPE`) are left out.
     Approximate,
+    /// No name is the label, but its words hold, in any order, every word
+    /// of one of at least [`SUGGESTION_MIN_WORDS`] words (`CAR OLIVES
+    /// VERTES` holds « olives vertes »): a suggestion, to be confirmed,
+    /// wrong more often than the levels above (#1138).
+    Suggestion,
     /// No category.
     None,
 }
@@ -54,7 +72,8 @@ pub struct Recognition {
     pub category: Option<TagId>,
     pub confidence: Confidence,
     /// The quantity the label prints: a size (`1L`, `500 G`, `4X125G` is
-    /// 500 g), a count (`X6`, `6X`), or both multiplied (`1,5L X6` is 9 L).
+    /// 500 g, `(800G)` between parentheses, #1151), a count (`X6`, `6X`),
+    /// or both multiplied (`1,5L X6` is 9 L).
     pub quantity: Option<f64>,
     /// The size's metric unit, written as `parse_pack_size` writes it (`L`,
     /// `g`, `kg`…); `None` for a count alone, which the stock form takes as
@@ -161,9 +180,12 @@ pub fn recognise(label: &str) -> Recognition {
 ///   ([`Confidence::Exact`]), else once its abbreviations are spelled out
 ///   ([`Confidence::Alias`]), else once the trailing words the taxonomy's
 ///   names never use are left out, one of them at least and never all
-///   ([`Confidence::Approximate`]); else none. A word in the middle is never
-///   left out, nor a word the names use: `LAIT COCO` is coconut milk or
-///   nothing, never milk.
+///   ([`Confidence::Approximate`]). A word in the middle is never left
+///   out, nor a word the names use: `LAIT COCO` is coconut milk or nothing,
+///   never milk;
+/// - short of those, the category of the longest name of at least
+///   [`SUGGESTION_MIN_WORDS`] words whose every word the label holds, in
+///   any order ([`Confidence::Suggestion`]); else none.
 pub fn recognise_with(
     taxonomy: &Taxonomy,
     abbreviations: &Abbreviations,
@@ -242,7 +264,10 @@ pub fn recognise_with(
         }
         match lookup(&spelled) {
             Some(tag) => (Some(tag), Confidence::Approximate),
-            None => (None, Confidence::None),
+            None => match suggest(taxonomy, &words) {
+                Some(tag) => (Some(tag), Confidence::Suggestion),
+                None => (None, Confidence::None),
+            },
         }
     };
 
@@ -263,6 +288,24 @@ pub fn recognise_with(
         quantity,
         unit,
     }
+}
+
+/// The category the words of a label suggest ([`Confidence::Suggestion`]):
+/// every word that plays a part in the category, spelled out, read as a
+/// name is, those that hold a digit left aside (`T55`, `5/6`), matched in
+/// any order against the taxonomy's names ([`Taxonomy::names_covered`]).
+fn suggest(taxonomy: &Taxonomy, words: &[(String, String, bool)]) -> Option<TagId> {
+    let spelled: Vec<&str> = words
+        .iter()
+        .filter(|(_, _, matched)| *matched)
+        .map(|(_, spelled, _)| spelled.as_str())
+        .collect();
+    let read = normalize(&spelled.join(" "), true);
+    let words: Vec<&str> = read
+        .split(' ')
+        .filter(|w| !w.is_empty() && !w.chars().any(|c| c.is_ascii_digit()))
+        .collect();
+    taxonomy.names_covered(&words, SUGGESTION_MIN_WORDS)
 }
 
 /// A count printed with an `x` before or after it (`X6`, `6X`, `×6`), at
@@ -463,6 +506,85 @@ mod tests {
         assert_eq!(quantity("EAU 1000000000L X2"), (None, None));
         assert_eq!(quantity("OEUFS X1000000000"), (Some(MAX_QUANTITY), None));
         assert_eq!(quantity("OEUFS X2000000000"), (None, None));
+    }
+
+    #[test]
+    fn a_size_between_parentheses_is_read_and_left_out_of_the_name() {
+        // `MELON GALIA (800G)`, the Carrefour ticket of the corpus (#1124,
+        // #1151): the size, glued or spaced, is no word of the name.
+        for label in ["MELON GALIA (800G)", "MELON GALIA (800 G)"] {
+            let r = recognise(label);
+            assert_eq!(
+                (r.quantity, r.unit.as_deref()),
+                (Some(800.0), Some("g")),
+                "{label}"
+            );
+            assert_eq!(r.name, "Melon galia", "{label}");
+        }
+        // Words between parentheses that are no size stay in the name.
+        assert_eq!(recognise("PAIN (BIO)").name, "Pain (bio)");
+    }
+
+    // -- the suggestion (#1138) -------------------------------------------
+
+    const OLIVES: &str = "\
+en:olives\t\tOlives
+en:green-olives\ten:olives\tOlives vertes
+en:milks\t\tLaits|lait
+en:semi-skimmed-milks\ten:milks\tLaits demi-écrémés
+en:t55-flours\t\tFarine T55
+";
+
+    #[test]
+    fn words_in_any_order_suggest_the_category_of_a_name_of_two_words_or_more() {
+        let t = Taxonomy::parse(OLIVES);
+        let none = Abbreviations::parse(&t, "").0;
+        let read = |label: &str| {
+            let r = recognise_with(&t, &none, label);
+            (r.category.map(|tag| t.id(tag).to_string()), r.confidence)
+        };
+        let suggested = |id: &str| (Some(id.to_string()), Confidence::Suggestion);
+        // A brand first, the words out of order, a brand among them.
+        assert_eq!(read("CAR OLIVES VERTES"), suggested("en:green-olives"));
+        assert_eq!(read("VERTES OLIVES"), suggested("en:green-olives"));
+        assert_eq!(
+            read("ECREME LACTEL LAIT DEMI 1L"),
+            suggested("en:semi-skimmed-milks")
+        );
+        // A word with a `%` plays no part.
+        assert_eq!(read("VERTES 5% OLIVES"), suggested("en:green-olives"));
+        // Nor does a word with a digit, though a name holds it: a grade or
+        // a size (`T55`, `5/6`) says nothing of the category on its own.
+        assert_eq!(read("T55 MOULIN FARINE"), (None, Confidence::None));
+        // One word covered is no suggestion.
+        assert_eq!(read("CAR OLIVES"), (None, Confidence::None));
+        assert_eq!(read("CAR LAIT MARQUE"), (None, Confidence::None));
+        // A whole name stays what it was.
+        assert_eq!(
+            read("OLIVES VERTES"),
+            (Some("en:green-olives".into()), Confidence::Exact)
+        );
+        assert_eq!(
+            read("OLIVES VERTES MARQUE"),
+            (Some("en:green-olives".into()), Confidence::Approximate)
+        );
+        // The name and the quantity read as before.
+        let r = recognise_with(&t, &none, "CAR OLIVES VERTES 200G");
+        assert_eq!(r.name, "Car olives vertes");
+        assert_eq!((r.quantity, r.unit.as_deref()), (Some(200.0), Some("g")));
+    }
+
+    #[test]
+    fn a_label_of_which_one_word_alone_is_a_name_gets_no_suggestion() {
+        // Two of the false suggestions #1129 measured without a minimum:
+        // « pomme », « dessert », alone among unknown words.
+        assert_eq!(read("PYROS B.NRJ POMME CA"), (None, Confidence::None));
+        assert_eq!(read("NESTLE DESSERT NOIR"), (None, Confidence::None));
+        assert_eq!(
+            read("CAR OLIVES VERTES"),
+            (Some("en:green-olives"), Confidence::Suggestion)
+        );
+        assert_eq!(SUGGESTION_MIN_WORDS, 2);
     }
 
     // -- the abbreviations table ------------------------------------------

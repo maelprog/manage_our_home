@@ -1,0 +1,23 @@
+                 ALDI
+        ALDI MARCHE VILLEBOURG
+          5 avenue de l'Exemple
+           00000 VILLEBOURG
+
+                                    EUR
+Bananes                          1,58 A
+  1,060 kg x 1,49 EUR/kg
+Lait entier 1L               2 x 0,89
+                                 1,78 A
+Beurre doux 250g                 2,19 A
+Chips nature 150g                0,99 A
+Essuie-tout x2                   2,49 B
+                              ---------
+Total                            9,03
+Carte bancaire                   9,03
+
+TVA     Net     TVA     Brut
+A 5,5%  6,20    0,34    6,54
+B 20%   2,08    0,41    2,49
+
+Date: 22.11.26   Heure: 11:42
+Caisse: 00  Ticket: 0000

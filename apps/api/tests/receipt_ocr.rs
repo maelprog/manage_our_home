@@ -193,35 +193,28 @@ async fn a_low_resolution_ticket_is_enlarged_and_read_better() {
     assert_printed(&after);
 }
 
-/// The time left of `TIME_BUDGET` on the longest enlargements: a ticket
-/// 119 px wide enlarged four times and one 239 px wide enlarged twice, each
-/// as long as `UPSCALED_MAX_PIXELS` lets it be, dense with text from top to
-/// bottom — `receipt.png` brought to their width, its text 5 or 10 px
-/// high, stacked (#1102). A measure, not a check: its time is the
-/// machine's. Run it with `--release -- --ignored --nocapture`.
+/// The time left of `TIME_BUDGET` on the longest enlargements: tickets
+/// 119 and 80 px wide enlarged four, three or twice and one 239 px wide
+/// enlarged twice, each as long as `UPSCALED_MAX_SIDE` lets it be, dense
+/// with text from top to bottom — `receipt.png` brought to their width,
+/// its text 3 to 10 px high, stacked (#1102, #1158). A measure, not a
+/// check: its time is the machine's. Run it with
+/// `--release -- --ignored --nocapture`.
 #[tokio::test]
 #[serial]
 #[ignore = "a measure: run with --release -- --ignored --nocapture"]
 async fn the_densest_enlargements_leave_this_much_of_their_budget() {
-    use manage_our_home::receipts::ocr::{upscale_factor, TIME_BUDGET, UPSCALED_MAX_PIXELS};
+    use manage_our_home::receipts::ocr::{upscale_factor, TIME_BUDGET, UPSCALED_MAX_SIDE};
 
     if !readers_present("the_densest_enlargements_leave_this_much_of_their_budget") {
         return;
     }
-    let ticket = image::load_from_memory(&fixture("receipt.png"))
-        .unwrap()
-        .into_luma8();
     let lines = |text: &str| text.lines().filter(|line| !line.trim().is_empty()).count();
-    for (width, factor) in [(119, 4), (239, 2)] {
-        let height =
-            u32::try_from(UPSCALED_MAX_PIXELS / u64::from(width * factor * factor)).unwrap();
+    for (width, factor) in [(119, 4), (119, 3), (119, 2), (80, 3), (239, 2)] {
+        let height = UPSCALED_MAX_SIDE / factor;
         assert_eq!(upscale_factor(width, height), factor);
-        let copy = ticket.height() * width / ticket.width();
-        let narrow =
-            image::imageops::resize(&ticket, width, copy, image::imageops::FilterType::Triangle);
-        let dense = GrayImage::from_fn(width, height, |x, y| *narrow.get_pixel(x, y % copy));
-        let mut png = std::io::Cursor::new(Vec::new());
-        dense.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = dense_png(width, height);
+        let dense = image::load_from_memory(&png).unwrap().into_luma8();
 
         // Tesseract alone on about the same enlargement, for its share.
         let big = image::imageops::resize(
@@ -237,12 +230,11 @@ async fn the_densest_enlargements_leave_this_much_of_their_budget() {
         let alone_took = start.elapsed();
 
         let start = Instant::now();
-        let outcome = extract_text(Bytes::from(png.into_inner()), "image/png").await;
+        let outcome = extract_text(Bytes::from(png), "image/png").await;
         let took = start.elapsed();
         eprintln!(
-            "{width}x{height} enlarged x{factor}, {} copies of the ticket: {:?} in {:.2} s, \
+            "{width}x{height} enlarged x{factor}: {:?} in {:.2} s, \
              {:.2} s of {} s left, {} lines of text; Tesseract alone {:.2} s, {} lines",
-            height.div_ceil(copy),
             outcome.as_ref().map(|_| "read").map_err(|e| e.code()),
             took.as_secs_f64(),
             TIME_BUDGET.saturating_sub(took).as_secs_f64(),
@@ -253,6 +245,47 @@ async fn the_densest_enlargements_leave_this_much_of_their_budget() {
         );
         assert!(outcome.is_ok(), "{width}x{height}: {outcome:?}");
     }
+}
+
+/// `receipt.png` brought to `width`, stacked down to `height` — a ticket
+/// dense with text from top to bottom — as a grey PNG.
+fn dense_png(width: u32, height: u32) -> Vec<u8> {
+    let ticket = image::load_from_memory(&fixture("receipt.png"))
+        .unwrap()
+        .into_luma8();
+    let copy = ticket.height() * width / ticket.width();
+    let narrow =
+        image::imageops::resize(&ticket, width, copy, image::imageops::FilterType::Triangle);
+    let dense = GrayImage::from_fn(width, height, |x, y| *narrow.get_pixel(x, y % copy));
+    let mut png = std::io::Cursor::new(Vec::new());
+    dense.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+/// A long narrow ticket is enlarged less, or not at all, rather than
+/// failed (#1158): dense with text, 119 × 9337 enlarged three times and
+/// 80 × 7812 four times ran past `TIME_BUDGET`; 119 × 21 008 enlarged twice
+/// was past what Tesseract reads, which it read as it is before #1083.
+#[tokio::test]
+#[serial]
+async fn a_long_narrow_ticket_is_read_rather_than_failed() {
+    if !readers_present("a_long_narrow_ticket_is_read_rather_than_failed") {
+        return;
+    }
+    let mut failed = Vec::new();
+    for (width, height) in [(119, 9_337), (80, 7_812), (119, 21_008)] {
+        let start = Instant::now();
+        let outcome = extract_text(Bytes::from(dense_png(width, height)), "image/png").await;
+        eprintln!(
+            "{width}x{height}: {:?} in {:.2} s",
+            outcome.as_ref().map(|_| "read").map_err(|e| e.code()),
+            start.elapsed().as_secs_f64()
+        );
+        if let Err(e) = outcome {
+            failed.push(format!("{width}x{height}: {e:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 /// A white JPEG `jpeg-encoder` draws row by row, in grey or CMYK.
@@ -291,8 +324,9 @@ impl ImageBuffer for White {
 /// A narrow picture past the bounds of the readers made here — a side
 /// past `avatar::MAX_JPEG_SIDE`, progressive coefficients past
 /// `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES` — is not enlarged but
-/// read as it is, as it was before #1083: not refused. Since #1102, the
-/// second is past `UPSCALED_MAX_PIXELS` too, and not even tried.
+/// read as it is, as it was before #1083: not refused. Since #1158, both
+/// are past `UPSCALED_MAX_SIDE` enlarged (the second past
+/// `UPSCALED_MAX_PIXELS` too, since #1102), and neither is even tried.
 #[tokio::test]
 #[serial]
 async fn a_narrow_picture_past_the_enlargement_bounds_is_read_as_it_is() {

@@ -19,6 +19,14 @@
 //! needed; `Script::ReceiptImport` counts again what will be imported as
 //! the boxes and the prices change.
 //!
+//! Each line, and the line added by hand, carries the article's type
+//! (#1136, `item_type::type_field_in`): the one apps/api proposes for it
+//! (`proposal`) — the family's link for its name, else the category the
+//! ticket's label was recognised as, a suggestion read in part of it, or
+//! « Non alimentaire » when nothing is (#1138) — to be changed at will, a
+//! note saying where it comes from. The import reads it (`resolve_types`) and sends it
+//! with its line; apps/api writes it as the name's link.
+//!
 //! The lot is all or nothing on apps/api's side: the lines are checked here
 //! first (`build_import`), then their merges against the family's stock
 //! (`unmergeable`), so that the error shows on its line.
@@ -35,6 +43,7 @@ use manage_our_home_shared::dto::receipts::{
     ReceiptAnalysis, ReceiptConfidence, ReceiptImportLine, ReceiptImportRequest,
     ReceiptImportResponse, ReceiptLine,
 };
+use manage_our_home_shared::dto::stocks::TypeGuess;
 use manage_our_home_shared::validation::budget::{amount_to_cents, format_euros, EntryFormError};
 use manage_our_home_shared::validation::stocks::{
     format_quantity, merge_target, normalize_unit, scanned_entry, ReceptionMode, StockCandidate,
@@ -50,7 +59,10 @@ use crate::routes::agenda::new::is_form_urlencoded;
 use crate::routes::grocery_list::reception::stock_lines;
 use crate::state::{api_request_auth, AppState};
 
+use crate::routes::account::allergies::Found;
+
 use super::fields::{expiry_field, merge_label, mode_choice};
+use super::item_type::{self, guess_note, type_field_in, Propose, TypeError, TypeField};
 use super::new::{combo_control, datalist, PLACES, PLACE_COMBO, UNITS, UNIT_COMBO};
 use super::receipt::{budget_options, BudgetChoices, BudgetOptions};
 use super::{family_context, fmt_date, fmt_num, stocks_cookie, FamilyContext};
@@ -65,9 +77,22 @@ pub(crate) struct ReviewLine {
     pub name: String,
     /// The stock line's category: a place, `default_place` to begin with.
     pub category: String,
-    /// The Open Food Facts category recognised, by its French name: a hint
-    /// beside the label read, never sent.
+    /// The label of the type proposed (#1136), or, for
+    /// [`TypeOrigin::Unmatched`], the category recognised that gives none:
+    /// what the note under « Type d'article » quotes. Never sent.
     pub recognised: String,
+    /// Where the type proposed comes from (#1136).
+    pub origin: TypeOrigin,
+    /// The id of the type proposed; empty when none is.
+    pub proposed: String,
+    /// « Type d'article »: its text, and the id the script or the proposal
+    /// put beside it — once the import has read it (`resolve_types`), the
+    /// id of the type it holds.
+    pub type_label: String,
+    pub type_tag: String,
+    /// The field in error once read, and what the search found; set by the
+    /// import, never posted.
+    pub type_error: Option<(TypeError, Vec<Found>)>,
     pub quantity: String,
     pub unit: String,
     pub expires_on: String,
@@ -109,6 +134,151 @@ pub(crate) struct Review {
     pub lines: Vec<ReviewLine>,
 }
 
+/// Where the type a line proposes comes from (#1136), as apps/api gives it
+/// (`ReceiptLine::item_type`, `unmatched_category`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TypeOrigin {
+    /// No type proposed: no category recognised, or a line added by hand.
+    #[default]
+    None,
+    /// The category recognised on the ticket.
+    Ticket,
+    /// The family's link for the line's name.
+    Link,
+    /// A category recognised that the taxonomy names in no French.
+    Unmatched,
+    /// A suggestion read in part of the label, to be confirmed (#1138).
+    Suggestion,
+    /// Nothing recognised: « Non alimentaire » by default (#1138).
+    NonFood,
+}
+
+impl TypeOrigin {
+    fn code(self) -> &'static str {
+        match self {
+            TypeOrigin::None => "",
+            TypeOrigin::Ticket => "ticket",
+            TypeOrigin::Link => "link",
+            TypeOrigin::Unmatched => "unmatched",
+            TypeOrigin::Suggestion => "suggestion",
+            TypeOrigin::NonFood => "non_food",
+        }
+    }
+
+    fn read(v: &str) -> Self {
+        match v {
+            "ticket" => TypeOrigin::Ticket,
+            "link" => TypeOrigin::Link,
+            "unmatched" => TypeOrigin::Unmatched,
+            "suggestion" => TypeOrigin::Suggestion,
+            "non_food" => TypeOrigin::NonFood,
+            _ => TypeOrigin::None,
+        }
+    }
+}
+
+/// The type a line of the ticket proposes (#1136): where it comes from,
+/// its id and its label — for [`TypeOrigin::Unmatched`], no id, and the
+/// category recognised.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Proposal {
+    pub origin: TypeOrigin,
+    pub tag: String,
+    pub label: String,
+}
+
+pub(crate) fn proposal(line: &ReceiptLine) -> Proposal {
+    match (&line.item_type, &line.unmatched_category) {
+        (Some(t), _) => Proposal {
+            origin: match (t.from_link, t.guess) {
+                (true, _) => TypeOrigin::Link,
+                (false, Some(TypeGuess::Suggestion)) => TypeOrigin::Suggestion,
+                (false, Some(TypeGuess::NonFood)) => TypeOrigin::NonFood,
+                (false, _) => TypeOrigin::Ticket,
+            },
+            tag: t.tag.clone(),
+            label: t.label.clone(),
+        },
+        (None, Some(category)) => Proposal {
+            origin: TypeOrigin::Unmatched,
+            tag: String::new(),
+            label: category.clone(),
+        },
+        (None, None) => Proposal::default(),
+    }
+}
+
+/// Whether « Type d'article » still holds the type proposed, as proposed:
+/// no search reads it again.
+pub(crate) fn untouched(line: &ReviewLine) -> bool {
+    matches!(
+        line.origin,
+        TypeOrigin::Ticket | TypeOrigin::Link | TypeOrigin::Suggestion | TypeOrigin::NonFood
+    ) && !line.proposed.is_empty()
+        && line.type_tag == line.proposed
+        && line.type_label == line.recognised
+}
+
+/// The note under « Type d'article »: where the type proposed comes from,
+/// while the field holds it; that the category recognised has no
+/// equivalent, while it is empty.
+pub(crate) fn type_note(line: &ReviewLine) -> Option<String> {
+    match line.origin {
+        TypeOrigin::Ticket if untouched(line) => Some(format!(
+            "Proposé d'après la reconnaissance du ticket (« {} ») : vérifiez-le, vous pouvez le modifier.",
+            line.recognised
+        )),
+        TypeOrigin::Link if untouched(line) => Some(
+            "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.".to_string(),
+        ),
+        TypeOrigin::Suggestion | TypeOrigin::NonFood if untouched(line) => {
+            let guess = if line.origin == TypeOrigin::Suggestion {
+                TypeGuess::Suggestion
+            } else {
+                TypeGuess::NonFood
+            };
+            Some(guess_note(guess, "le libellé du ticket"))
+        }
+        TypeOrigin::Unmatched if line.type_label.trim().is_empty() => Some(format!(
+            "La catégorie reconnue (« {} ») n'a pas d'équivalent : choisissez un type, ou laissez vide.",
+            line.recognised
+        )),
+        _ => None,
+    }
+}
+
+/// The « Type d'article » of a line, as `item_type::type_field_in` draws
+/// it: the datalist offers the type proposed, or, in error, what the
+/// search found.
+pub(crate) fn line_type_field(line: &ReviewLine) -> TypeField {
+    let suggestions = match (&line.type_error, line.proposed.is_empty()) {
+        (Some((_, found)), _) => found.clone(),
+        (None, false) => vec![Found {
+            tag: line.proposed.clone(),
+            label: line.recognised.clone(),
+        }],
+        (None, true) => Vec::new(),
+    };
+    TypeField {
+        label: line.type_label.clone(),
+        tag: line.type_tag.clone(),
+        note: type_note(line),
+        error: line.type_error.as_ref().map(|(e, _)| *e),
+        suggestions,
+        propose: None,
+    }
+}
+
+/// What the type picker says to do when its search does not answer, on
+/// this page.
+const UNAVAILABLE: &str =
+    "La recherche est indisponible. Réessayez, ou importez sans type : vous pourrez le poser plus tard sur la fiche.";
+
+/// The longest name a type takes: apps/api writes it as the name's link,
+/// whose name is bound (`ingredient_links::LINK_NAME_MAX`, a test checks
+/// they agree). Also the reception's (`grocery_list::reception`).
+pub(crate) const LINK_NAME_MAX: usize = 200;
+
 /// What stops a line from being imported as typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineError {
@@ -122,6 +292,15 @@ pub(crate) enum LineError {
     /// « Ajouter au stock existant » with no stock line left to add to: the
     /// name, the unit or the date changed since the proposal.
     NoStockToMerge,
+    /// « Type d'article » holds no type (`ReviewLine::type_error`): the
+    /// field says why.
+    TypeInvalid,
+    /// A name past the links' bound (apps/api's `LINK_NAME_MAX`) with a
+    /// type: the link would not be written.
+    NameTooLongForType,
+    /// A name without a word (`***`, `item_type::holds_a_word`) with a
+    /// type: apps/api would refuse its link (#1156).
+    NameWithoutWordForType,
 }
 
 impl LineError {
@@ -137,6 +316,13 @@ impl LineError {
             LineError::PriceTooLarge => "Le prix dépasse le montant maximal d'une dépense.",
             LineError::NoStockToMerge => {
                 "Aucune ligne de stock de ce nom et de cette unité ne peut recevoir cet article (vérifiez le nom, l'unité et la date de péremption) : choisissez sinon « Nouvelle ligne de stock »."
+            }
+            LineError::TypeInvalid => "Le type d'article n'est pas reconnu.",
+            LineError::NameTooLongForType => {
+                "Avec un type d'article, le nom ne peut pas dépasser 200 caractères."
+            }
+            LineError::NameWithoutWordForType => {
+                "Avec un type d'article, le nom doit contenir au moins un mot : complétez-le, ou videz le type."
             }
         }
     }
@@ -284,12 +470,23 @@ pub(crate) fn from_analysis(analysis: &ReceiptAnalysis, choices: &BudgetChoices)
     let lines = analysis
         .lines
         .iter()
-        .map(|l| ReviewLine {
+        .map(|l| (l, proposal(l)))
+        .map(|(l, p)| ReviewLine {
             label: l.label.clone(),
             confidence: l.confidence,
             name: l.name.clone(),
             category: default_place(l),
-            recognised: l.category_label.clone().unwrap_or_default(),
+            // The field holds the type proposed; empty when none is.
+            type_label: if p.tag.is_empty() {
+                String::new()
+            } else {
+                p.label.clone()
+            },
+            type_tag: p.tag.clone(),
+            recognised: p.label,
+            origin: p.origin,
+            proposed: p.tag,
+            type_error: None,
             quantity: fmt_num(l.quantity),
             unit: l.unit.clone(),
             expires_on: String::new(),
@@ -319,6 +516,7 @@ fn confidence_code(c: ReceiptConfidence) -> &'static str {
         ReceiptConfidence::Exact => "exact",
         ReceiptConfidence::Alias => "alias",
         ReceiptConfidence::Approximate => "approximate",
+        ReceiptConfidence::Suggestion => "suggestion",
         ReceiptConfidence::None => "none",
     }
 }
@@ -328,6 +526,7 @@ fn read_confidence(v: &str) -> ReceiptConfidence {
     match v {
         "alias" => ReceiptConfidence::Alias,
         "approximate" => ReceiptConfidence::Approximate,
+        "suggestion" => ReceiptConfidence::Suggestion,
         "none" => ReceiptConfidence::None,
         _ => ReceiptConfidence::Exact,
     }
@@ -392,6 +591,11 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
             name: text(f, "name"),
             category: text(f, "category"),
             recognised: text(f, "recognised"),
+            origin: TypeOrigin::read(f.get("origin").copied().unwrap_or_default()),
+            proposed: text(f, "proposed"),
+            type_label: text(f, "item_type"),
+            type_tag: text(f, "item_type_tag"),
+            type_error: None,
             quantity: text(f, "quantity"),
             unit: text(f, "unit"),
             expires_on: text(f, "expires_on"),
@@ -419,6 +623,11 @@ pub(crate) fn parse_review(pairs: &[(String, String)], reaches_budget: bool) -> 
             name: text(&added, "name"),
             category: text(&added, "category"),
             recognised: String::new(),
+            origin: TypeOrigin::None,
+            proposed: String::new(),
+            type_label: text(&added, "item_type"),
+            type_tag: text(&added, "item_type_tag"),
+            type_error: None,
             quantity: text(&added, "quantity"),
             unit: text(&added, "unit"),
             expires_on: text(&added, "expires_on"),
@@ -482,6 +691,22 @@ pub(crate) fn validate_line(
     } else {
         (None, None)
     };
+    // The type last, as apps/api checks it: an empty field, or one whose
+    // text no type stands for yet, sends none.
+    if line.type_error.is_some() {
+        return Err(LineError::TypeInvalid);
+    }
+    let item_type = match (line.type_label.trim(), line.type_tag.trim()) {
+        ("", _) | (_, "") => None,
+        (_, tag) => Some(tag.to_string()),
+    };
+    // In apps/api's order (`validate_link`): a word, then the bound.
+    if item_type.is_some() && !item_type::holds_a_word(name) {
+        return Err(LineError::NameWithoutWordForType);
+    }
+    if item_type.is_some() && name.chars().count() > LINK_NAME_MAX {
+        return Err(LineError::NameTooLongForType);
+    }
     let category = line.category.trim();
     Ok(ReceiptImportLine {
         name: name.to_string(),
@@ -493,6 +718,7 @@ pub(crate) fn validate_line(
         price_cents,
         budget_category_id,
         excluded: false,
+        item_type,
     })
 }
 
@@ -741,6 +967,14 @@ pub(crate) fn banner(status: u16, code: &str) -> String {
             "Le payeur choisi n'est plus membre de la famille : choisissez-en un autre.",
             "",
         ),
+        (409, "link_limit_reached") => (
+            "La famille a enregistré le nombre maximal de types d'article : importez ces lignes sans type, ou retirez des types depuis la fiche des articles.",
+            "",
+        ),
+        (400, "unknown_tag") => (
+            "Un type d'article choisi n'existe plus : choisissez-en un autre, ou videz le champ.",
+            "",
+        ),
         (400, "too_many_lines") => (
             "Ce ticket a trop de lignes pour un seul import : laissez-en de côté, et ajoutez le reste ensuite.",
             "",
@@ -842,6 +1076,9 @@ fn line_item(
         (None, ReceiptConfidence::Approximate) => {
             format!(r#" <span class="badge soon">{warning} À vérifier</span>"#)
         }
+        (None, ReceiptConfidence::Suggestion) => {
+            format!(r#" <span class="badge soon">{warning} À confirmer</span>"#)
+        }
         (None, ReceiptConfidence::None) => {
             format!(r#" <span class="badge late">{warning} Non reconnu</span>"#)
         }
@@ -849,24 +1086,28 @@ fn line_item(
     };
     let hint = match line.confidence {
         ReceiptConfidence::Approximate => "\n<p class=\"notice warning\">La catégorie est proposée avec un doute : confirmez-la ou changez-la.</p>",
+        ReceiptConfidence::Suggestion => "\n<p class=\"notice warning\">Le type est suggéré d'après une partie des mots du libellé : confirmez-le ou changez-le.</p>",
         ReceiptConfidence::None => "\n<p class=\"notice warning\">Cet article n'a pas été reconnu : donnez-lui un nom et une catégorie.</p>",
         _ => "",
     };
-    let recognised = match line.recognised.trim() {
-        "" => String::new(),
-        r => format!(", reconnu comme « {} »", html_escape(r)),
-    };
+    // What was recognised is said by the note under « Type d'article »
+    // (#1136), no longer here.
     let read_as = if line.label.trim().is_empty() {
         String::new()
     } else {
         format!(
-            "\n<p class=\"muted\">Lu sur le ticket : <code>{}</code>{recognised}</p>",
+            "\n<p class=\"muted\">Lu sur le ticket : <code>{}</code></p>",
             html_escape(&line.label)
         )
     };
     let category = match line.category.trim() {
         "" => "Sans catégorie".to_string(),
         c => html_escape(c),
+    };
+    // Closed, the type follows the place (#1136), while it holds one.
+    let item_type = match line.type_label.trim() {
+        t if !t.is_empty() && line.type_error.is_none() => format!(" · {}", html_escape(t)),
+        _ => String::new(),
     };
     // Both come back as posted on a 422, the unit as read too: escaped.
     let quantity = match line.quantity.trim().replace(',', ".").parse::<f64>() {
@@ -913,7 +1154,7 @@ fn line_item(
             ),
         ),
     };
-    let name_errors = [LineError::NameRequired];
+    let name_errors = [LineError::NameRequired, LineError::NameTooLongForType];
     let quantity_errors = [
         LineError::QuantityMustBePositive,
         LineError::QuantityTooLarge,
@@ -923,13 +1164,16 @@ fn line_item(
         r#"<li class="list-row rl">
 <label class="field inline inc"><input type="checkbox" name="include.{i}" value="1"{included}/><span class="sr-only">Importer {name}</span></label>
 <details{open}>
-<summary><span class="what"><span><strong>{name}</strong>{badge}</span><span class="muted">{category}</span><span class="muted">{entry}</span></span>{amount}<span class="qty">{quantity}</span>{expand}</summary>
+<summary><span class="what"><span><strong>{name}</strong>{badge}</span><span class="muted">{category}{item_type}</span><span class="muted">{entry}</span></span>{amount}<span class="qty">{quantity}</span>{expand}</summary>
 <div class="rl-body">{read_as}{hint}
 <input type="hidden" name="label.{i}" value="{label}"/>
 <input type="hidden" name="confidence.{i}" value="{confidence}"/>
 <input type="hidden" name="recognised.{i}" value="{recognised_value}"/>
+<input type="hidden" name="origin.{i}" value="{origin}"/>
+<input type="hidden" name="proposed.{i}" value="{proposed}"/>
 <input type="hidden" name="merge_label.{i}" value="{merge_label}"/>
 <label>Nom<input type="text" name="name.{i}" value="{name}"{name_invalid}/></label>{name_error}
+{type_field}
 {category_field}
 <div class="pair"><label>Quantité<input type="number" step="any" name="quantity.{i}" value="{quantity_value}"{quantity_invalid}/></label>{unit_field}</div>{quantity_error}
 {expiry}{date_error}
@@ -945,6 +1189,9 @@ fn line_item(
         label = html_escape(&line.label),
         confidence = confidence_code(line.confidence),
         recognised_value = html_escape(&line.recognised),
+        origin = line.origin.code(),
+        proposed = html_escape(&line.proposed),
+        type_field = type_field_in(&line_type_field(line), &i.to_string(), UNAVAILABLE),
         merge_label = html_escape(&line.merge_label),
         name_invalid = invalid(error, i, &name_errors),
         name_error = error_after(error, i, &name_errors),
@@ -1022,6 +1269,7 @@ pub(crate) fn page_body(
     errors: &[Option<LineError>],
     banner: &str,
     budget: Option<&BudgetOptions>,
+    group: Option<Uuid>,
 ) -> String {
     let count = review.lines.len();
     let discount = review.ticket_discount_cents;
@@ -1174,7 +1422,9 @@ pub(crate) fn page_body(
 {unreadable_fields}<ul class="list">
 {lines}{discount_row}</ul>
 {unread_section}<details data-review-add><summary>{plus} Ajouter une ligne manquante</summary>
-<div class="rl-body"><label>Nom<input type="text" name="name.new"/></label><div class="pair"><label>Quantité<input type="number" step="any" name="quantity.new" value="1"/></label><label>Unité<input type="text" name="unit.new" placeholder="unité si vide (ex. kg, L)" list="units"/></label></div>{added_price}</div>
+<div class="rl-body"><label>Nom<input type="text" name="name.new"/></label>
+{added_type}
+<div class="pair"><label>Quantité<input type="number" step="any" name="quantity.new" value="1"/></label><label>Unité<input type="text" name="unit.new" placeholder="unité si vide (ex. kg, L)" list="units"/></label></div>{added_price}</div>
 </details>
 {budget_block}<p class="muted" data-review-summary aria-live="polite">{summary}</p>
 <p class="status sr-only" role="status" aria-live="polite" data-busy-status data-review-status></p>
@@ -1182,7 +1432,7 @@ pub(crate) fn page_body(
 {units}{places}
 </form>
 </section>
-{script}"#,
+{script}{types}"#,
         eyebrow = eyebrow(review),
         close = icon_link("btn secondary", "/stocks", "Fermer", Icon::Close),
         noun = if count > 1 { "lignes" } else { "ligne" },
@@ -1196,7 +1446,67 @@ pub(crate) fn page_body(
         units = datalist(UNIT_COMBO.list, &UNITS),
         places = datalist(PLACE_COMBO.list, &PLACES),
         script = Script::ReceiptImport.tag(),
+        // The line added by hand proposes a type once its name is typed
+        // (#1138).
+        added_type = type_field_in(
+            &TypeField {
+                propose: group.map(|group| Propose {
+                    group,
+                    from: "name.new",
+                }),
+                ..TypeField::default()
+            },
+            "new",
+            UNAVAILABLE
+        ),
+        types = Script::TypePicker.tag(),
     )
+}
+
+/// The texts « Type d'article » is searched for (#1156), once each
+/// (`item_type::search_key`): on the lines ticked whose type is no longer
+/// the one proposed, those that take a search (`item_type::needs_search`).
+pub(crate) fn type_searches(review: &Review) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    review
+        .lines
+        .iter()
+        .filter(|l| l.included && !untouched(l) && item_type::needs_search(&l.type_label))
+        .map(|l| l.type_label.trim().to_string())
+        .filter(|label| keys.insert(item_type::search_key(label)))
+        .collect()
+}
+
+/// Reads « Type d'article » on each line ticked whose type is no longer
+/// the one proposed, from the `answers` of [`type_searches`]
+/// (`item_type::read_with`): `type_tag` then holds the type read, or, with
+/// no id left, the line its `type_error` (#1156).
+pub(crate) fn apply_types(review: &mut Review, answers: &item_type::Answers) {
+    for line in review.lines.iter_mut().filter(|l| l.included) {
+        if untouched(line) {
+            continue;
+        }
+        match item_type::read_with(&line.type_label, &line.type_tag, answers) {
+            Ok(tag) => line.type_tag = tag.unwrap_or_default(),
+            Err(error) => {
+                line.type_tag.clear();
+                line.type_error = Some(error);
+            }
+        }
+    }
+}
+
+/// Reads « Type d'article » on each line ticked (#1136), as the article
+/// forms read it (`item_type::choose`): a type left as proposed is taken
+/// as it is; any other text is searched, once per text ([`type_searches`],
+/// [`apply_types`]).
+async fn resolve_types(state: &AppState, cookie: Option<&str>, review: &mut Review) {
+    let mut answers = item_type::Answers::new();
+    for label in type_searches(review) {
+        let found = item_type::search(state, cookie, &label).await;
+        answers.insert(item_type::search_key(&label), found);
+    }
+    apply_types(review, &answers);
 }
 
 /// The whole page.
@@ -1212,7 +1522,7 @@ pub(crate) fn page(
         Width::Form,
         "Vérifier le ticket",
         &fam.header,
-        &page_body(receipt_id, review, errors, banner, budget),
+        &page_body(receipt_id, review, errors, banner, budget, Some(fam.gid)),
     )
 }
 
@@ -1235,8 +1545,9 @@ pub async fn import(
     let Ok(pairs) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&raw_body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let review = parse_review(&pairs, fam.reaches_budget);
+    let mut review = parse_review(&pairs, fam.reaches_budget);
     let cookie = stocks_cookie(&headers);
+    resolve_types(&state, cookie.as_deref(), &mut review).await;
     let options = if fam.reaches_budget {
         Some(budget_options(&state, fam.gid, cookie.as_deref()).await)
     } else {
@@ -1341,6 +1652,7 @@ pub async fn import(
 mod tests {
     use super::*;
     use manage_our_home_shared::dto::receipts::ImportedReceiptLine;
+    use manage_our_home_shared::dto::stocks::ScannedType;
     use manage_our_home_shared::dto::stocks::StockItemResponse;
     use manage_our_home_shared::validation::stocks::ExpiryStatus;
 
@@ -1382,6 +1694,13 @@ mod tests {
                 ReceptionMode::New
             },
             stock_item: merge,
+            item_type: Some(ScannedType {
+                tag: "en:milks".into(),
+                label: "Laits".into(),
+                from_link: false,
+                guess: None,
+            }),
+            unmatched_category: None,
         }
     }
 
@@ -1406,6 +1725,11 @@ mod tests {
             name: name.into(),
             category: String::new(),
             recognised: String::new(),
+            origin: TypeOrigin::None,
+            proposed: String::new(),
+            type_label: String::new(),
+            type_tag: String::new(),
+            type_error: None,
             quantity: "1".into(),
             unit: "L".into(),
             expires_on: String::new(),
@@ -1520,9 +1844,11 @@ mod tests {
         let mut l = read("BIO PTT DEJ", ReceiptConfidence::None, None);
         l.category = None;
         l.category_label = None;
+        l.item_type = None;
         let r = from_analysis(&analysis(vec![l]), &BudgetChoices::default());
         assert_eq!(r.lines[0].category, "");
         assert_eq!(r.lines[0].recognised, "");
+        assert_eq!(r.lines[0].type_label, "");
         assert_eq!(r.lines[0].budget_category, None);
         assert!(!r.to_budget);
     }
@@ -1759,6 +2085,7 @@ mod tests {
                 price_cents: Some(250),
                 budget_category_id: Some(Uuid::from_u128(3)),
                 excluded: false,
+                item_type: None,
             })
         );
     }
@@ -2188,7 +2515,7 @@ mod tests {
         errors: &[Option<LineError>],
         budget: Option<&BudgetOptions>,
     ) -> String {
-        page_body(Uuid::from_u128(1044), review, errors, "", budget)
+        page_body(Uuid::from_u128(1044), review, errors, "", budget, None)
     }
 
     #[test]
@@ -2209,15 +2536,15 @@ mod tests {
         ));
         // Closed, the line says what it is; open, it is edited.
         assert!(html.contains("<strong>Lait &lt;demi&gt;</strong>"));
-        assert!(html.contains(r#"<span class="muted">Frigo</span>"#));
+        assert!(html.contains(r#"<span class="muted">Frigo · Laits</span>"#));
         assert!(html.contains("Fusionne avec le stock existant"));
         // The price, then the quantity on the right, before the chevron.
         assert!(html.contains(
             r#"<span class="amt" data-budget-only>7,14 €</span><span class="qty">6 L</span><svg"#
         ));
-        assert!(html.contains(
-            "Lu sur le ticket : <code>LAIT &lt;DEMI&gt;</code>, reconnu comme « Laits »</p>"
-        ));
+        // What was recognised is the note under « Type d'article » (#1136).
+        assert!(html.contains("Lu sur le ticket : <code>LAIT &lt;DEMI&gt;</code></p>"));
+        assert!(!html.contains("reconnu comme"));
         assert!(html.contains(r#"<input type="hidden" name="recognised.0" value="Laits"/>"#));
         assert!(html
             .contains(r#"name="mode.0" value="merge" checked/> Ajouter au stock existant (6 L)"#));
@@ -2274,6 +2601,21 @@ mod tests {
     }
 
     #[test]
+    fn a_suggested_line_is_flagged_to_confirm_and_keeps_its_confidence() {
+        let mut review = read_review();
+        review.lines[0].confidence = ReceiptConfidence::Suggestion;
+        let html = body(&review, &[], Some(&options()));
+        assert!(html.contains("À confirmer</span>"));
+        assert!(html.contains("Le type est suggéré d'après une partie des mots du libellé"));
+        assert!(html.contains(r#"<input type="hidden" name="confidence.0" value="suggestion"/>"#));
+        let r = parse_review(
+            &pairs(&[("name.0", "Lait"), ("confidence.0", "suggestion")]),
+            true,
+        );
+        assert_eq!(r.lines[0].confidence, ReceiptConfidence::Suggestion);
+    }
+
+    #[test]
     fn a_line_in_error_comes_back_open_its_field_marked() {
         let mut review = read_review();
         review.lines[1].quantity = "0".into();
@@ -2283,6 +2625,7 @@ mod tests {
             &[None, Some(LineError::QuantityMustBePositive), None],
             &banner(422, "lines"),
             Some(&options()),
+            None,
         );
         assert_eq!(html.matches("<details open>").count(), 1);
         assert!(html.contains(r#"<span class="badge late">À corriger</span>"#));
@@ -2350,6 +2693,52 @@ mod tests {
         let mut review = read_review();
         review.total_mismatch = None;
         assert!(!body(&review, &[], None).contains("Le total lu"));
+    }
+
+    /// #1156: a gap of zero, as posted back, is no gap — neither above the
+    /// lines nor by the lines not read.
+    #[test]
+    fn a_gap_of_zero_is_not_told() {
+        let mut review = with_unread_and_discount();
+        review.total_cents = Some(390);
+        review.total_mismatch = Some(-10);
+        let html = body(&review, &[], None);
+        assert!(
+            html.contains("Le total lu") && html.contains("Écart de total"),
+            "{html}"
+        );
+        review.total_mismatch = Some(0);
+        let html = body(&review, &[], None);
+        assert!(!html.contains("Le total lu"), "{html}");
+        assert!(!html.contains("Écart de total"), "{html}");
+        let posted = parse_review(
+            &pairs(&[("total_cents", "390"), ("total_mismatch", "0")]),
+            true,
+        );
+        assert_eq!(posted.total_mismatch, Some(0));
+    }
+
+    /// #1156 (debt of #1138): the line added by hand proposes its type
+    /// from the name typed in it, for the page's family; without one, it
+    /// proposes none.
+    #[test]
+    fn the_line_added_by_hand_proposes_its_type_from_its_name() {
+        let gid = Uuid::from_u128(77);
+        let html = page_body(
+            Uuid::from_u128(1044),
+            &read_review(),
+            &[],
+            "",
+            None,
+            Some(gid),
+        );
+        assert!(html.contains(&format!(
+            r#"data-propose="/stocks/types/proposal" data-propose-group="{gid}" data-propose-from="name.new""#
+        )), "{html}");
+        // Once: the lines read carry the type apps/api proposed.
+        assert_eq!(html.matches("data-propose=").count(), 1);
+        assert!(html.contains(r#"name="name.new""#));
+        assert!(!body(&read_review(), &[], None).contains("data-propose"));
     }
 
     // -- the lines not read, the ticket's discount (#1103) -----------------------
@@ -2910,6 +3299,562 @@ mod tests {
         assert!(html.contains("<h1>Vérifier le ticket</h1>"));
     }
 
+    // -- the type of each line (#1136) -----------------------------------------
+
+    fn typed(item_type: Option<(&str, &str, bool)>, unmatched: Option<&str>) -> ReceiptLine {
+        let mut l = read("Lait", ReceiptConfidence::Exact, None);
+        l.item_type = item_type.map(|(tag, label, from_link)| ScannedType {
+            tag: tag.into(),
+            label: label.into(),
+            from_link,
+            guess: None,
+        });
+        l.unmatched_category = unmatched.map(str::to_string);
+        l
+    }
+
+    #[test]
+    fn a_line_proposes_the_type_apps_api_gives_and_says_whence() {
+        assert_eq!(
+            proposal(&typed(
+                Some(("en:semi-skimmed-milks", "Laits demi-écrémés", false)),
+                None
+            )),
+            Proposal {
+                origin: TypeOrigin::Ticket,
+                tag: "en:semi-skimmed-milks".into(),
+                label: "Laits demi-écrémés".into(),
+            }
+        );
+        assert_eq!(
+            proposal(&typed(Some(("non-food", "Non alimentaire", true)), None)),
+            Proposal {
+                origin: TypeOrigin::Link,
+                tag: "non-food".into(),
+                label: "Non alimentaire".into(),
+            }
+        );
+        assert_eq!(
+            proposal(&typed(None, Some("en:ales"))),
+            Proposal {
+                origin: TypeOrigin::Unmatched,
+                tag: String::new(),
+                label: "en:ales".into(),
+            }
+        );
+        assert_eq!(proposal(&typed(None, None)), Proposal::default());
+        // The review opens with the field filled by it, or empty.
+        let r = from_analysis(
+            &analysis(vec![
+                typed(Some(("en:pastas", "Pâtes alimentaires", false)), None),
+                typed(None, Some("en:ales")),
+            ]),
+            &BudgetChoices::default(),
+        );
+        let first = &r.lines[0];
+        assert_eq!(
+            (
+                first.origin,
+                first.proposed.as_str(),
+                first.recognised.as_str()
+            ),
+            (TypeOrigin::Ticket, "en:pastas", "Pâtes alimentaires")
+        );
+        assert_eq!(
+            (first.type_label.as_str(), first.type_tag.as_str()),
+            ("Pâtes alimentaires", "en:pastas")
+        );
+        let second = &r.lines[1];
+        assert_eq!(
+            (second.origin, second.recognised.as_str()),
+            (TypeOrigin::Unmatched, "en:ales")
+        );
+        assert_eq!(
+            (second.type_label.as_str(), second.type_tag.as_str()),
+            ("", "")
+        );
+    }
+
+    /// #1138: a suggestion, or « Non alimentaire » when nothing is
+    /// recognised, fills the field, round-trips, and says it is to be
+    /// confirmed while the field holds it.
+    #[test]
+    fn a_guess_fills_the_field_and_says_it_is_to_be_confirmed() {
+        let guessed = |tag: &str, label: &str, guess| {
+            let mut l = read("Lait", ReceiptConfidence::None, None);
+            l.item_type = Some(ScannedType {
+                tag: tag.into(),
+                label: label.into(),
+                from_link: false,
+                guess: Some(guess),
+            });
+            l
+        };
+        let r = from_analysis(
+            &analysis(vec![
+                guessed("en:green-olives", "Olives vertes", TypeGuess::Suggestion),
+                guessed("non-food", "Non alimentaire", TypeGuess::NonFood),
+            ]),
+            &BudgetChoices::default(),
+        );
+        let (olives, other) = (&r.lines[0], &r.lines[1]);
+        assert_eq!(
+            (
+                olives.origin,
+                olives.type_label.as_str(),
+                olives.type_tag.as_str()
+            ),
+            (TypeOrigin::Suggestion, "Olives vertes", "en:green-olives")
+        );
+        assert_eq!(
+            (
+                other.origin,
+                other.type_label.as_str(),
+                other.type_tag.as_str()
+            ),
+            (TypeOrigin::NonFood, "Non alimentaire", "non-food")
+        );
+        assert_eq!(
+            type_note(olives).as_deref(),
+            Some("Suggéré d'après une partie du libellé du ticket : à confirmer, vous pouvez le modifier.")
+        );
+        assert_eq!(
+            type_note(other).as_deref(),
+            Some("Aucun type reconnu d'après le libellé du ticket : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment.")
+        );
+        // Changed, the note goes.
+        let mut changed = other.clone();
+        changed.type_label = "Pâtes".into();
+        changed.type_tag = "en:pastas".into();
+        assert_eq!(type_note(&changed), None);
+        // The origin round-trips through the form.
+        for origin in [TypeOrigin::Suggestion, TypeOrigin::NonFood] {
+            assert_eq!(TypeOrigin::read(origin.code()), origin);
+        }
+    }
+
+    fn proposed_line(origin: TypeOrigin) -> ReviewLine {
+        ReviewLine {
+            origin,
+            proposed: "en:semi-skimmed-milks".into(),
+            recognised: "Laits demi-écrémés".into(),
+            type_label: "Laits demi-écrémés".into(),
+            type_tag: "en:semi-skimmed-milks".into(),
+            ..line("Lait")
+        }
+    }
+
+    #[test]
+    fn the_note_says_whence_the_type_comes_while_the_field_holds_it() {
+        let ticket = proposed_line(TypeOrigin::Ticket);
+        assert_eq!(
+            type_note(&ticket).as_deref(),
+            Some("Proposé d'après la reconnaissance du ticket (« Laits demi-écrémés ») : vérifiez-le, vous pouvez le modifier.")
+        );
+        assert_eq!(
+            type_note(&proposed_line(TypeOrigin::Link)).as_deref(),
+            Some("Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.")
+        );
+        // Changed or emptied, the note no longer holds.
+        for changed in [
+            ReviewLine {
+                type_label: "Laits".into(),
+                type_tag: "en:milks".into(),
+                ..ticket.clone()
+            },
+            ReviewLine {
+                type_label: String::new(),
+                type_tag: String::new(),
+                ..ticket.clone()
+            },
+        ] {
+            assert_eq!(type_note(&changed), None);
+        }
+        let unmatched = ReviewLine {
+            origin: TypeOrigin::Unmatched,
+            proposed: String::new(),
+            recognised: "en:ales".into(),
+            ..line("Bière")
+        };
+        assert_eq!(
+            type_note(&unmatched).as_deref(),
+            Some("La catégorie reconnue (« en:ales ») n'a pas d'équivalent : choisissez un type, ou laissez vide.")
+        );
+        let filled = ReviewLine {
+            type_label: "Non alimentaire".into(),
+            ..unmatched
+        };
+        assert_eq!(type_note(&filled), None);
+        assert_eq!(type_note(&line("Pain")), None);
+    }
+
+    #[test]
+    fn a_type_left_as_proposed_takes_no_search() {
+        assert!(untouched(&proposed_line(TypeOrigin::Ticket)));
+        assert!(untouched(&proposed_line(TypeOrigin::Link)));
+        // The text changed without a script: the id beside it is stale.
+        assert!(!untouched(&ReviewLine {
+            type_label: "Laits".into(),
+            ..proposed_line(TypeOrigin::Ticket)
+        }));
+        assert!(!untouched(&ReviewLine {
+            type_tag: "en:milks".into(),
+            ..proposed_line(TypeOrigin::Ticket)
+        }));
+        // Nothing proposed: whatever the field holds is read.
+        assert!(!untouched(&ReviewLine {
+            type_label: "Pâtes".into(),
+            type_tag: "en:pastas".into(),
+            ..line("Pâtes")
+        }));
+        assert!(!untouched(&ReviewLine {
+            origin: TypeOrigin::Unmatched,
+            ..line("Bière")
+        }));
+    }
+
+    #[test]
+    fn the_field_of_a_line_holds_its_type_its_note_and_its_error() {
+        let field = line_type_field(&proposed_line(TypeOrigin::Ticket));
+        assert_eq!(field.label, "Laits demi-écrémés");
+        assert_eq!(field.tag, "en:semi-skimmed-milks");
+        assert!(field.note.unwrap().starts_with("Proposé d'après"));
+        assert_eq!(field.error, None);
+        // The type proposed is offered without a script, even once changed.
+        assert_eq!(
+            field.suggestions,
+            [Found {
+                tag: "en:semi-skimmed-milks".into(),
+                label: "Laits demi-écrémés".into(),
+            }]
+        );
+        let found = vec![Found {
+            tag: "en:pastas".into(),
+            label: "Pâtes alimentaires".into(),
+        }];
+        let wrong = ReviewLine {
+            type_label: "Pâtes aliment".into(),
+            type_tag: String::new(),
+            type_error: Some((TypeError::Unknown, found.clone())),
+            ..line("Pâtes")
+        };
+        let field = line_type_field(&wrong);
+        assert_eq!(field.label, "Pâtes aliment");
+        assert_eq!(field.error, Some(TypeError::Unknown));
+        assert_eq!(field.suggestions, found);
+        assert_eq!(line_type_field(&line("Pain")), TypeField::default());
+    }
+
+    #[test]
+    fn a_line_sends_its_type_and_a_type_in_error_holds_it_back() {
+        let sent = validate_line(&proposed_line(TypeOrigin::Ticket), false).unwrap();
+        assert_eq!(sent.item_type.as_deref(), Some("en:semi-skimmed-milks"));
+        // An empty field, or text no type stands for yet, sends none.
+        let sent = validate_line(&line("Pain"), false).unwrap();
+        assert_eq!(sent.item_type, None);
+        let sent = validate_line(
+            &ReviewLine {
+                type_label: "  ".into(),
+                type_tag: "en:pastas".into(),
+                ..line("Pain")
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(sent.item_type, None);
+        assert_eq!(
+            validate_line(
+                &ReviewLine {
+                    type_error: Some((TypeError::Unavailable, Vec::new())),
+                    ..line("Pain")
+                },
+                false
+            ),
+            Err(LineError::TypeInvalid)
+        );
+        // After the name, the quantity, the date and the price.
+        assert_eq!(
+            validate_line(
+                &ReviewLine {
+                    quantity: "0".into(),
+                    type_error: Some((TypeError::Unknown, Vec::new())),
+                    ..line("Pain")
+                },
+                false
+            ),
+            Err(LineError::QuantityMustBePositive)
+        );
+        // A name past the links' bound takes no type; without one, it is
+        // a stock line like any other.
+        let long = ReviewLine {
+            name: "é".repeat(201),
+            ..proposed_line(TypeOrigin::Ticket)
+        };
+        assert_eq!(
+            validate_line(&long, false),
+            Err(LineError::NameTooLongForType)
+        );
+        let at_bound = ReviewLine {
+            name: "é".repeat(200),
+            ..proposed_line(TypeOrigin::Ticket)
+        };
+        assert!(validate_line(&at_bound, false).is_ok());
+        assert!(validate_line(
+            &ReviewLine {
+                type_label: String::new(),
+                ..long
+            },
+            false
+        )
+        .is_ok());
+    }
+
+    /// #1156: the bound is apps/api's, as its source writes it.
+    #[test]
+    fn the_names_bound_is_apps_api_s() {
+        let api = include_str!("../../../../api/src/stocks/ingredient_links.rs");
+        assert!(
+            api.contains(&format!(
+                "pub const LINK_NAME_MAX: usize = {LINK_NAME_MAX};"
+            )),
+            "apps/api's LINK_NAME_MAX is no longer {LINK_NAME_MAX}"
+        );
+        assert!(LineError::NameTooLongForType
+            .text()
+            .contains(&format!("{LINK_NAME_MAX} caractères")));
+    }
+
+    /// #1156: a name without a word (`***`) takes no type — apps/api
+    /// would refuse its link, and the whole lot with it; without one, it
+    /// is a stock line like any other.
+    #[test]
+    fn a_name_without_a_word_takes_no_type() {
+        let stars = ReviewLine {
+            name: "*** ***".into(),
+            ..proposed_line(TypeOrigin::NonFood)
+        };
+        assert_eq!(
+            validate_line(&stars, false),
+            Err(LineError::NameWithoutWordForType)
+        );
+        assert!(validate_line(
+            &ReviewLine {
+                type_label: String::new(),
+                ..stars
+            },
+            false
+        )
+        .is_ok());
+    }
+
+    /// #1156: the texts to search, once each, on the lines ticked whose
+    /// type is no longer the one proposed.
+    #[test]
+    fn the_types_to_search_are_those_changed_on_the_lines_ticked() {
+        let r = review(
+            vec![
+                proposed_line(TypeOrigin::Ticket),
+                ReviewLine {
+                    type_label: "Pâtes".into(),
+                    ..line("Coquillettes")
+                },
+                ReviewLine {
+                    type_label: " pâtes ".into(),
+                    ..line("Spaghetti")
+                },
+                ReviewLine {
+                    type_label: "Riz".into(),
+                    included: false,
+                    ..line("Riz")
+                },
+                ReviewLine {
+                    type_label: "Non alimentaire".into(),
+                    ..line("Lessive")
+                },
+            ],
+            false,
+        );
+        assert_eq!(type_searches(&r), ["Pâtes"]);
+    }
+
+    /// #1156: each line's type is read from the answers; one in error
+    /// keeps no id, so that `item_type_tag` is sent back empty.
+    #[test]
+    fn each_type_is_read_from_the_answers_and_one_in_error_keeps_no_id() {
+        let pastas = vec![Found {
+            tag: "en:pastas".into(),
+            label: "Pâtes".into(),
+        }];
+        let mut answers = item_type::Answers::new();
+        answers.insert("pâtes".into(), Some(pastas.clone()));
+        answers.insert("pâtes au blé".into(), Some(pastas.clone()));
+        answers.insert("riz".into(), None);
+        let with = |label: &str, tag: &str| ReviewLine {
+            type_label: label.into(),
+            type_tag: tag.into(),
+            ..line("Article")
+        };
+        let mut r = review(
+            vec![
+                proposed_line(TypeOrigin::Ticket),
+                with("Pâtes", ""),
+                with("Pâtes au blé", "en:old"),
+                with("Riz", "en:rices"),
+                with("", "en:pastas"),
+                ReviewLine {
+                    included: false,
+                    ..with("Pâtes au blé", "en:old")
+                },
+            ],
+            false,
+        );
+        apply_types(&mut r, &answers);
+        let got: Vec<(&str, Option<TypeError>)> = r
+            .lines
+            .iter()
+            .map(|l| (l.type_tag.as_str(), l.type_error.as_ref().map(|(e, _)| *e)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("en:semi-skimmed-milks", None),
+                ("en:pastas", None),
+                ("", Some(TypeError::Unknown)),
+                ("", Some(TypeError::Unavailable)),
+                ("", None),
+                ("en:old", None),
+            ]
+        );
+        assert_eq!(r.lines[2].type_error, Some((TypeError::Unknown, pastas)));
+        let html = line_item(2, &r.lines[2], Some(LineError::TypeInvalid), None);
+        assert!(
+            html.contains(r#"name="item_type_tag.2" value="""#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_type_of_each_line_and_of_the_line_added_reads_back() {
+        let r = parse_review(
+            &pairs(&[
+                ("name.0", "Lait"),
+                ("origin.0", "link"),
+                ("proposed.0", "non-food"),
+                ("recognised.0", "Non alimentaire"),
+                ("item_type.0", "Non alimentaire"),
+                ("item_type_tag.0", "non-food"),
+                ("name.1", "Bière"),
+                ("origin.1", "autre"),
+                ("name.new", "Lessive"),
+                ("item_type.new", "non alimentaire"),
+                ("item_type_tag.new", ""),
+            ]),
+            true,
+        );
+        assert_eq!(r.lines.len(), 3);
+        let first = &r.lines[0];
+        assert_eq!(first.origin, TypeOrigin::Link);
+        assert_eq!(first.proposed, "non-food");
+        assert_eq!(first.type_label, "Non alimentaire");
+        assert_eq!(first.type_tag, "non-food");
+        assert_eq!(r.lines[1].origin, TypeOrigin::None);
+        assert_eq!(r.lines[1].type_label, "");
+        let added = &r.lines[2];
+        assert_eq!(added.origin, TypeOrigin::None);
+        assert_eq!(added.type_label, "non alimentaire");
+        assert_eq!(added.type_error, None);
+    }
+
+    #[test]
+    fn each_line_and_the_line_to_add_carry_a_type_field() {
+        let mut review = read_review();
+        review.lines[2].origin = TypeOrigin::Unmatched;
+        review.lines[2].proposed = String::new();
+        review.lines[2].recognised = "en:ales".into();
+        review.lines[2].type_label = String::new();
+        review.lines[2].type_tag = String::new();
+        let html = body(&review, &[], Some(&options()));
+        // Numbered as its line, between the name and the place.
+        let at = |needle: &str| {
+            html.find(needle)
+                .unwrap_or_else(|| panic!("{needle} not in {html}"))
+        };
+        assert!(at(r#"name="name.0""#) < at(r#"name="item_type.0""#));
+        assert!(at(r#"name="item_type.0""#) < at(r#"name="category.0""#));
+        assert!(html.contains(r#"id="item-type-1" name="item_type.1" value="Laits""#));
+        assert!(html.contains(r#"<input type="hidden" name="item_type_tag.0" value="en:milks"/>"#));
+        assert!(html.contains(r#"<input type="hidden" name="origin.0" value="ticket"/>"#));
+        assert!(html.contains(r#"<input type="hidden" name="proposed.0" value="en:milks"/>"#));
+        assert!(html.contains(r#"<input type="hidden" name="origin.2" value="unmatched"/>"#));
+        assert!(html.contains("Proposé d'après la reconnaissance du ticket (« Laits »)"));
+        assert!(html.contains("La catégorie reconnue (« en:ales ») n'a pas d'équivalent"));
+        assert!(html.contains("ou importez sans type"));
+        // Closed, the type follows the place; none, the place alone.
+        assert!(
+            html.contains(r#"<span class="muted">Frigo · Laits</span>"#),
+            "{html}"
+        );
+        assert_eq!(html.matches(" · Laits</span>").count(), 2);
+        // The line to add: the name, the type, then the quantity.
+        assert!(at(r#"name="name.new""#) < at(r#"name="item_type.new""#));
+        assert!(at(r#"name="item_type.new""#) < at(r#"name="quantity.new""#));
+        assert!(html.contains(r#"<input type="hidden" name="item_type_tag.new" value=""/>"#));
+        assert!(html.contains(&Script::TypePicker.tag()));
+        // The script finds every field by what it reads.
+        let script = super::super::item_type::TYPE_PICKER_SCRIPT;
+        for hook in [
+            "data-type-picker",
+            "data-unavailable",
+            "type-reset",
+            "item_type_tag",
+        ] {
+            assert!(script.contains(hook), "{hook} not read by the script");
+        }
+        assert!(super::super::receipt::IMPORT_SCRIPT.contains("type-reset"));
+    }
+
+    #[test]
+    fn a_type_in_error_comes_back_with_its_line_open() {
+        let mut review = read_review();
+        review.lines[1].type_label = "Pâtes aliment".into();
+        review.lines[1].type_tag = String::new();
+        review.lines[1].type_error = Some((
+            TypeError::Unknown,
+            vec![Found {
+                tag: "en:pastas".into(),
+                label: "Pâtes alimentaires".into(),
+            }],
+        ));
+        let html = page_body(
+            Uuid::nil(),
+            &review,
+            &[None, Some(LineError::TypeInvalid), None],
+            &banner(422, "lines"),
+            Some(&options()),
+            None,
+        );
+        assert_eq!(html.matches("<details open>").count(), 1);
+        assert!(html.contains("À corriger"));
+        assert!(html.contains(r#"id="item-type-1" name="item_type.1" value="Pâtes aliment""#));
+        assert!(html.contains(r#"id="item-type-err-1">Ce type n'existe pas."#));
+        assert!(html.contains(r#"<option value="Pâtes alimentaires"></option>"#));
+        // No type is said in the summary while it is wrong.
+        assert!(!html.contains(" · Pâtes aliment</span>"));
+        // A name too long for a type is said under the name.
+        let html = page_body(
+            Uuid::nil(),
+            &read_review(),
+            &[Some(LineError::NameTooLongForType), None, None],
+            &banner(422, "lines"),
+            Some(&options()),
+            None,
+        );
+        assert!(html.contains(r#"name="name.0" value="Lait &lt;demi&gt;" aria-invalid="true" aria-describedby="error-0""#), "{html}");
+        assert!(
+            html.contains("Avec un type d'article, le nom ne peut pas dépasser 200 caractères.")
+        );
+    }
+
     // -- the route, against a simulated apps/api ---------------------------------
 
     mod route {
@@ -2947,6 +3892,7 @@ mod tests {
         ) -> (Router, Arc<Mutex<Vec<serde_json::Value>>>) {
             let sent = Arc::new(Mutex::new(Vec::new()));
             let kept = sent.clone();
+            let searched = sent.clone();
             let api = Router::new()
                 .route("/auth/me", get(me))
                 .route(
@@ -2996,6 +3942,21 @@ mod tests {
                     post(move |Json(lot): Json<serde_json::Value>| async move {
                         kept.lock().unwrap().push(lot);
                         (status, Json(body))
+                    }),
+                )
+                // The taxonomy knows « Pâtes alimentaires » alone; each
+                // search is kept beside the lots sent, as `{"search": …}`.
+                .route(
+                    "/taxonomy/search",
+                    post(move |Json(q): Json<serde_json::Value>| async move {
+                        let query = q["query"].as_str().unwrap_or_default().to_lowercase();
+                        searched.lock().unwrap().push(serde_json::json!({ "search": query }));
+                        let results = if query.starts_with("pât") {
+                            serde_json::json!([{ "tag": "en:pastas", "label": "Pâtes alimentaires" }])
+                        } else {
+                            serde_json::json!([])
+                        };
+                        Json(serde_json::json!({ "results": results }))
                     }),
                 );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3155,6 +4116,59 @@ mod tests {
             assert!(sent.lock().unwrap().is_empty());
         }
 
+        /// Each type is read (#1136): one left as proposed without a
+        /// search, one typed by hand searched once, « Non alimentaire »
+        /// without one; each sent with its line.
+        #[tokio::test]
+        async fn each_type_is_read_then_sent_with_its_line() {
+            let (router, sent) = web(
+                StatusCode::OK,
+                serde_json::json!({ "receipt_id": Uuid::from_u128(1044), "kept": true, "lines": [] }),
+            )
+            .await;
+            let form = format!(
+                "{FORM}&origin.0=ticket&proposed.0=en%3Amilks&recognised.0=Laits\
+                 &item_type.0=Laits&item_type_tag.0=en%3Amilks\
+                 &include.1=1&item_type.1=p%C3%A2tes+alimentaires&item_type_tag.1=\
+                 &item_type.new=non+alimentaire&item_type_tag.new="
+            );
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::SEE_OTHER, "{html}");
+            let sent = sent.lock().unwrap();
+            assert_eq!(
+                sent.iter().filter(|v| v.get("search").is_some()).count(),
+                1,
+                "{sent:?}"
+            );
+            let lot = sent.iter().find(|v| v.get("lines").is_some()).unwrap();
+            let types: Vec<_> = lot["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["item_type"].clone())
+                .collect();
+            assert_eq!(types, ["en:milks", "en:pastas", "non-food"]);
+        }
+
+        /// A type no search finds comes back in error, the line open, and
+        /// nothing is sent.
+        #[tokio::test]
+        async fn a_type_no_type_bears_comes_back_in_error_and_nothing_sent() {
+            let (router, sent) = web(StatusCode::OK, serde_json::json!({})).await;
+            let form = format!("{FORM}&item_type.0=Zzz&item_type_tag.0=en%3Amilks");
+            let (status, _, html) = answer(router, &form).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains("corrigez les lignes signalées"), "{html}");
+            assert!(html.contains("<details open>"));
+            assert!(html.contains(r#"id="item-type-0" name="item_type.0" value="Zzz""#));
+            assert!(html.contains("Ce type n'existe pas."));
+            assert!(sent
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|v| v.get("lines").is_none()));
+        }
+
         #[tokio::test]
         async fn a_refusal_of_apps_api_keeps_the_corrections() {
             let (router, _) = web(
@@ -3228,6 +4242,8 @@ mod tests {
         assert!(banner(409, "no_stock_to_merge").contains("Nouvelle ligne de stock"));
         assert!(banner(400, "paid_by_not_a_member").contains("payeur"));
         assert!(banner(400, "too_many_lines").contains("trop de lignes"));
+        assert!(banner(409, "link_limit_reached").contains("importez ces lignes sans type"));
+        assert!(banner(400, "unknown_tag").contains("Un type d'article choisi n'existe plus"));
         assert!(banner(422, "lines").contains("corrigez les lignes signalées"));
         assert!(banner(422, "lines_required").contains("il n'y a rien à importer"));
         assert!(banner(400, "lines_required").contains("il n'y a rien à importer"));

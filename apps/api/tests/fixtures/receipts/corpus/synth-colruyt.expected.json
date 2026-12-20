@@ -1,0 +1,32 @@
+{
+  "source": "synthétique (#1126) — ticket francophone de mémoire, à confirmer sur un vrai ticket",
+  "store": "Colruyt",
+  "purchased_on": "2026-12-01",
+  "total_cents": 2257,
+  "items": [
+    {
+      "label": "LAIT DEMI-ECREME 1L",
+      "quantity": 6,
+      "unit": null,
+      "price_cents": 552
+    },
+    {
+      "label": "POMMES JONAGOLD",
+      "quantity": 1.25,
+      "unit": "kg",
+      "price_cents": 286
+    },
+    {
+      "label": "PATES PENNE 500G",
+      "quantity": 2,
+      "unit": null,
+      "price_cents": 170
+    },
+    {
+      "label": "LESSIVE 3L",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 1249
+    }
+  ]
+}

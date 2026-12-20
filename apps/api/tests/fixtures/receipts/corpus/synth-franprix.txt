@@ -1,0 +1,15 @@
+            franprix
+       4 rue de l'Exemple
+        00000 VILLEBOURG
+
+BAGUETTE TRADITION           1,10  A
+COCA COLA 1,5L               3,98  B
+   2 X 1,99
+CHIPS NATURE 200G            1,79  A
+                        ---------
+TOTAL                        6,87
+Nb art: 4
+CB                           6,87
+
+27/11/26 08:12  000 0000 0000
+     Merci et a bientot

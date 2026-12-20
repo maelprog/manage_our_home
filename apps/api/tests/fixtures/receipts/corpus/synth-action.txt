@@ -1,0 +1,15 @@
+               ACTION
+        7 avenue de l'Exemple
+          00000 VILLEBOURG
+
+3012345 BOUGIES PARFUMEES X3     1,49
+2004567 GANTS MENAGE M           2,67
+   3 x 0,89
+1009876 COLLE UNIVERSELLE        1,19
+3056789 BOITE RANGEMENT 30L      4,95
+                            --------
+TOTAL EUR                       10,30
+Nombre d'articles : 6
+Carte bancaire                  10,30
+
+02.12.2026 14:08  Caisse 00  Ticket 0000

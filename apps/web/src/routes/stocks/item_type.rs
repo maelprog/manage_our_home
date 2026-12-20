@@ -22,7 +22,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
-use manage_our_home_shared::dto::stocks::ScanResult;
+use manage_our_home_shared::dto::stocks::{ScanResult, ScannedType, TypeGuess, TypeProposal};
 use manage_our_home_shared::validation::dietary::search_query_fits;
 use uuid::Uuid;
 
@@ -69,6 +69,59 @@ pub(crate) struct TypeField {
     pub(crate) error: Option<TypeError>,
     /// The datalist's values after « Non alimentaire ».
     pub(crate) suggestions: Vec<Found>,
+    /// Set where the field proposes a type as the article's name is typed
+    /// (#1138): the script asks `POST /stocks/types/proposal`.
+    pub(crate) propose: Option<Propose>,
+}
+
+/// Where a field proposes its type from (#1138): the family to ask for,
+/// and the `name` of the form's field holding the article's name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Propose {
+    pub(crate) group: Uuid,
+    pub(crate) from: &'static str,
+}
+
+/// The note under a type read from `what` (« le nom », « le libellé du
+/// ticket ») alone (#1138): always one to confirm.
+pub(crate) fn guess_note(guess: TypeGuess, what: &str) -> String {
+    match guess {
+        TypeGuess::Name => {
+            format!("Reconnu d'après {what} : vérifiez-le, vous pouvez le modifier.")
+        }
+        TypeGuess::Suggestion => format!(
+            "Suggéré d'après une partie {} : à confirmer, vous pouvez le modifier.",
+            of(what)
+        ),
+        TypeGuess::NonFood => format!(
+            "Aucun type reconnu d'après {what} : « {NON_FOOD_LABEL} » par défaut. Changez-le s'il s'agit d'un aliment."
+        ),
+    }
+}
+
+/// « de » before `what`, contracted: « du nom », « du libellé ».
+fn of(what: &str) -> String {
+    match what.strip_prefix("le ") {
+        Some(rest) => format!("du {rest}"),
+        None => format!("de {what}"),
+    }
+}
+
+/// The note of the family's link for the name.
+const LINK_NOTE: &str = "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier.";
+
+/// `POST /stocks/types/proposal`'s answer for the type apps/api proposes:
+/// its id, its label and the note to show; `{}` for none.
+pub(crate) fn proposal_json(proposed: Option<&ScannedType>) -> serde_json::Value {
+    let Some(t) = proposed else {
+        return serde_json::json!({});
+    };
+    let note = match (t.from_link, t.guess) {
+        (true, _) => LINK_NOTE.to_string(),
+        (false, Some(guess)) => guess_note(guess, "le nom"),
+        (false, None) => guess_note(TypeGuess::Name, "le nom"),
+    };
+    serde_json::json!({ "tag": t.tag, "label": t.label, "note": note })
 }
 
 /// The field, its hidden id, its datalist, and the hooks
@@ -76,7 +129,28 @@ pub(crate) struct TypeField {
 /// until the script shows them, the polite live region it speaks in, and
 /// the check mark it copies onto the chosen option.
 pub(crate) fn type_field(f: &TypeField) -> String {
-    let mut described = vec!["item-type-hint"];
+    render(f, "", "", "")
+}
+
+/// The field as one of several on a page (#1136): its ids and field names
+/// numbered `at` (`item-type-3`, `item_type.3`), and `unavailable`, what
+/// the script says to do when the search does not answer.
+pub(crate) fn type_field_in(f: &TypeField, at: &str, unavailable: &str) -> String {
+    render(
+        f,
+        &format!("-{at}"),
+        &format!(".{at}"),
+        &format!(r#" data-unavailable="{}""#, html_escape(unavailable)),
+    )
+}
+
+/// The field, its ids ending in `id`, its names in `name`; `attrs` on its
+/// block.
+fn render(f: &TypeField, id: &str, name: &str, attrs: &str) -> String {
+    let hint_id = format!("item-type-hint{id}");
+    let err_id = format!("item-type-err{id}");
+    let note_id = format!("item-type-note{id}");
+    let mut described = vec![hint_id.as_str()];
     let error = f.error.map(|e| match e {
         TypeError::Unknown => {
             "Ce type n'existe pas. Choisissez-en un dans la liste, ou videz le champ."
@@ -87,17 +161,17 @@ pub(crate) fn type_field(f: &TypeField) -> String {
     });
     let error_html = match error {
         Some(text) => {
-            described.push("item-type-err");
+            described.push(&err_id);
             // A span, as the note: a `<p>` would bring its default margins.
-            format!("\n<span class=\"field-error\" id=\"item-type-err\">{text}</span>")
+            format!("\n<span class=\"field-error\" id=\"{err_id}\">{text}</span>")
         }
         None => String::new(),
     };
     let note_html = match &f.note {
         Some(note) => {
-            described.push("item-type-note");
+            described.push(&note_id);
             format!(
-                "\n<span class=\"muted\" id=\"item-type-note\" data-type-note>{}</span>",
+                "\n<span class=\"muted\" id=\"{note_id}\" data-type-note>{}</span>",
                 html_escape(note)
             )
         }
@@ -129,14 +203,22 @@ pub(crate) fn type_field(f: &TypeField) -> String {
         (None, false) => r#" class="picked""#,
         (None, true) => "",
     };
+    let propose = match &f.propose {
+        Some(p) => format!(
+            r#" data-propose="/stocks/types/proposal" data-propose-group="{}" data-propose-from="{}""#,
+            p.group,
+            html_escape(p.from)
+        ),
+        None => String::new(),
+    };
     format!(
-        r#"<div class="field" data-type-picker data-search="/stocks/types">
-<label for="item-type">Type d'article</label>
-<div class="tbox"><input type="text" id="item-type" name="item_type" value="{value}" placeholder="Rechercher un type (ex. pâtes, lait)" list="types" autocomplete="off" aria-describedby="{described}"{state}/><button type="button" class="end" data-type-toggle aria-label="Voir les types" aria-expanded="false" aria-controls="types-list" tabindex="-1" hidden>{expand}</button><button type="button" class="end" data-type-clear aria-label="Effacer le type d'article" hidden>{close}</button><ul class="combo-list" id="types-list" role="listbox" aria-label="Types d'article" hidden></ul></div>
-<input type="hidden" name="item_type_tag" value="{tag}"/>
-<datalist id="types">{options}</datalist>{full}{error_html}{note_html}
-<span class="muted" id="item-type-hint">Optionnel. Relie l'article à un type d'aliment, pour les recettes et les courses.<span data-hidden-with-js> Choisissez dans les suggestions du navigateur.</span></span>
-<p class="sr-only" id="item-type-live" aria-live="polite"></p>
+        r#"<div class="field" data-type-picker data-search="/stocks/types"{propose}{attrs}>
+<label for="item-type{id}">Type d'article</label>
+<div class="tbox"><input type="text" id="item-type{id}" name="item_type{name}" value="{value}" placeholder="Rechercher un type (ex. pâtes, lait)" list="types{id}" autocomplete="off" aria-describedby="{described}"{state}/><button type="button" class="end" data-type-toggle aria-label="Voir les types" aria-expanded="false" aria-controls="types-list{id}" tabindex="-1" hidden>{expand}</button><button type="button" class="end" data-type-clear aria-label="Effacer le type d'article" hidden>{close}</button><ul class="combo-list" id="types-list{id}" role="listbox" aria-label="Types d'article" hidden></ul></div>
+<input type="hidden" name="item_type_tag{name}" value="{tag}"/>
+<datalist id="types{id}">{options}</datalist>{full}{error_html}{note_html}
+<span class="muted" id="{hint_id}">Optionnel. Relie l'article à un type d'aliment, pour les recettes et les courses.<span data-hidden-with-js> Choisissez dans les suggestions du navigateur.</span></span>
+<p class="sr-only" id="item-type-live{id}" aria-live="polite"></p>
 <template data-type-tick>{check}</template>
 </div>"#,
         value = html_escape(&f.label),
@@ -164,6 +246,20 @@ pub(crate) enum Choice {
 pub(crate) fn needs_search(label: &str) -> bool {
     let label = label.trim();
     !label.is_empty() && !is_non_food(label) && search_query_fits(label)
+}
+
+/// Whether `name` holds a word as apps/api keys a link by it
+/// (`ingredient_links::link_key`, `taxonomy::normalize`): a run of letters
+/// or digits other than `d`, `de`, `du`, `des`, once the leading `l`, `le`,
+/// `la`, `les` are dropped. A name without one takes no type: apps/api
+/// refuses its link (`name_required`, #1156).
+pub(crate) fn holds_a_word(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !matches!(*w, "d" | "de" | "du" | "des"))
+        .skip_while(|w| matches!(*w, "l" | "le" | "la" | "les"));
+    words.next().is_some()
 }
 
 fn is_non_food(label: &str) -> bool {
@@ -222,19 +318,24 @@ pub(crate) fn link_op(chosen: Option<&str>, was: Option<&str>, renamed: bool) ->
 }
 
 /// The field a scan pre-fills (#1135): the type apps/api proposes, with
-/// where it comes from, or, when the product's category has no
+/// where it comes from — the type read from the product's name, to be
+/// confirmed, included (#1138) —, or, when the product's category has no
 /// equivalent, an empty field that says so.
 pub(crate) fn scanned_field(scan: &ScanResult) -> TypeField {
     match (&scan.item_type, &scan.unmatched_category) {
-        (Some(t), _) => TypeField {
+        (Some(t), unmatched) => TypeField {
             label: t.label.clone(),
             tag: t.tag.clone(),
-            note: Some(if t.from_link {
-                "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier."
-                    .to_string()
-            } else {
-                "Reconnu d'après le code-barres : vérifiez-le, vous pouvez le modifier."
-                    .to_string()
+            note: Some(match (t.from_link, t.guess, unmatched) {
+                (true, _, _) => LINK_NOTE.to_string(),
+                (false, Some(TypeGuess::NonFood), Some(category)) => format!(
+                    "La catégorie « {category} » du produit n'a pas d'équivalent et son nom n'en donne aucun : « {NON_FOOD_LABEL} » par défaut. Changez-le s'il s'agit d'un aliment."
+                ),
+                (false, Some(guess), _) => guess_note(guess, "le nom"),
+                (false, None, _) => {
+                    "Reconnu d'après le code-barres : vérifiez-le, vous pouvez le modifier."
+                        .to_string()
+                }
             }),
             ..TypeField::default()
         },
@@ -320,6 +421,38 @@ pub(crate) async fn read(
         Choice::Tag(tag) => Ok(Some(tag)),
         // What the search found is offered in the datalist.
         Choice::Unknown => Err((TypeError::Unknown, found.unwrap_or_default())),
+    }
+}
+
+/// What the searches of a page's fields answered (#1156), by
+/// [`search_key`]; `None` for a search that did not answer.
+pub(crate) type Answers = std::collections::HashMap<String, Option<Vec<Found>>>;
+
+/// The key of a text in [`Answers`]: one search per text, case and the
+/// spaces around it aside.
+pub(crate) fn search_key(label: &str) -> String {
+    label.trim().to_lowercase()
+}
+
+/// [`read`], from the [`Answers`] of the searches already run: a text
+/// that takes a search and has no answer reads as one that did not answer.
+pub(crate) fn read_with(
+    label: &str,
+    hint: &str,
+    answers: &Answers,
+) -> Result<Option<String>, (TypeError, Vec<Found>)> {
+    let found = if needs_search(label) {
+        match answers.get(&search_key(label)) {
+            Some(Some(found)) => Some(found.as_slice()),
+            _ => return Err((TypeError::Unavailable, Vec::new())),
+        }
+    } else {
+        None
+    };
+    match choose(label, hint, found) {
+        Choice::Nothing => Ok(None),
+        Choice::Tag(tag) => Ok(Some(tag)),
+        Choice::Unknown => Err((TypeError::Unknown, found.unwrap_or_default().to_vec())),
     }
 }
 
@@ -418,10 +551,56 @@ pub async fn search_types(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct TypeProposalForm {
+    #[serde(default)]
+    name: String,
+    group: Uuid,
+}
+
+/// `POST /stocks/types/proposal` (#1138) — the type `TYPE_PICKER_SCRIPT`
+/// proposes once the article's name is typed: apps/api's
+/// `POST /groups/:id/type-proposal`, as [`proposal_json`] writes it, `{}`
+/// for none. A `POST`, so that the name stays out of the address. 502
+/// when apps/api does not answer; its refusal (not a member) as is.
+pub async fn propose_type(
+    CurrentUser(_me): CurrentUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<TypeProposalForm>,
+) -> Response {
+    let name = form.name.trim();
+    if name.is_empty() {
+        return Json(proposal_json(None)).into_response();
+    }
+    let cookie = stocks_cookie(&headers);
+    let Ok(resp) = api_request_auth(
+        &state,
+        reqwest::Method::POST,
+        &format!("/groups/{}/type-proposal", form.group),
+        cookie.as_deref(),
+        Some(serde_json::json!({ "name": name })),
+    )
+    .await
+    else {
+        return reqwest::StatusCode::BAD_GATEWAY.into_response();
+    };
+    if resp.status != reqwest::StatusCode::OK {
+        return match resp.status {
+            s if s.is_client_error() => s.into_response(),
+            _ => reqwest::StatusCode::BAD_GATEWAY.into_response(),
+        };
+    }
+    match serde_json::from_value::<TypeProposal>(resp.body) {
+        Ok(p) => Json(proposal_json(p.item_type.as_ref())).into_response(),
+        Err(_) => reqwest::StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manage_our_home_shared::dto::stocks::ScannedType;
+    use manage_our_home_shared::dto::stocks::{ScannedType, TypeGuess};
 
     fn found(pairs: &[(&str, &str)]) -> Vec<Found> {
         pairs
@@ -556,6 +735,47 @@ mod tests {
         assert!(!html.contains("data-type-full"));
     }
 
+    /// Several fields on one page (#1136, a ticket's lines): each its own
+    /// ids and field names, numbered as the line's, and the wording of the
+    /// page for a search that does not answer.
+    #[test]
+    fn a_field_of_a_line_is_numbered_as_its_line() {
+        let html = type_field_in(
+            &TypeField {
+                label: "Lait".into(),
+                tag: "en:milks".into(),
+                note: Some("Proposé".into()),
+                error: Some(TypeError::Unknown),
+                ..TypeField::default()
+            },
+            "3",
+            "Réessayez, ou importez sans type.",
+        );
+        for piece in [
+            r#"data-type-picker data-search="/stocks/types" data-unavailable="Réessayez, ou importez sans type.">"#,
+            r#"<label for="item-type-3">Type d'article</label>"#,
+            r#"<input type="text" id="item-type-3" name="item_type.3" value="Lait""#,
+            r#"list="types-3""#,
+            r#"aria-describedby="item-type-hint-3 item-type-err-3 item-type-note-3" aria-invalid="true"/>"#,
+            r#"aria-controls="types-list-3""#,
+            r#"<ul class="combo-list" id="types-list-3""#,
+            r#"<input type="hidden" name="item_type_tag.3" value="en:milks"/>"#,
+            r#"<datalist id="types-3">"#,
+            r#"id="item-type-err-3""#,
+            r#"id="item-type-note-3""#,
+            r#"<span class="muted" id="item-type-hint-3">"#,
+            r#"<p class="sr-only" id="item-type-live-3" aria-live="polite">"#,
+        ] {
+            assert!(html.contains(piece), "{piece}\n{html}");
+        }
+        // The forms of /stocks/new and /stocks/:id/edit keep theirs.
+        let html = type_field(&TypeField::default());
+        assert!(
+            html.contains(r#"<div class="field" data-type-picker data-search="/stocks/types">"#)
+        );
+        assert!(html.contains(r#"id="item-type" name="item_type" value="""#));
+    }
+
     #[test]
     fn a_long_name_is_written_out_under_the_field() {
         let label = "Préparations de légumes en conserve, sans sucres ajoutés";
@@ -628,6 +848,7 @@ mod tests {
                 tag: "en:pastas".into(),
                 label: "Pâtes alimentaires".into(),
                 from_link: false,
+                guess: None,
             }),
             None,
         ));
@@ -648,6 +869,7 @@ mod tests {
                 tag: "non-food".into(),
                 label: "Non alimentaire".into(),
                 from_link: true,
+                guess: None,
             }),
             None,
         ));
@@ -668,6 +890,186 @@ mod tests {
             Some("La catégorie « en:sweet-spreads » du produit n'a pas d'équivalent : choisissez un type, ou laissez vide.")
         );
         assert_eq!(scanned_field(&scan(None, None)), TypeField::default());
+    }
+
+    fn guessed(tag: &str, label: &str, guess: TypeGuess) -> Option<ScannedType> {
+        Some(ScannedType {
+            tag: tag.into(),
+            label: label.into(),
+            from_link: false,
+            guess: Some(guess),
+        })
+    }
+
+    /// #1138: a type read from the product's name is prefilled, said to be
+    /// one to confirm; « Non alimentaire » by default says so, and names
+    /// the category without equivalent when there is one.
+    #[test]
+    fn a_scan_prefills_the_type_its_name_reads_as_to_be_confirmed() {
+        let field = scanned_field(&scan(guessed("en:milks", "Laits", TypeGuess::Name), None));
+        assert_eq!(
+            (field.label.as_str(), field.tag.as_str()),
+            ("Laits", "en:milks")
+        );
+        assert_eq!(field.note, Some(guess_note(TypeGuess::Name, "le nom")));
+        let field = scanned_field(&scan(
+            guessed("en:green-olives", "Olives vertes", TypeGuess::Suggestion),
+            None,
+        ));
+        assert_eq!(
+            field.note,
+            Some(guess_note(TypeGuess::Suggestion, "le nom"))
+        );
+        let field = scanned_field(&scan(
+            guessed(NON_FOOD, NON_FOOD_LABEL, TypeGuess::NonFood),
+            None,
+        ));
+        assert_eq!(
+            (field.label.as_str(), field.tag.as_str()),
+            (NON_FOOD_LABEL, NON_FOOD)
+        );
+        assert_eq!(field.note, Some(guess_note(TypeGuess::NonFood, "le nom")));
+        let field = scanned_field(&scan(
+            guessed(NON_FOOD, NON_FOOD_LABEL, TypeGuess::NonFood),
+            Some("en:sweet-spreads"),
+        ));
+        assert_eq!(
+            field.note.as_deref(),
+            Some("La catégorie « en:sweet-spreads » du produit n'a pas d'équivalent et son nom n'en donne aucun : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment.")
+        );
+    }
+
+    #[test]
+    fn each_guess_says_it_is_to_be_confirmed() {
+        assert_eq!(
+            guess_note(TypeGuess::Name, "le nom"),
+            "Reconnu d'après le nom : vérifiez-le, vous pouvez le modifier."
+        );
+        assert_eq!(
+            guess_note(TypeGuess::Suggestion, "le libellé du ticket"),
+            "Suggéré d'après une partie du libellé du ticket : à confirmer, vous pouvez le modifier."
+        );
+        assert_eq!(
+            guess_note(TypeGuess::NonFood, "le nom"),
+            "Aucun type reconnu d'après le nom : « Non alimentaire » par défaut. Changez-le s'il s'agit d'un aliment."
+        );
+    }
+
+    /// #1156: the texts to search are taken once each, case and spaces
+    /// aside; a field is then read from their answers as `read` reads it.
+    #[test]
+    fn a_field_is_read_from_the_answers_of_its_search() {
+        let pastas = found(&[
+            ("en:pastas", "Pâtes"),
+            ("en:fresh-pastas", "Pâtes fraîches"),
+        ]);
+        let mut answers = Answers::new();
+        answers.insert(search_key("  PÂTES "), Some(pastas.clone()));
+        answers.insert(search_key("Riz"), None);
+        assert_eq!(search_key("  PÂTES "), "pâtes");
+        assert_eq!(
+            read_with("pâtes", "", &answers),
+            Ok(Some("en:pastas".into()))
+        );
+        assert_eq!(read_with("", "en:pastas", &answers), Ok(None));
+        assert_eq!(
+            read_with("non alimentaire", "", &answers),
+            Ok(Some(NON_FOOD.into()))
+        );
+        assert_eq!(
+            read_with("Riz", "en:rices", &answers),
+            Err((TypeError::Unavailable, vec![]))
+        );
+        // A text never searched reads as a search that did not answer.
+        assert_eq!(
+            read_with("Lait", "", &answers),
+            Err((TypeError::Unavailable, vec![]))
+        );
+        answers.insert(search_key("Pâtes au blé"), Some(pastas.clone()));
+        assert_eq!(
+            read_with("Pâtes au blé", "en:pastas", &answers),
+            Err((TypeError::Unknown, pastas))
+        );
+        // Too long to search: the hidden id stands for it.
+        let long = "p".repeat(200);
+        assert_eq!(
+            read_with(&long, "en:pastas", &answers),
+            Ok(Some("en:pastas".into()))
+        );
+    }
+
+    /// #1156: a name takes a type only if it holds a word, as apps/api's
+    /// `link_key` reads one — `d`, `de`, `du`, `des` are none, nor a
+    /// leading `l`, `le`, `la`, `les`.
+    #[test]
+    fn a_name_holds_a_word_as_apps_api_keys_a_link() {
+        for name in [
+            "Pâtes",
+            "LAIT 1/2 ÉCR.",
+            "  œufs ",
+            "3",
+            "La vache qui rit",
+            "Pomme de terre",
+        ] {
+            assert!(holds_a_word(name), "{name}");
+        }
+        for name in [
+            "",
+            "   ",
+            "!!!",
+            "*** — ***",
+            "de",
+            "Des",
+            "d'",
+            "Le",
+            "les la",
+            "L' de",
+            "Le de la",
+            "De la",
+        ] {
+            assert!(!holds_a_word(name), "{name}");
+        }
+    }
+
+    /// The field that proposes a type as the name is typed names where to
+    /// ask, for which family, and the name field it reads.
+    #[test]
+    fn a_field_that_proposes_says_where_to_ask() {
+        let gid = Uuid::from_u128(7);
+        let html = type_field(&TypeField {
+            propose: Some(Propose {
+                group: gid,
+                from: "name",
+            }),
+            ..TypeField::default()
+        });
+        assert!(html.contains(&format!(
+            r#"data-propose="/stocks/types/proposal" data-propose-group="{gid}" data-propose-from="name""#
+        )));
+        assert!(!type_field(&TypeField::default()).contains("data-propose"));
+    }
+
+    #[test]
+    fn a_proposal_answers_its_type_and_note_or_nothing() {
+        assert_eq!(
+            proposal_json(guessed("en:milks", "Laits", TypeGuess::Name).as_ref()),
+            serde_json::json!({
+                "tag": "en:milks",
+                "label": "Laits",
+                "note": guess_note(TypeGuess::Name, "le nom"),
+            })
+        );
+        let linked = ScannedType {
+            tag: "en:pastas".into(),
+            label: "Pâtes".into(),
+            from_link: true,
+            guess: None,
+        };
+        assert_eq!(
+            proposal_json(Some(&linked))["note"],
+            "Le type que la famille a déjà donné à ce nom : vous pouvez le modifier."
+        );
+        assert_eq!(proposal_json(None), serde_json::json!({}));
     }
 
     #[test]
