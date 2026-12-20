@@ -20,6 +20,7 @@ use jpeg_encoder::{ImageBuffer, JpegColorType, SamplingFactor};
 use manage_our_home::avatar::{DECODE_PEAK_BYTES, MAX_JPEG_SIDE};
 use manage_our_home::receipts::ocr::{
     extract_text, upscale_factor, ExtractError, MAX_FILE_BYTES, MAX_PIXELS, UPSCALED_MAX_PIXELS,
+    UPSCALED_MAX_SIDE,
 };
 
 struct Counting;
@@ -289,41 +290,39 @@ async fn a_reduction_holds_at_most_the_avatar_decode_peak() {
         "image/png",
     ));
     // Enlarged (#1083): the largest pictures `upscale_factor` enlarges,
-    // twice (short side 239) and four times (short side 119), to
-    // `UPSCALED_MAX_PIXELS` at most.
-    assert_eq!(upscale_factor(239, 10_400), 2);
-    assert_eq!(upscale_factor(119, 5_250), 4);
-    const _: () = assert!(478 * 20_800 <= UPSCALED_MAX_PIXELS);
-    const _: () = assert!(476 * 21_000 <= UPSCALED_MAX_PIXELS);
+    // twice (short side 479, to `UPSCALED_MAX_PIXELS`) and four times
+    // (short side 159, to `UPSCALED_MAX_SIDE`; #1158).
+    assert_eq!(upscale_factor(479, 5_219), 2);
+    assert_eq!(upscale_factor(159, 3_000), 4);
+    const _: () = assert!(958 * 10_438 <= UPSCALED_MAX_PIXELS);
+    const _: () = assert!(3_000 * 4 <= UPSCALED_MAX_SIDE);
     cases.push((
-        "colour progressive JPEG 239x10400 4:4:4, enlarged twice",
-        jpeg_of(239, 10_400, Ycbcr, F_1_1, true),
+        "colour progressive JPEG 479x5219 4:4:4, enlarged twice",
+        jpeg_of(479, 5_219, Ycbcr, F_1_1, true),
         "image/jpeg",
     ));
-    // The most a progressive CMYK JPEG enlarged holds: the narrowest
-    // enlarged twice, its long side under `avatar::MAX_JPEG_SIDE`, its
-    // coefficients under `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`.
-    assert_eq!(upscale_factor(153, 16_337), 2);
-    const _: () = assert!(16_337 <= MAX_JPEG_SIDE);
-    const _: () = assert!(306 * 32_674 <= UPSCALED_MAX_PIXELS);
+    // The most a progressive CMYK JPEG enlarged holds: the one of most
+    // pixels enlarged, its coefficients under
+    // `avatar::MAX_PROGRESSIVE_COEFFICIENT_BYTES`. Before #1158, a
+    // narrower and longer one (153 x 16 337, enlarged twice) held more.
     cases.push((
-        "CMYK progressive JPEG 153x16337 4:4:4, enlarged twice",
-        jpeg_of(153, 16_337, Cmyk, F_1_1, true),
-        "image/jpeg",
-    ));
-    cases.push((
-        "CMYK JPEG 119x5250 4:4:4, enlarged four times",
-        jpeg_of(119, 5_250, Cmyk, F_1_1, false),
+        "CMYK progressive JPEG 479x5219 4:4:4, enlarged twice",
+        jpeg_of(479, 5_219, Cmyk, F_1_1, true),
         "image/jpeg",
     ));
     cases.push((
-        "RGBA 16-bit PNG 239x10400, enlarged twice",
-        lines_png(239, 10_400, png::ColorType::Rgba, png::BitDepth::Sixteen),
+        "CMYK JPEG 159x3000 4:4:4, enlarged four times",
+        jpeg_of(159, 3_000, Cmyk, F_1_1, false),
+        "image/jpeg",
+    ));
+    cases.push((
+        "RGBA 16-bit PNG 479x5219, enlarged twice",
+        lines_png(479, 5_219, png::ColorType::Rgba, png::BitDepth::Sixteen),
         "image/png",
     ));
     cases.push((
-        "RGBA WebP 239x10400, enlarged twice",
-        lines_webp(239, 10_400),
+        "RGBA WebP 479x5219, enlarged twice",
+        lines_webp(479, 5_219),
         "image/webp",
     ));
     for (label, upload, mime) in cases {

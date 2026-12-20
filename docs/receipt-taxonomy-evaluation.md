@@ -176,14 +176,27 @@ le libellé imprimé, et le libellé sans ses mots qui portent un chiffre.
 Catégorie retenue : la plus profonde, connue de la taxonomie embarquée, du
 premier des cinq premiers produits qui en a.
 
-Conditions respectées : le libellé seul (ni magasin, ni date, ni prix, ni
-compte) ; `User-Agent` de l'application ; 6 s entre deux requêtes
-(10/min). La documentation de l'API
+Conditions de la mesure : le libellé seul (ni magasin, ni date, ni prix,
+ni compte) ; 6 s entre deux requêtes (10/min) ; `User-Agent` de
+l'application, `manage_our_home/0.1.0 (+https://github.com/maelprog/manage_our_home)`.
+La documentation de l'API
 (`openfoodfacts.github.io/openfoodfacts-server/api/`, lue le 2026-12-12)
 fixe **10 requêtes/min/IP pour la recherche** (15 pour la lecture d'un
 produit) et demande un `User-Agent` `AppName/Version (ContactEmail)` ; elle
 indique que la recherche plein texte n'est pas dans l'API v2 mais dans
-Search-a-licious. Constat du 2026-12-12 : `/cgi/search.pl` répond **503,
+Search-a-licious.
+
+**Écart à cette demande** : l'en-tête envoyé nomme l'application et sa
+version, mais pointe vers le dépôt au lieu d'une adresse de contact. C'est
+celui du scan (`stocks/openfoodfacts.rs`) ; l'import de recettes envoie le
+même, la mention `recipe import` en plus, vers le même dépôt. Les deux
+restent ainsi tant que l'adresse de contact dédiée, publiée sous
+pseudonyme, n'est pas choisie : le test
+`the_user_agents_carry_the_contact_address_once_it_is_filled` impose d'y
+mettre cette adresse le jour où la politique de confidentialité la porte.
+L'écart relève de #604 (pseudonymiser l'éditeur partout, en-têtes sortants
+compris) ; la mesure ne l'a pas corrigé, et n'y ajoute aucune donnée
+personnelle. Constat du 2026-12-12 : `/cgi/search.pl` répond **503,
 « Page accessible to users with an Open Food Facts account »** à un client
 anonyme ; la mesure a donc utilisé `search.openfoodfacts.org` (Search-a-
 licious), dont la page de l'API ne donne pas de limite propre.
@@ -249,6 +262,13 @@ ticket, et ses catégories en disent plus que le libellé. Coût : plusieurs Go
 à télécharger, indexer et rafraîchir, pour un binaire qui embarque
 aujourd'hui une taxonomie de 205 Ko compressée. Écarté.
 
+**Aucun taux n'est donné pour 4b**, et la voie n'a pas de ligne au tableau
+des résultats : la mesurer aurait demandé de télécharger et d'indexer
+l'export, puis d'y écrire un classement propre, pour une voie écartée sur
+son coût et sur un défaut qui ne dépend pas du classement. Les taux de 4a
+n'en sont pas une estimation : un autre classement donne d'autres premiers
+produits.
+
 #### c. Code-barres imprimé
 
 Sur les 58 articles du corpus, **4 portent un EAN** sur le ticket, tous sur
@@ -285,10 +305,11 @@ Conditions pour limiter les faux, à intégrer à l'implémentation :
 - 4a, recherche OFF : 18,0 % de faux seule, 6,6 % en complément pour 11
   libellés de plus, un débit de 10/min incompatible avec un import, et un
   transfert de données à un tiers ;
-- 4b, export OFF : plusieurs Go, même défaut que 4a ;
+- 4b, export OFF : plusieurs Go, même défaut que 4a (non mesuré, voir 4b) ;
 - 4c, code-barres : aucun article alimentaire de l'étalon n'en imprime.
 
-**Issues d'implémentation proposées** :
+**Issues d'implémentation proposées** (1 et 2 faites par #1138, voir
+plus bas ; 3 et 4 reprises dans le découpage de #1157) :
 
 1. `feat(receipts)` : niveau `Suggestion` dans `recognise` — mots en
    désordre sur les noms de la taxonomie et des alias, au moins deux mots
@@ -302,6 +323,76 @@ Conditions pour limiter les faux, à intégrer à l'implémentation :
 4. `feat(budget)` : catégorie de budget proposée à l'import d'après la
    dernière choisie pour la même enseigne ou le même libellé dans le foyer
    (couvre le non-alimentaire, hors taxonomie).
+
+## Suite : le niveau `Suggestion` (#1138)
+
+La voie 2a est passée dans `recognise` (`Confidence::Suggestion`) avec
+le minimum recommandé, `SUGGESTION_MIN_WORDS` = 2 : la suggestion est la
+catégorie du plus long nom d'au moins deux mots dont le libellé contient
+tous les mots, dans n'importe quel ordre. Si plusieurs catégories ont un
+nom de cette longueur, la suggestion est celle dont toutes les autres
+descendent, sinon il n'y en a pas. Le banc fige désormais `recognise`
+entier, ses suggestions comprises (`BASELINE`).
+
+Mesuré sur l'étalon après ce changement (même commande) :
+
+| Voie | Rattachés | Exacte | Plus large | Fausse | Manquée | Aucune à raison |
+|---|---|---|---|---|---|---|
+| 1 base (sans `Suggestion`) | 21 (34,4 %) | 18 | 2 | 1 (1,6 %) | 26 | 14 |
+| 2a sans minimum (expérience) | 42 (68,9 %) | 29 | 6 | 7 (11,5 %) | 7 | 12 |
+| 2a `recognise`, au moins 2 mots | 30 (49,2 %) | 24 | 4 | 2 (3,3 %) | 17 | 14 |
+
+Sur les 40 libellés que la base laisse vides, le minimum de deux mots
+ramène les suggestions de 21 (15 justes, 6 fausses) à **9 : 8 justes
+(6 exactes, 2 plus larges) et 1 fausse**, `ORANGE A JUS I 5/6` →
+`en:orange-juices`. Les 14 libellés non alimentaires restent sans
+catégorie. Le minimum écarte 5 des 6 fausses suggestions
+(`PYROS B.NRJ POMME CA`, `NESTLE DESSERT NOIR`, `Spé. ail & herbes`, et
+`SHORT PUMA TECH NOI` et `LUNETTES SPIRIT NOI` → `en:walnuts`), mais aussi
+7 justes qui ne tenaient qu'à un mot : 5 exactes (`FIESTA COLA 1,5L`,
+`CHAB.CASSONADE P.CAN`, `Dos de cabillaud MSC`, `Avocat mûr à point`,
+`SALADE BATAVIA`) et 2 plus larges (`AOP CAR MOZZA.BUFF`,
+`VOLAE 4 OEUFS BIO G/`).
+
+## Décision et découpage (#1157)
+
+Décision du 2026-12-18 : **voie 2a avec au moins deux mots couverts**,
+celle que #1138 a mise en production. Les totaux de chaque voie sont ceux
+des tableaux ci-dessus (relevé le 2026-12-19, même commande). Seul le
+niveau d'un libellé a changé depuis : `MELON GALIA (800G)` passe de
+`Approximate` à `Exact` par #1151, même catégorie juste ; le tableau par
+niveau de la section 1, daté du 2026-12-12, compte encore 12 `Exact` et 8
+`Approximate` (13 et 7 aujourd'hui).
+
+Reste à faire, en issues de la taille d'une PR :
+
+1. `test(receipts)` : agrandir l'étalon avec les libellés des tickets
+   **réels** entrés au corpus depuis #1129, et pour un ticket photographié
+   le texte que l'OCR lit à côté du libellé imprimé ; relever `BASELINE` et
+   reprendre les taux de ce rapport. Les cas `synth-*` du corpus sont
+   écrits de mémoire : ils n'entrent pas dans l'étalon, qui mesurerait
+   alors ce que leur auteur a imaginé. À ouvrir quand un ticket réel
+   s'ajoute (#1152, #1153 en demandent).
+2. `test(receipts)` : mesurer dans le banc la troncature du **dernier** mot
+   seulement (largeur du ticket), par-dessus 2a à deux mots : suggestions
+   gagnées, justes perdues, faux ajoutés. Le passage dans `recognise`
+   serait une issue de plus, si la mesure le justifie.
+3. `feat(budget)` : catégorie de budget proposée à l'import, d'après la
+   dernière choisie dans le foyer pour la même enseigne ou le même libellé
+   (proposition 4 ci-dessus). Hors taxonomie, elle couvre les 14 libellés
+   non alimentaires ; à cadrer à part.
+
+Les corrections de #1129 relevées avec la décision :
+
+- seuils de `Names::candidates` (3 lettres pour une troncature, 5 pour une
+  faute) : testés ;
+- légende du détail par libellé : corrigée par #1138, elle nomme les voies
+  dans l'ordre des colonnes ;
+- `User-Agent` de la recherche OFF : écart dit en 4a, en-tête inchangé ;
+- voie 4b : sans taux, et le rapport dit pourquoi (4b) ;
+- `label_words` rendait un mot vide pour `Croûtons à l'ail pou` (l'article
+  `l`, lu seul, ne laisse rien) : corrigé, sans effet sur les comptes, un
+  mot vide ne couvrant aucun nom.
 
 ## Limites
 

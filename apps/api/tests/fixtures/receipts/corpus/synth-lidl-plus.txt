@@ -1,0 +1,21 @@
+LIDL
+10 rue de l'Exemple
+00000 Villebourg
+
+                                      EUR
+Lait demi-écrémé          0,99 x 2   1,98 A
+Pommes Gala                          2,36 A
+  1,186 kg x 1,99 EUR/kg
+Pain complet                         1,29 A
+Lidl Plus remise                    -0,30
+Gel douche                           1,49 B
+--------------------------------------------
+A payer                              6,82
+Carte bancaire                       6,82
+
+TVA       %      HT      TVA    TTC
+A        5,5    5,05    0,28   5,33
+B       20,0    1,24    0,25   1,49
+
+21.11.2026 17:05  0000 000 000000
+Points Lidl Plus : +00
