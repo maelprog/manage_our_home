@@ -3,15 +3,19 @@
 //! `tests/fixtures/receipts/taxonomy-labels.tsv`, read by
 //! `docs/receipt-taxonomy-evaluation.md`.
 //!
-//! Four ways are measured on the same labels, none of them used in
-//! production:
+//! Four ways are measured on the same labels:
 //!
-//! 1. **base**: `receipts::recognise::recognise` as it is — frozen in
-//!    `BASELINE`: the test fails when a count moves, either way;
+//! 1. **base**: `receipts::recognise::recognise` without its suggestions
+//!    (`Exact`, `Alias`, `Approximate`);
 //! 2. **wider**: when the base gives no category, the label's words matched
-//!    in any order against the taxonomy's names, a word that is not a word
-//!    of the names read as a truncation or a one-letter typo of one, then
-//!    with abbreviations drawn from the labels themselves (in-sample);
+//!    in any order against the taxonomy's names. `recognise`'s own
+//!    `Suggestion` (#1138: way 2a, a name of `SUGGESTION_MIN_WORDS` words at
+//!    least) is in production, and `recognise` as a whole, by confidence, is
+//!    frozen in `BASELINE`: the test fails when a count moves, either way.
+//!    The rest is an experiment, not used in production: way 2a without
+//!    that minimum, a word that is not a word of the names read as a
+//!    truncation or a one-letter typo of one, then with abbreviations drawn
+//!    from the labels themselves (in-sample);
 //! 3. **shelf life**: what `stocks::shelf_life` would propose from the
 //!    category each way gives;
 //! 4. **Open Food Facts search**: the categories of the first hit Open Food
@@ -343,8 +347,10 @@ fn label_words(label: &str, in_sample: bool) -> Vec<String> {
                 .then(|| IN_SAMPLE_ABBREVIATIONS.iter().find(|(a, _)| *a == w))
                 .flatten()
                 .map_or(w, |(_, m)| *m);
+            // Read alone, a word may normalize to nothing (`l` of `l'ail`).
             normalize(spelled, true)
                 .split(' ')
+                .filter(|w| !w.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
@@ -353,7 +359,7 @@ fn label_words(label: &str, in_sample: bool) -> Vec<String> {
 
 // -- the bench ----------------------------------------------------------
 
-/// The base's counts per confidence of `recognise`, frozen: `(level,
+/// The counts per confidence of `recognise`, frozen: `(level,
 /// exact, broader, wrong, missed, rightly none)`.
 const BASELINE: &[(&str, Counts)] = &[
     (
@@ -369,7 +375,7 @@ const BASELINE: &[(&str, Counts)] = &[
     (
         "Approximate",
         Counts {
-            exact: 5,
+            exact: 4,
             broader: 2,
             wrong: 1,
             missed: 0,
@@ -379,7 +385,7 @@ const BASELINE: &[(&str, Counts)] = &[
     (
         "Exact",
         Counts {
-            exact: 12,
+            exact: 13,
             broader: 0,
             wrong: 0,
             missed: 0,
@@ -392,8 +398,18 @@ const BASELINE: &[(&str, Counts)] = &[
             exact: 0,
             broader: 0,
             wrong: 0,
-            missed: 26,
+            missed: 17,
             rightly_none: 14,
+        },
+    ),
+    (
+        "Suggestion",
+        Counts {
+            exact: 6,
+            broader: 2,
+            wrong: 1,
+            missed: 0,
+            rightly_none: 0,
         },
     ),
 ];
@@ -403,6 +419,7 @@ fn level(c: Confidence) -> &'static str {
         Confidence::Exact => "Exact",
         Confidence::Alias => "Alias",
         Confidence::Approximate => "Approximate",
+        Confidence::Suggestion => "Suggestion",
         Confidence::None => "None",
     }
 }
@@ -466,13 +483,17 @@ fn receipt_labels_find_their_category() {
     let mut suggestions: BTreeMap<&str, Counts> = BTreeMap::new();
     let mut shelf: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut detail = Vec::new();
+    // The ways in the order of the per-label columns.
+    let mut columns: Vec<&str> = Vec::new();
     for g in &gold {
         let r = recognise(&g.label);
-        let base = r.category;
+        let base = r
+            .category
+            .filter(|_| r.confidence != Confidence::Suggestion);
         base_by_level
             .entry(level(r.confidence))
             .or_default()
-            .add(judge(t, &g.accepted, base));
+            .add(judge(t, &g.accepted, r.category));
         let wider = |fuzzy: bool, in_sample: bool| {
             base.or_else(|| names.suggest(t, &label_words(&g.label, in_sample), fuzzy))
         };
@@ -482,9 +503,10 @@ fn receipt_labels_find_their_category() {
                 .unwrap_or_else(|| panic!("{:?}: not in taxonomy-off-search.tsv", g.label));
             deepest_known(t, &tags.iter().map(String::as_str).collect::<Vec<_>>())
         };
-        let given: [(&str, Option<TagId>); 8] = [
+        let given: [(&str, Option<TagId>); 9] = [
             ("1 base", base),
-            ("2a any order", wider(false, false)),
+            ("2a recognise, Suggestion", r.category),
+            ("2a any order, no minimum", wider(false, false)),
             ("2b any order + fuzzy", wider(true, false)),
             ("2c 2b + in-sample abbreviations", wider(true, true)),
             ("4a OFF search, printed", off_tag("printed")),
@@ -495,6 +517,9 @@ fn receipt_labels_find_their_category() {
             ),
             ("gold (first category)", g.accepted.first().copied()),
         ];
+        if columns.is_empty() {
+            columns = given.iter().map(|(way, _)| *way).collect();
+        }
         let mut line = format!("{:<42}", g.label);
         for (way, tag) in given {
             let verdict = judge(t, &g.accepted, tag);
@@ -555,7 +580,10 @@ fn receipt_labels_find_their_category() {
     for (way, (proposed, right)) in &shelf {
         println!("{way:<34} proposed {proposed:>3}  right {right:>3}");
     }
-    println!("\nper label (= exact, ^ broader, X wrong, . missed, - rightly none), ways in the order above:");
+    println!(
+        "\nper label (= exact, ^ broader, X wrong, . missed, - rightly none), ways in this order: {}",
+        columns.join(" | ")
+    );
     for line in &detail {
         println!("{line}");
     }
@@ -564,7 +592,7 @@ fn receipt_labels_find_their_category() {
     assert_eq!(
         now.as_slice(),
         BASELINE,
-        "the base's counts moved: raise BASELINE with the change that moved them"
+        "recognise's counts moved: raise BASELINE with the change that moved them"
     );
 }
 
@@ -781,5 +809,38 @@ en:grenaille-potatoes\ten:potatoes\tPomme de terre Grenaille
             Some(tag(&t, "en:grenaille-potatoes"))
         );
         assert_eq!(names.suggest(&t, &words("papier toilette"), true), None);
+    }
+
+    #[test]
+    fn a_truncation_takes_three_letters_and_a_typo_five() {
+        let t = fixture();
+        let names = Names::new(&t, FIXTURE, "");
+        let set =
+            |words: &[&str]| -> HashSet<String> { words.iter().map(|w| (*w).to_owned()).collect() };
+        // A truncation of two letters stands for nothing; of three, for
+        // every word of the names it begins.
+        assert_eq!(names.candidates("ec", true), set(&[]));
+        assert_eq!(names.candidates("ecr", true), set(&["ecreme"]));
+        assert_eq!(names.candidates("pom", true), set(&["pomme"]));
+        // One edit away: not at four letters, from five on.
+        assert_eq!(names.candidates("lair", true), set(&[]));
+        assert_eq!(names.candidates("pomne", true), set(&["pomme"]));
+        assert_eq!(names.candidates("terrr", true), set(&["terre"]));
+        // Never without `fuzzy`, nor for a word that holds a digit.
+        assert_eq!(names.candidates("pomne", false), set(&[]));
+        assert_eq!(names.candidates("pomm1", true), set(&[]));
+        // A word of the names stands for itself only.
+        assert_eq!(names.candidates("lait", true), set(&["lait"]));
+    }
+}
+
+#[test]
+fn a_label_has_no_empty_word() {
+    // `l'ail`: the article `l`, a word of its own once the label is
+    // normalized, normalizes to nothing when read alone.
+    for in_sample in [false, true] {
+        let words = label_words("Croûtons à l'ail pou", in_sample);
+        assert!(words.iter().all(|w| !w.is_empty()), "{words:?}");
+        assert!(words.contains(&"ail".to_owned()), "{words:?}");
     }
 }

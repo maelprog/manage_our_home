@@ -1,0 +1,32 @@
+{
+  "source": "synthétique (#1126) — mise en page de mémoire, à confirmer sur un vrai ticket",
+  "store": "Carrefour",
+  "purchased_on": "2026-11-25",
+  "total_cents": 1073,
+  "items": [
+    {
+      "label": "LAIT 1/2 ECREME CRF 6X1L",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 534
+    },
+    {
+      "label": "YAOURT NAT. X12",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 215
+    },
+    {
+      "label": "POMMES GOLDEN",
+      "quantity": 1.026,
+      "unit": "kg",
+      "price_cents": 205
+    },
+    {
+      "label": "EPONGES X3",
+      "quantity": 1,
+      "unit": null,
+      "price_cents": 119
+    }
+  ]
+}

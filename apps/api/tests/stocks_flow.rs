@@ -1618,6 +1618,100 @@ async fn a_non_food_article_covers_no_recipe(db: PgPool) {
     assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
 }
 
+/// Issue #1138 (debt of #1134): a link to Open Food Facts' own « Non
+/// alimentaire », `en:non-food-products`, which the type search offers
+/// like any category, takes the article out of the recipes as `non-food`
+/// does.
+#[sqlx::test]
+async fn the_taxonomy_s_non_food_category_covers_no_recipe(db: PgPool) {
+    let router = test_router(db.clone());
+    let (owner, member, group_id) = family_with_member(&router, &db, "link-off-non-food").await;
+    stock_plaisir(&router, &owner, &group_id, "Crème fraîche").await;
+    planned_tart(&router, &owner, &group_id).await;
+    let lacking = serde_json::json!([{"name": "Crème fraîche", "quantity": null, "unit": null}]);
+    let covered = (serde_json::json!([]), serde_json::json!([]));
+    assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
+
+    let name = "Cr%C3%A8me%20fra%C3%AEche";
+    let res = put_link(&router, &member, &group_id, name, "en:non-food-products").await;
+    assert_status(&res, StatusCode::OK);
+    let (suggested, planned) = tart_missing(&router, &member, &group_id).await;
+    assert_eq!(suggested, lacking);
+    assert_eq!(planned.as_array().unwrap().len(), 1, "{planned}");
+
+    let res = delete_link(&router, &member, &group_id, name).await;
+    assert_status(&res, StatusCode::NO_CONTENT);
+    assert_eq!(tart_missing(&router, &member, &group_id).await, covered);
+}
+
+/// Issue #1138: the type the article form proposes for a name as typed —
+/// the family's link first, else the name's category, its suggestion, else
+/// « Non alimentaire », each marked as a guess; nothing for a blank name.
+/// Members only.
+#[sqlx::test]
+async fn a_typed_name_gets_a_type_to_confirm(db: PgPool) {
+    let router = test_router(db.clone());
+    let (owner, member, group_id) = family_with_member(&router, &db, "type-proposal").await;
+    let (stranger, _, _) = family_with_member(&router, &db, "type-proposal-b").await;
+    let propose = |cookie: String, name: &'static str| {
+        let router = router.clone();
+        let path = format!("/groups/{group_id}/type-proposal");
+        async move {
+            let res = call(
+                &router,
+                Method::POST,
+                &path,
+                Some(&cookie),
+                Some(serde_json::json!({ "name": name })),
+            )
+            .await;
+            (res.status(), json_body(res).await)
+        }
+    };
+    let ok = |item_type: serde_json::Value| {
+        (
+            StatusCode::OK,
+            serde_json::json!({ "item_type": item_type }),
+        )
+    };
+    assert_eq!(
+        propose(member.clone(), "Lait demi-écrémé Lactel").await,
+        ok(
+            serde_json::json!({"tag": "en:semi-skimmed-milks", "label": "Laits demi-écrémés", "from_link": false, "guess": "name"})
+        )
+    );
+    assert_eq!(
+        propose(member.clone(), "Car olives vertes").await,
+        ok(
+            serde_json::json!({"tag": "en:green-olives", "label": "Olives vertes", "from_link": false, "guess": "suggestion"})
+        )
+    );
+    assert_eq!(
+        propose(member.clone(), "Mon p'tit plaisir").await,
+        ok(
+            serde_json::json!({"tag": "non-food", "label": "Non alimentaire", "from_link": false, "guess": "non_food"})
+        )
+    );
+    assert_eq!(
+        propose(member.clone(), "  ").await,
+        ok(serde_json::Value::Null)
+    );
+
+    let res = put_link(&router, &owner, &group_id, PLAISIR, "en:fermented-creams").await;
+    assert_status(&res, StatusCode::OK);
+    let (status, body) = propose(member.clone(), "mon P'tit plaisirs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["item_type"]["tag"], "en:fermented-creams", "{body}");
+    assert_eq!(body["item_type"]["from_link"], true, "{body}");
+    assert!(body["item_type"].get("guess").is_none(), "{body}");
+
+    let (status, _) = propose(stranger, "Lait").await;
+    assert!(
+        status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+        "{status}"
+    );
+}
+
 /// Issue #903: another family neither sees nor applies a link — its own
 /// line of the same name stays uncovered, its list stays empty, and it
 /// reaches the first family's links through no path.

@@ -198,7 +198,8 @@
 //   bouton : le toucher ouvre « Ajouter une ligne manquante », prérempli
 //   du nom et du prix que le serveur en a tirés (`review::prefill`), focus
 //   sur « Nom » ; la ligne est « en cours d'ajout », une seule à la fois,
-//   et son « − » vide le formulaire. Envoyée avec un nom, elle devient
+//   et son « − » vide le formulaire, son type compris (#1136, l'événement
+//   `type-reset` de type-picker.js). Envoyée avec un nom, elle devient
 //   « Traitée » ; son index part dans `unreadable_pick`, et la page
 //   revenue en erreur la montre encore traitée ;
 // - à l'envoi, la ligne d'état dit que l'import est en cours.
@@ -318,6 +319,7 @@
   var addQuantity = form.querySelector('input[name="quantity.new"]');
   var addUnit = form.querySelector('input[name="unit.new"]');
   var addPrice = form.querySelector('input[name="price.new"]');
+  var addType = add && add.querySelector("[data-type-picker]");
   var pickIndex = form.querySelector("[data-ur-index]");
   var urStatus = form.querySelector("[data-ur-status]");
   var pending = null;
@@ -340,6 +342,7 @@
     addQuantity.value = "1";
     addUnit.value = "";
     if (addPrice) addPrice.value = "";
+    if (addType) addType.dispatchEvent(new Event("type-reset"));
     add.open = false;
     count();
   }
@@ -365,6 +368,8 @@
         setPending(li, true);
         pickIndex.value = li.getAttribute("data-ur");
         addName.value = pick.getAttribute("data-name");
+        // Le nom rempli propose son type (#1138, type-picker.js).
+        addName.dispatchEvent(new Event("change", { bubbles: true }));
         if (addPrice) addPrice.value = pick.getAttribute("data-price");
         add.open = true;
         addName.focus();

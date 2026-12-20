@@ -1,0 +1,31 @@
+            E.Leclerc
+      HYPERMARCHE VILLEBOURG
+       1 rue de l'Exemple
+        00000 VILLEBOURG
+      Tel : 00 00 00 00 00
+
+LAIT DEMI ECREME UHT 1L        2,10  1
+   2 x 1,05
+BANANE CAVENDISH               1,63  1
+   0,832 kg x 1,96 EUR/kg
+PAIN DE MIE NATURE             1,39  1
+LESSIVE LIQUIDE 2L             8,90  2
+COMPOTE POMME X4               1,85  1
+   REMISE IMMEDIATE           -0,40
+                      ===========
+        TOTAL A PAYER          15,47
+   Nombre d'articles : 6
+
+CB EMV                         15,47
+
+ TVA       HT      TVA      TTC
+ 1  5,50%  6,23    0,34     6,57
+ 2 20,00%  7,42    1,48     8,90
+
+TICKET E.LECLERC
+Montant credite sur votre carte  0,46
+Nouveau solde                    0,00
+Carte n. 0000000000000
+
+12/11/2026 18:42  0000 000 000000
+     MERCI DE VOTRE VISITE

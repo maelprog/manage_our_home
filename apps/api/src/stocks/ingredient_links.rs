@@ -21,12 +21,16 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use axum::{http::StatusCode, Json};
 use chrono::{DateTime, Utc};
+use manage_our_home_shared::dto::stocks::{
+    ScannedType, TypeGuess, TypeProposal, TypeProposalRequest,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::session::{scoped_tx, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::groups::require_role;
+use crate::receipts::recognise::{abbreviations, recognise_with, Confidence};
 use crate::recipes::suggestions::stock_entry;
 use crate::recipes::taxonomy::{normalize, taxonomy, TagId, Taxonomy};
 use crate::stocks::can_modify;
@@ -57,6 +61,12 @@ pub const LINKS_MAX: i64 = 1000;
 /// name (`suggestions::stock_entry`), and is settled: its page no longer
 /// asks which ingredient it is.
 pub const NON_FOOD: &str = "non-food";
+
+/// Open Food Facts' own « Non alimentaire », which `POST /taxonomy/search`
+/// answers like any category (#1138, debt of #1134): an article linked to
+/// it, or to a category that descends from it, or scanned as one, is no
+/// food either, as if linked to [`NON_FOOD`] (`suggestions::stock_entry`).
+pub const NON_FOOD_PRODUCTS: &str = "en:non-food-products";
 
 /// [`NON_FOOD`]'s label.
 pub const NON_FOOD_LABEL: &str = "Non alimentaire";
@@ -93,6 +103,41 @@ impl LinkTag {
             LinkTag::Category(tag) => taxonomy.label(tag),
         }
     }
+}
+
+/// The type proposed from what `recognise` read (#1138): the category, as
+/// sure as `sure` says (`None` for a ticket's label that names it whole),
+/// always a [`TypeGuess::Suggestion`] for a suggestion; else — no category,
+/// or one named in no French, which the field could not show —
+/// « Non alimentaire » ([`NON_FOOD`]) by default. Never imposed: the forms
+/// show it to be confirmed or changed.
+pub(crate) fn guessed_type(
+    taxonomy: &Taxonomy,
+    category: Option<TagId>,
+    confidence: Confidence,
+    sure: Option<TypeGuess>,
+) -> ScannedType {
+    let (tag, guess) = match category.filter(|&tag| !taxonomy.label(tag).is_empty()) {
+        Some(tag) if confidence == Confidence::Suggestion => {
+            (LinkTag::Category(tag), Some(TypeGuess::Suggestion))
+        }
+        Some(tag) => (LinkTag::Category(tag), sure),
+        None => (LinkTag::NonFood, Some(TypeGuess::NonFood)),
+    };
+    ScannedType {
+        tag: tag.id(taxonomy).to_string(),
+        label: tag.label(taxonomy).to_string(),
+        from_link: false,
+        guess,
+    }
+}
+
+/// The type proposed from an article's name alone (#1138), as a ticket's
+/// label is read (`receipts::recognise`): its category, its suggestion,
+/// else « Non alimentaire » ([`guessed_type`]).
+pub(crate) fn name_type(taxonomy: &Taxonomy, name: &str) -> ScannedType {
+    let r = recognise_with(taxonomy, abbreviations(), name);
+    guessed_type(taxonomy, r.category, r.confidence, Some(TypeGuess::Name))
 }
 
 /// The longest article name a link takes, in characters (the column's
@@ -150,6 +195,84 @@ pub(crate) async fn family_links(
     .into_iter()
     .map(|r| (r.name_key, r.tag))
     .collect())
+}
+
+/// Takes the family's turn on its links ([`LINKS_LOCK`]) until the
+/// transaction ends: two writers cannot both pass the bound.
+async fn lock_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+) -> AppResult<()> {
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
+        LINKS_LOCK,
+        group_id.to_string(),
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Sets the link of `key` to `tag`, written `name`, by `user_id`, who
+/// becomes its creator.
+async fn upsert_link(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+    key: &str,
+    name: &str,
+    tag: &str,
+    user_id: Uuid,
+) -> AppResult<LinkRow> {
+    Ok(sqlx::query_as!(
+        LinkRow,
+        r#"INSERT INTO ingredient_links (group_id, name_key, name, tag, created_by)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (group_id, name_key) DO UPDATE
+           SET name = EXCLUDED.name, tag = EXCLUDED.tag,
+               created_by = EXCLUDED.created_by, updated_at = now()
+           RETURNING name, tag, created_by, updated_at"#,
+        group_id,
+        key,
+        name,
+        tag,
+        user_id,
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Writes the links an import of a till receipt gives (#1136), keyed and
+/// checked (`receipts::import::links_to_write`), as
+/// `put_ingredient_link` writes one, within the import's transaction:
+/// `link_limit_reached` when the names not linked yet would take the
+/// family past [`LINKS_MAX`]. A link that already points to its type is
+/// left as it is, its creator with it.
+pub(crate) async fn put_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group_id: Uuid,
+    user_id: Uuid,
+    links: &[(String, &str, LinkTag)],
+) -> AppResult<()> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    lock_links(tx, group_id).await?;
+    let held = family_links(tx, group_id).await?;
+    let new = links
+        .iter()
+        .filter(|(key, ..)| !held.contains_key(key))
+        .count();
+    if (held.len() + new) as i64 > LINKS_MAX {
+        return Err(AppError::Conflict("link_limit_reached".into()));
+    }
+    let taxonomy = taxonomy();
+    for (key, name, tag) in links {
+        let tag = tag.id(taxonomy);
+        if held.get(key).map(String::as_str) != Some(tag) {
+            upsert_link(tx, group_id, key, name, tag, user_id).await?;
+        }
+    }
+    Ok(())
 }
 
 /// `PUT /groups/{id}/ingredient-links/{name}` body.
@@ -322,6 +445,65 @@ pub async fn get_item_ingredient(
     )))
 }
 
+/// The type the article form proposes for a name as it is typed (#1138):
+/// the family's link for it, else the one read from it (`name_type`): its
+/// category, its suggestion, else « Non alimentaire », to be confirmed.
+/// None for a blank name, or one past [`LINK_NAME_MAX`], which no link
+/// takes. Open to any member, as reading the links.
+#[utoipa::path(
+    post,
+    path = "/groups/{id}/type-proposal",
+    tag = "stocks",
+    params(
+        ("id" = uuid::Uuid, Path, description = "Group id"),
+    ),
+    request_body = TypeProposalRequest,
+    responses(
+        (status = 200, description = "The type proposed for the name", body = TypeProposal),
+        crate::api_docs::MemberErrors,
+    ),
+    security(("session_cookie" = [])),
+)]
+pub async fn propose_type(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(group_id): Path<Uuid>,
+    Json(body): Json<TypeProposalRequest>,
+) -> AppResult<impl IntoResponse> {
+    let mut tx = scoped_tx(&state.db, group_id, auth.user_id).await?;
+    require_role(&mut tx, group_id, auth.user_id).await?;
+    let name = body.name.trim();
+    let key = link_key(name);
+    if key.is_empty() || name.chars().count() > LINK_NAME_MAX {
+        tx.commit().await?;
+        return Ok(Json(TypeProposal { item_type: None }));
+    }
+    let linked = sqlx::query_scalar!(
+        "SELECT tag FROM ingredient_links WHERE group_id = $1 AND name_key = $2",
+        group_id,
+        key,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let taxonomy = taxonomy();
+    let item_type = match linked
+        .as_deref()
+        .and_then(|id| LinkTag::parse(taxonomy, id))
+    {
+        Some(tag) => ScannedType {
+            tag: tag.id(taxonomy).to_string(),
+            label: tag.label(taxonomy).to_string(),
+            from_link: true,
+            guess: None,
+        },
+        None => name_type(taxonomy, name),
+    };
+    Ok(Json(TypeProposal {
+        item_type: Some(item_type),
+    }))
+}
+
 struct LinkRow {
     name: String,
     tag: String,
@@ -411,13 +593,7 @@ pub async fn put_ingredient_link(
     let mut tx = scoped_tx(&state.db, group_id, auth.user_id).await?;
     require_role(&mut tx, group_id, auth.user_id).await?;
 
-    sqlx::query!(
-        "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
-        LINKS_LOCK,
-        group_id.to_string(),
-    )
-    .execute(&mut *tx)
-    .await?;
+    lock_links(&mut tx, group_id).await?;
     let held = sqlx::query!(
         r#"SELECT count(*) AS "count!", coalesce(bool_or(name_key = $2), false) AS "replaces!"
            FROM ingredient_links WHERE group_id = $1"#,
@@ -430,21 +606,14 @@ pub async fn put_ingredient_link(
         return Err(AppError::Conflict("link_limit_reached".into()));
     }
 
-    let link = sqlx::query_as!(
-        LinkRow,
-        r#"INSERT INTO ingredient_links (group_id, name_key, name, tag, created_by)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (group_id, name_key) DO UPDATE
-           SET name = EXCLUDED.name, tag = EXCLUDED.tag,
-               created_by = EXCLUDED.created_by, updated_at = now()
-           RETURNING name, tag, created_by, updated_at"#,
+    let link = upsert_link(
+        &mut tx,
         group_id,
-        key,
+        &key,
         name,
         tag.id(taxonomy),
         auth.user_id,
     )
-    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Json(IngredientLink::from(link)))
@@ -698,6 +867,65 @@ mod tests {
                 tag: "non-food".to_string(),
                 label: "Non alimentaire".to_string()
             }
+        );
+    }
+
+    // -- the type read from a name (#1138) --------------------------------
+
+    fn guessed(tag: &str, guess: TypeGuess) -> ScannedType {
+        let t = taxonomy();
+        ScannedType {
+            tag: tag.to_string(),
+            label: t
+                .tag(tag)
+                .map_or(NON_FOOD_LABEL, |id| t.label(id))
+                .to_string(),
+            from_link: false,
+            guess: Some(guess),
+        }
+    }
+
+    #[test]
+    fn a_name_proposes_its_category_its_suggestion_or_non_food() {
+        let t = taxonomy();
+        assert_eq!(
+            name_type(t, "Lait demi-écrémé Lactel"),
+            guessed("en:semi-skimmed-milks", TypeGuess::Name)
+        );
+        assert_eq!(
+            name_type(t, "Car olives vertes"),
+            guessed("en:green-olives", TypeGuess::Suggestion)
+        );
+        // Below the minimum of words, « Non alimentaire » by default.
+        for name in ["Lessive", "Pyros nrj pomme", "", "Papier toilette"] {
+            assert_eq!(
+                name_type(t, name),
+                guessed(NON_FOOD, TypeGuess::NonFood),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recognition_proposes_its_category_as_sure_as_asked() {
+        let t = taxonomy();
+        let milks = t.tag("en:milks");
+        let sure = |guess| guessed_type(t, milks, Confidence::Exact, guess);
+        assert_eq!(sure(None).guess, None);
+        assert_eq!(sure(Some(TypeGuess::Name)).guess, Some(TypeGuess::Name));
+        // A suggestion is always one.
+        assert_eq!(
+            guessed_type(t, milks, Confidence::Suggestion, None),
+            guessed("en:milks", TypeGuess::Suggestion)
+        );
+        assert_eq!(
+            guessed_type(t, None, Confidence::None, None),
+            guessed(NON_FOOD, TypeGuess::NonFood)
+        );
+        // A category named in no French gives no type to show.
+        assert_eq!(
+            guessed_type(t, t.tag("en:ales"), Confidence::Exact, None),
+            guessed(NON_FOOD, TypeGuess::NonFood)
         );
     }
 

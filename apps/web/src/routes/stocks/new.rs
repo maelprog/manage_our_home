@@ -75,7 +75,7 @@ use crate::routes::account::allergies::Found;
 
 use super::item_type::{
     apply as apply_link, family_types, read as read_type, scanned_field, type_field, LinkOp,
-    TypeField,
+    Propose, TypeField,
 };
 use super::photo::{decode_photo, PhotoError, DECODES, MAX_PHOTO_BYTES};
 use super::{
@@ -598,9 +598,17 @@ fn page(
     } else {
         ""
     };
+    // The type is proposed once the name is typed (#1138).
+    let item_type = TypeField {
+        propose: Some(Propose {
+            group: fam.gid,
+            from: "name",
+        }),
+        ..item_type.clone()
+    };
     let fields = form_fields(
         &form.name,
-        &type_field(item_type),
+        &type_field(&item_type),
         &form.category,
         &form.quantity,
         &form.unit,

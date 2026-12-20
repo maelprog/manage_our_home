@@ -1,9 +1,12 @@
-//! How well `receipts::parse::parse_receipt` reads real till receipts
-//! (#1123): a bench over `tests/fixtures/receipts/corpus`, with a ratchet.
+//! How well `receipts::parse::parse_receipt` reads till receipts, real and
+//! synthetic (#1123, #1126): a bench over
+//! `tests/fixtures/receipts/corpus`, with a ratchet.
 //!
 //! Each case of the corpus is two files: `<case>.txt`, the text the OCR
-//! gave for a real ticket, anonymised, and `<case>.expected.json`, what the
-//! ticket says (store, date, total, articles). Adding a case is adding two
+//! gave for a real ticket, anonymised — or, for a `synth-<brand>` case
+//! (#1126), a text written after `docs/receipt-formats.md` —, and
+//! `<case>.expected.json`, what the ticket says (store, date, total,
+//! articles). Adding a case is adding two
 //! files. The method, and the scores the corpus started from, are in
 //! `docs/receipt-quality.md`.
 //!
@@ -57,6 +60,9 @@ struct Score {
     /// sub-total, a payment line, a department title read as an article.
     #[serde(rename = "false")]
     false_items: usize,
+    /// Articles of the ticket paired with an article read by name or by
+    /// price, but not exact (see `score`): read, but misread.
+    inexact: usize,
     total: bool,
     date: bool,
     store: bool,
@@ -94,7 +100,8 @@ fn normalise(label: &str) -> String {
 /// in ticket order: same name, quantity, unit and price (`exact`); then a
 /// name that holds the other (`FIESTA COLA 1,5L 2 0,79` for `FIESTA COLA
 /// 1,5L`); then the same price (`4 pavés de saunon` for `4 pavés de
-/// saumon`). An article read that pairs with none is false. The store is
+/// saumon`). An article paired by the second or third pass is inexact: read,
+/// but misread. An article read that pairs with none is false. The store is
 /// right when the name read holds the expected one (`CARREFOUR MARKET
 /// <town>` for `Carrefour Market`).
 fn score(expected: &Expected, read: &ParsedReceipt) -> Score {
@@ -123,15 +130,16 @@ fn score(expected: &Expected, read: &ParsedReceipt) -> Score {
             && want.unit == have.unit
             && want.price_cents == have.price_cents
     });
-    pair(&|w, g| {
+    let by_name = pair(&|w, g| {
         !got[g].is_empty() && (got[g].contains(&wanted[w]) || wanted[w].contains(&got[g]))
     });
-    pair(&|w, g| expected.items[w].price_cents == read.items[g].price_cents);
+    let by_price = pair(&|w, g| expected.items[w].price_cents == read.items[g].price_cents);
     let store = normalise(&expected.store);
     Score {
         exact,
         expected: expected.items.len(),
         false_items: got_free.iter().filter(|free| **free).count(),
+        inexact: by_name + by_price,
         total: read.total_cents == Some(expected.total_cents),
         date: read.purchased_on == Some(expected.purchased_on),
         store: read
@@ -171,6 +179,9 @@ fn verdict(baseline: &Score, now: &Score) -> Verdict {
     };
     count("exact", baseline.exact, now.exact, true);
     count("false", baseline.false_items, now.false_items, false);
+    // Its own ratchet (#1154): an article paired but misread no longer goes
+    // unseen. It must not rise, as `false` must not.
+    count("inexact", baseline.inexact, now.inexact, false);
     for (name, was, is) in [
         ("total", baseline.total, now.total),
         ("date", baseline.date, now.date),
@@ -236,14 +247,15 @@ fn corpus_scores_hold_the_baseline() {
         .collect();
 
     println!(
-        "{:<30} {:>8} {:>6} {:>6} {:>5} {:>6}",
-        "case", "articles", "false", "total", "date", "store"
+        "{:<30} {:>8} {:>7} {:>6} {:>6} {:>5} {:>6}",
+        "case", "articles", "inexact", "false", "total", "date", "store"
     );
     for (case, s) in &scores {
         let whole = s.exact == s.expected && s.false_items == 0 && s.total && s.date && s.store;
         println!(
-            "{case:<30} {:>8} {:>6} {:>6} {:>5} {:>6}{}",
+            "{case:<30} {:>8} {:>7} {:>6} {:>6} {:>5} {:>6}{}",
             format!("{}/{}", s.exact, s.expected),
+            s.inexact,
             s.false_items,
             mark(s.total),
             mark(s.date),
@@ -254,9 +266,10 @@ fn corpus_scores_hold_the_baseline() {
     let exact: usize = scores.values().map(|s| s.exact).sum();
     let expected: usize = scores.values().map(|s| s.expected).sum();
     println!(
-        "{:<30} {:>8} {:>6} {:>6} {:>5} {:>6}",
+        "{:<30} {:>8} {:>7} {:>6} {:>6} {:>5} {:>6}",
         "all",
         format!("{exact}/{expected}"),
+        scores.values().map(|s| s.inexact).sum::<usize>(),
         scores.values().map(|s| s.false_items).sum::<usize>(),
         scores.values().filter(|s| s.total).count(),
         scores.values().filter(|s| s.date).count(),
@@ -379,6 +392,7 @@ mod scoring {
             ]),
         );
         assert_eq!((got.exact, got.expected, got.false_items), (0, 3, 0));
+        assert_eq!(got.inexact, 3);
     }
 
     #[test]
@@ -389,6 +403,7 @@ mod scoring {
             &read(&[("FIESTA COLA 1,5L 2 0,79", 1.0, None, 158)]),
         );
         assert_eq!((got.exact, got.expected, got.false_items), (0, 1, 0));
+        assert_eq!(got.inexact, 1);
     }
 
     #[test]
@@ -396,6 +411,7 @@ mod scoring {
         let ticket = expected(&[("4 pavés de saumon", 1.0, None, 1149)]);
         let got = score(&ticket, &read(&[("4 pavés de saunon", 1.0, None, 1149)]));
         assert_eq!((got.exact, got.expected, got.false_items), (0, 1, 0));
+        assert_eq!(got.inexact, 1);
     }
 
     #[test]
@@ -445,7 +461,64 @@ mod scoring {
                 ("PAIN MIE COMPLET C", 1.0, None, 155),
             ]),
         );
-        assert_eq!((got.exact, got.false_items), (1, 0));
+        assert_eq!((got.exact, got.false_items, got.inexact), (1, 0, 1));
+    }
+
+    #[test]
+    fn exact_false_and_unread_articles_are_not_inexact() {
+        let ticket = expected(&[("ORANGE A JUS", 1.0, None, 329), ("LAIT", 1.0, None, 95)]);
+        let got = score(
+            &ticket,
+            &read(&[
+                ("ORANGE A JUS", 1.0, None, 329),
+                ("MONTANT", 1.0, None, 1037),
+            ]),
+        );
+        assert_eq!(
+            (got.exact, got.false_items, got.inexact),
+            (1, 1, 0),
+            "LAIT, read nowhere, is missing, not inexact"
+        );
+    }
+
+    #[test]
+    fn an_article_paired_but_misread_lowers_the_score() {
+        // Read right, then the same ticket with one article misread: the
+        // pairing still finds it, so it is not false; `exact` falls, as it
+        // did before #1154, and `inexact` rises.
+        let ticket = expected(&[
+            ("FIESTA COLA 1,5L", 2.0, None, 158),
+            ("MELON GALIA", 1.0, None, 249),
+        ]);
+        let right = score(
+            &ticket,
+            &read(&[
+                ("FIESTA COLA 1,5L", 2.0, None, 158),
+                ("MELON GALIA", 1.0, None, 249),
+            ]),
+        );
+        let misread = score(
+            &ticket,
+            &read(&[
+                ("FIESTA COLA 1,5L", 1.0, None, 158),
+                ("MELON GALIA", 1.0, None, 249),
+            ]),
+        );
+        assert_eq!((right.exact, right.inexact), (2, 0));
+        assert_eq!((misread.exact, misread.inexact), (1, 1));
+        assert!(matches!(verdict(&right, &misread), Verdict::Worse(_)));
+
+        // An article read nowhere that comes back misread: `exact` and
+        // `false` do not move, a rise of `inexact` alone fails the ratchet.
+        let baseline = Score {
+            exact: 1,
+            inexact: 0,
+            ..misread
+        };
+        match verdict(&baseline, &misread) {
+            Verdict::Worse(why) => assert_eq!(why, ["inexact 0 -> 1"]),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -473,6 +546,7 @@ mod scoring {
             exact: 3,
             expected: 6,
             false_items: 1,
+            inexact: 2,
             total: true,
             date: false,
             store: true,
@@ -496,6 +570,11 @@ mod scoring {
                 date: true,
                 ..base()
             },
+            Score {
+                exact: 4,
+                inexact: 1,
+                ..base()
+            },
         ] {
             assert_eq!(verdict(&base(), &now), Verdict::Better, "{now:?}");
         }
@@ -507,6 +586,10 @@ mod scoring {
             Score { exact: 2, ..base() },
             Score {
                 false_items: 2,
+                ..base()
+            },
+            Score {
+                inexact: 3,
                 ..base()
             },
             Score {

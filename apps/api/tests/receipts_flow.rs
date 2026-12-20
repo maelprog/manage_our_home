@@ -208,6 +208,17 @@ async fn a_png_and_a_pdf_ticket_give_their_proposed_lines(db: PgPool) {
         let lait = &analysis.lines[0];
         assert_eq!(lait.category.as_deref(), Some("en:semi-skimmed-milks"));
         assert_eq!(lait.category_label.as_deref(), Some("Laits demi-écrémés"));
+        // The type the review proposes (#1136): the category, no link yet.
+        let proposed = lait.item_type.as_ref().unwrap();
+        assert_eq!(
+            (
+                proposed.tag.as_str(),
+                proposed.label.as_str(),
+                proposed.from_link
+            ),
+            ("en:semi-skimmed-milks", "Laits demi-écrémés", false)
+        );
+        assert_eq!(lait.unmatched_category, None);
         assert_eq!(serde_json::to_value(lait.confidence).unwrap(), "exact");
         assert!(analysis.lines.iter().all(|l| l.stock_item.is_none()));
         assert!(analysis
@@ -1127,6 +1138,151 @@ async fn one_invalid_line_writes_nothing(db: PgPool) {
 
     assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
     assert_eq!(receipt_state(&db, receipt).await, Some(None));
+}
+
+/// The family's links (#903), by key: key, name, type, last set.
+async fn link_rows(db: &PgPool) -> Vec<(String, String, String, chrono::DateTime<Utc>)> {
+    sqlx::query_as("SELECT name_key, name, tag, updated_at FROM ingredient_links ORDER BY name_key")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+async fn put_link(router: &axum::Router, cookie: &str, group: &str, name: &str, tag: &str) {
+    let res = call(
+        router,
+        Method::PUT,
+        &format!("/groups/{group}/ingredient-links/{name}"),
+        Some(cookie),
+        Some(json!({"tag": tag})),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+}
+
+/// The type of each line (#1136) is written as its name's link, as the
+/// article forms write it (#1135): a new link made, another type replaced,
+/// a link already pointing to its type left as it is; a line without a
+/// type leaves its name's link alone, and a line left out is not read.
+#[sqlx::test]
+#[serial]
+async fn each_line_s_type_is_written_as_its_name_s_link(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "types").await;
+    for (name, tag) in [
+        ("Lessive", "non-food"),
+        ("Riz", "en:pastas"),
+        ("Lait", "en:milks"),
+    ] {
+        put_link(&router, &cookie, &group, name, tag).await;
+    }
+    let before = link_rows(&db).await;
+    let (receipt, _) = stored_receipt(&db, &group, "types", None).await;
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "lines": [
+            {"name": "lessive", "quantity": 1.0, "item_type": "non-food"},
+            {"name": "Riz", "quantity": 1.0, "item_type": "en:basmati-rices"},
+            {"name": "Spaghetti", "quantity": 1.0, "item_type": "en:spaghetti"},
+            {"name": "Lait", "quantity": 1.0},
+            {"name": "Piles", "quantity": 1.0, "item_type": "en:not-a-category",
+             "excluded": true},
+        ]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    assert_eq!(stock_and_budget_rows(&db).await, (4, 0));
+    let after = link_rows(&db).await;
+    let row = |rows: &[(String, String, String, chrono::DateTime<Utc>)], name: &str| {
+        rows.iter()
+            .find(|r| r.1.eq_ignore_ascii_case(name))
+            .cloned()
+            .unwrap_or_else(|| panic!("no link for {name}: {rows:?}"))
+    };
+    assert_eq!(after.len(), 4, "{after:?}");
+    // Already `non-food`: untouched, its name and date as they were.
+    assert_eq!(row(&after, "Lessive"), row(&before, "Lessive"));
+    assert_eq!(row(&after, "Riz").2, "en:basmati-rices");
+    assert_eq!(row(&after, "Spaghetti").2, "en:spaghetti");
+    assert_eq!(row(&after, "Lait"), row(&before, "Lait"));
+}
+
+/// A type no link takes refuses the import (400 with the link's code), as
+/// a new name past the family's bound of links does (409): nothing is
+/// written, neither the stock nor a link. A name already linked is no new
+/// link: at the bound, retyping it imports.
+#[sqlx::test]
+#[serial]
+async fn a_type_refused_writes_nothing(db: PgPool) {
+    let router = test_router(db.clone());
+    let (cookie, group) = family(&router, &db, "types-refused").await;
+    let (receipt, _) = stored_receipt(&db, &group, "types-refused", None).await;
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "lines": [
+            {"name": "Pain", "quantity": 1.0, "item_type": "en:pastas"},
+            {"name": "Lait", "quantity": 1.0, "item_type": "en:not-a-category"},
+        ]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(res).await, json!({"error": "unknown_tag"}));
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+    assert!(link_rows(&db).await.is_empty());
+
+    // The family at its bound, `Riz` among its links.
+    put_link(&router, &cookie, &group, "Riz", "en:pastas").await;
+    let limit = manage_our_home::stocks::ingredient_links::LINKS_MAX;
+    sqlx::query(
+        "INSERT INTO ingredient_links (group_id, name_key, name, tag, created_by)
+         SELECT $1::uuid, 'lien ' || i, 'Lien ' || i, 'en:pastas', u.id
+         FROM generate_series(2, $2) AS i, users u WHERE u.email = $3",
+    )
+    .bind(&group)
+    .bind(limit)
+    .bind("types-refused@example.test")
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(link_rows(&db).await.len() as i64, limit);
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "lines": [
+            {"name": "Riz", "quantity": 1.0, "item_type": "en:basmati-rices"},
+            {"name": "Spaghetti", "quantity": 1.0, "item_type": "en:spaghetti"},
+        ]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::CONFLICT);
+    assert_eq!(json_body(res).await, json!({"error": "link_limit_reached"}));
+    assert_eq!(stock_and_budget_rows(&db).await, (0, 0));
+    assert_eq!(receipt_state(&db, receipt).await, Some(None));
+    let res = import(
+        &router,
+        &cookie,
+        &group,
+        receipt,
+        json!({"to_budget": true, "lines": [
+            {"name": "Riz", "quantity": 1.0, "item_type": "en:basmati-rices"},
+            {"name": "Spaghetti", "quantity": 1.0},
+        ]}),
+    )
+    .await;
+    assert_status(&res, StatusCode::OK);
+    assert_eq!(link_rows(&db).await.len() as i64, limit);
+    assert!(link_rows(&db)
+        .await
+        .iter()
+        .any(|r| r.1 == "Riz" && r.2 == "en:basmati-rices"));
 }
 
 /// The owner invites `member`'s account, which joins with the `standard`
