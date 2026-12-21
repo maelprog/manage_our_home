@@ -9,9 +9,7 @@ sans accord explicite.
 
 Contraintes structurantes qu'il rappelle : le CSS est servi depuis le binaire
 sous une URL portant l'empreinte de son contenu (`/assets/style-<hash>.css`,
-`apps/web/src/assets.rs`) — il était inliné dans chaque réponse jusqu'à #89,
-il reste borné par un budget compressé mais n'est plus refacturé à chaque page
-vue ; aucune dépendance CSS externe ; les polices sont auto-hébergées (un CDN
+`apps/web/src/assets.rs`), borné par un budget compressé ; aucune dépendance CSS externe ; les polices sont auto-hébergées (un CDN
 exposerait l'IP des visiteurs à un tiers, à déclarer au registre RGPD) ; et
 les replis `var(--x, #hex)` sont interdits — c'est ce motif qui a cassé le
 thème sombre de l'agenda sans que personne le voie.
@@ -38,9 +36,6 @@ L'état des lieux qui a motivé ce système est dans `docs/design-audit.md`.
   advisory fires, fix the actual dependency graph (upgrade the crate, upgrade
   whatever pulls it in transitively, or drop unused default features that
   pull in the vulnerable path) — don't add `audit.toml` ignores as a
-  workaround. See the sqlx/oauth2/aws-sdk-s3 upgrade in the CI-audit PR: the
-  fix was disabling `aws-sdk-s3`'s default features (which pulled in a
-  legacy rustls 0.21/webpki path alongside the modern one) and bumping sqlx
-  0.7 -> 0.9 (0.8 still listed `sqlx-mysql`, and transitively `rsa`, in
-  Cargo.lock even with `default-features = false` and `mysql` unselected;
-  0.9 dropped that edge entirely).
+  workaround. Example: `aws-sdk-s3` is built with `default-features = false`
+  because its defaults pulled a legacy rustls/webpki path; check `Cargo.lock`
+  for the offending edge before adding any ignore.
