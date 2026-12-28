@@ -8,7 +8,7 @@
 # said which base a published image was built on. The tag stays readable in
 # the diff; Renovate (renovate.json) opens a PR when the digest behind it
 # is republished.
-FROM rust:1-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS builder
+FROM rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 WORKDIR /workspace
 COPY . .
 RUN cargo build --release -p manage_our_home
